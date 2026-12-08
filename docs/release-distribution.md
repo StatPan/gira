@@ -16,9 +16,10 @@ Gira ships as one Go-built binary. Package-manager channels are wrappers around 
   - minor: any additive user-facing surface (new command, flag, config key,
     JSON field or opt-in behavior), even when shipped together with fixes.
   - major: only a break of the stable surface: removing or renaming a
-    command, flag or config key; changing a default; or breaking a JSON
-    output that carries no `schema_version` (removing or renaming a field,
-    changing its type or nullability).
+    command, flag or config key; changing a default; breaking a JSON output
+    that carries no `schema_version` (removing or renaming a field, changing
+    its type or nullability); or breaking a self-versioned report without
+    bumping its `schema_version` (see below).
   - A JSON report that carries its own `schema_version` (goal, PM and
     dispatch reports) is self-versioned: consumers detect the change from
     that field. Bumping it (for example `goal-plan/v1` to `goal-plan/v2`) is
@@ -26,9 +27,12 @@ Gira ships as one Go-built binary. Package-manager channels are wrappers around 
     that names each schema and the migration. It is not a major release.
     Any breaking change to such a report (removing or renaming a field,
     changing its type, nullability or meaning) must bump its
-    `schema_version` in the same change. Shipping that break under the old
-    `schema_version` is a defect: fix it with the bump before release, or,
-    if it was already released, the release is major.
+    `schema_version` in the same change. A break left under the old
+    `schema_version` ranks as major for the release that would ship it, so
+    add the bump before tagging. If such a break is found only after it
+    shipped, published tags stay as they are: record it under "Breaking
+    changes" in a changelog note and bump the schema in the next release,
+    which follows the normal rule.
   - The highest-ranked change since the last tag decides the bump. A release
     with few user-visible changes does not become major because of an
     internal or self-versioned contract change.
@@ -46,10 +50,10 @@ Gira ships as one Go-built binary. Package-manager channels are wrappers around 
   list that names each change and the migration. A failing check, a blocked
   review or a failing release workflow stops the agent, which reports
   instead of tagging.
-- v4.0.0 was cut as a major for self-versioned schema bumps; under this rule
-  it would have been v3.3.0 (see the version note in its `CHANGELOG.md`
-  entry). Published tags are immutable, so v4.0.0 stays and later releases
-  continue from it.
+- v4.0.0 was cut as a major for self-versioned schema bumps, which this rule
+  ranks as minor; it remains a major under this rule because it also changed
+  check-count meaning under `finish-readiness/v1` and `finish-receipt/v1`
+  (see the version note in its `CHANGELOG.md` entry).
 - Every release should update `CHANGELOG.md` before the tag is pushed.
 
 ## Release Impact In Ticket Delivery

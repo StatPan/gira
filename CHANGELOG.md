@@ -6,6 +6,13 @@ Gira uses SemVer tags. The bump rule is in `docs/release-distribution.md` ("Vers
 
 ## Unreleased
 
+Fixed:
+
+- npm publishing of `@statpan/gira` now uses npm trusted publishing (GitHub
+  Actions OIDC) instead of an `NPM_TOKEN` secret, which had expired and left npm
+  at 3.1.3. A manual `workflow_dispatch` with `npm_tag` backfills a missed
+  release (#1008).
+
 ## v4.0.0 - 2026-11-23
 
 Breaking changes:

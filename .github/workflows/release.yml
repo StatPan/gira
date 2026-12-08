@@ -9,6 +9,12 @@ on:
       - main
     tags:
       - "v*"
+  workflow_dispatch:
+    inputs:
+      npm_tag:
+        description: Existing release tag (vMAJOR.MINOR.PATCH) to publish to npm; use only to backfill a missed npm publish
+        required: true
+        type: string
 
 permissions:
   contents: read
@@ -16,6 +22,7 @@ permissions:
 jobs:
   build:
     name: Build ${{ matrix.goos }}/${{ matrix.goarch }}
+    if: github.event_name != 'workflow_dispatch'
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
@@ -223,52 +230,72 @@ jobs:
   npm:
     name: Publish npm wrapper
     needs: release
-    if: startsWith(github.ref, 'refs/tags/v')
+    # Tag pushes publish after the GitHub Release succeeds. A manual dispatch
+    # backfills npm for an existing release whose npm publish was missed.
+    if: >-
+      always() &&
+      ((github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') && needs.release.result == 'success') ||
+      github.event_name == 'workflow_dispatch')
     runs-on: ubuntu-latest
     permissions:
       contents: read
+      # npm trusted publishing (OIDC): no long-lived NPM_TOKEN is used.
+      id-token: write
 
     steps:
-      - name: Check npm token
-        id: npm-token
+      - name: Resolve release tag
+        id: tag
         env:
-          NPM_TOKEN: ${{ secrets.NPM_TOKEN }}
+          EVENT_NAME: ${{ github.event_name }}
+          INPUT_TAG: ${{ inputs.npm_tag }}
         run: |
-          if [ -z "${NPM_TOKEN}" ]; then
-            echo "publish=false" >>"${GITHUB_OUTPUT}"
-            echo "NPM_TOKEN is not configured; skipping npm publish"
+          set -euo pipefail
+          if [ "${EVENT_NAME}" = "workflow_dispatch" ]; then
+            tag="${INPUT_TAG}"
           else
-            echo "publish=true" >>"${GITHUB_OUTPUT}"
+            tag="${GITHUB_REF_NAME}"
           fi
+          if ! printf '%s\n' "${tag}" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+$'; then
+            echo "npm tag must match vMAJOR.MINOR.PATCH" >&2
+            exit 1
+          fi
+          echo "tag=${tag}" >>"${GITHUB_OUTPUT}"
 
-      - name: Check out repository
-        if: steps.npm-token.outputs.publish == 'true'
+      - name: Require an existing GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.tag.outputs.tag }}
+        run: gh release view "${TAG}" --repo "${GITHUB_REPOSITORY}" >/dev/null
+
+      - name: Check out release tag
         uses: actions/checkout@v6.0.2
+        with:
+          ref: refs/tags/${{ steps.tag.outputs.tag }}
 
       - name: Set up Node
-        if: steps.npm-token.outputs.publish == 'true'
         uses: actions/setup-node@v6.4.0
         with:
           node-version: 22
-          registry-url: https://registry.npmjs.org
+
+      - name: Install npm with trusted publishing support
+        # Trusted publishing needs npm >= 11.5.1; Node 22 bundles npm 10.
+        run: npm install -g npm@11.6.2
 
       - name: Test npm wrapper
-        if: steps.npm-token.outputs.publish == 'true'
+        env:
+          TAG: ${{ steps.tag.outputs.tag }}
         run: |
           set -euo pipefail
           cd packages/npm
-          npm version "${GITHUB_REF_NAME#v}" --no-git-tag-version --allow-same-version
+          npm version "${TAG#v}" --no-git-tag-version --allow-same-version
           npm test
           npm pack --dry-run
 
       - name: Publish npm wrapper
-        if: steps.npm-token.outputs.publish == 'true'
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
         run: |
           set -euo pipefail
           cd packages/npm
-          npm publish --access public
+          npm publish --access public --provenance
 
   pypi:
     name: Publish PyPI wrapper

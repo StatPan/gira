@@ -71,7 +71,17 @@ The README on `main` should describe the next public release surface only after 
 
 `@statpan/gira` is an npm-compatible wrapper. It resolves the package version to the matching GitHub tag, downloads the release archive, verifies checksums, and installs the native binary under the package `vendor/` directory. Bun uses the same npm registry package.
 
-Publishing requires `NPM_TOKEN`. If the secret is missing, the release workflow skips npm publishing without blocking the GitHub Release.
+Publishing uses npm trusted publishing (GitHub Actions OIDC), so there is no `NPM_TOKEN` to rotate. The `npm` job in `.github/workflows/release.yml` runs after the GitHub Release succeeds, with `id-token: write`; a tag push publishes with provenance. Only one npm publish runs at a time, and the job refuses to publish if it cannot read the current npm `latest`.
+
+One-time setup on npmjs.com, by the package owner: `@statpan/gira` → Settings → Trusted Publisher → GitHub Actions, organization or user `StatPan`, repository `gira`, workflow filename `release.yml`, no environment. After that, the `NPM_TOKEN` repository secret is unused and can be deleted.
+
+To backfill npm for an existing release whose npm publish failed, run the workflow manually with that tag:
+
+```bash
+gh workflow run release.yml --ref main -f npm_tag=vX.Y.Z
+```
+
+A manual run publishes only to npm. It refuses a tag whose GitHub Release is a draft or lacks any platform archive or `checksums.txt`, and npm refuses a version that is already published. Either path moves the `latest` dist-tag only when the version is newer than the current npm `latest`; an older version gets the `backfill` dist-tag. A tag push publishes with provenance; a manual backfill runs on `main` while building the tag, so it publishes without provenance rather than attest the wrong commit.
 
 ### PyPI
 

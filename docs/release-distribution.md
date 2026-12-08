@@ -15,18 +15,28 @@ Gira ships as one Go-built binary. Package-manager channels are wrappers around 
     config key or JSON field.
   - minor: any additive user-facing surface (new command, flag, config key,
     JSON field or opt-in behavior), even when shipped together with fixes.
-  - major: any change that can break an existing config, script or JSON
-    consumer: removing or renaming a command, flag, config key or JSON field;
-    changing a field's type or nullability; bumping a JSON `schema_version`
-    to a new major identifier (for example `goal-plan/v1` to `goal-plan/v2`);
-    or changing a default.
-  - The highest-ranked change since the last tag decides the bump.
-- Release cadence: after a merged PR leaves `main` with unreleased
-  user-facing changes, the merging agent cuts the release by the rule above
-  without asking. A major release must open its changelog entry with a
-  "Breaking changes" list that names each change and the migration. A failing
-  check, a blocked review or a failing release workflow stops the agent,
-  which reports instead of tagging.
+  - major: only a break of the stable surface: removing or renaming a
+    command, flag or config key; changing a default; or breaking a JSON
+    output that carries no `schema_version` (removing or renaming a field,
+    changing its type or nullability).
+  - A JSON report that carries its own `schema_version` (goal, PM and
+    dispatch reports) is self-versioned: consumers detect the change from
+    that field. Bumping it (for example `goal-plan/v1` to `goal-plan/v2`) is
+    a minor release with a "Changed output formats" list in the changelog
+    that names each schema and the migration. It is not a major release.
+  - The highest-ranked change since the last tag decides the bump. A release
+    with few user-visible changes does not become major because of an
+    internal or self-versioned contract change.
+- Release cadence: batch changes instead of releasing after every merge.
+  Cut a release, by the rule above and without asking, when `main` holds a
+  meaningful set of unreleased user-facing changes or a fix users need now.
+  A major release must open its changelog entry with a "Breaking changes"
+  list that names each change and the migration. A failing check, a blocked
+  review or a failing release workflow stops the agent, which reports
+  instead of tagging.
+- v4.0.0 was cut as a major only for self-versioned schema bumps; under this
+  rule it would have been v3.3.0. Published tags are immutable, so v4.0.0
+  stays and later releases continue from it.
 - Every release should update `CHANGELOG.md` before the tag is pushed.
 
 ## Release Impact In Ticket Delivery

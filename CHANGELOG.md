@@ -15,6 +15,11 @@ Fixed:
 
 ## v4.0.0 - 2026-11-23
 
+Version note (added after release): every change below is a self-versioned
+schema bump or an additive output change. Under the revised bump rule in
+`docs/release-distribution.md` this release would have been v3.3.0; the tag is
+immutable, so v4.0.0 stands. npm received v4.0.0 on 2026-12-08 (#1008).
+
 Breaking changes:
 
 - Goal, dispatch and PM JSON reports moved to schema v2. Goal commands:

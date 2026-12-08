@@ -15,10 +15,13 @@ Fixed:
 
 ## v4.0.0 - 2026-11-23
 
-Version note (added after release): every change below is a self-versioned
-schema bump or an additive output change. Under the revised bump rule in
-`docs/release-distribution.md` this release would have been v3.3.0; the tag is
-immutable, so v4.0.0 stands. npm received v4.0.0 on 2026-12-08 (#1008).
+Version note (added after release): the major bump was taken for the
+self-versioned schema v2 moves in the first breaking item. Under the revised
+bump rule in `docs/release-distribution.md` those are a minor change. The
+second breaking item changes how existing check counts are computed; it
+shipped as a readiness fix and is listed here so consumers can adjust. With
+that reading the release would have been v3.3.0; the tag is immutable, so
+v4.0.0 stands. npm received v4.0.0 on 2026-12-08 (#1008).
 
 Breaking changes:
 

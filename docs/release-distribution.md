@@ -24,12 +24,24 @@ Gira ships as one Go-built binary. Package-manager channels are wrappers around 
     that field. Bumping it (for example `goal-plan/v1` to `goal-plan/v2`) is
     a minor release with a "Changed output formats" list in the changelog
     that names each schema and the migration. It is not a major release.
+    Any breaking change to such a report (removing or renaming a field,
+    changing its type, nullability or meaning) must bump its
+    `schema_version` in the same change. Shipping that break under the old
+    `schema_version` is a defect: fix it with the bump before release, or,
+    if it was already released, the release is major.
   - The highest-ranked change since the last tag decides the bump. A release
     with few user-visible changes does not become major because of an
     internal or self-versioned contract change.
 - Release cadence: batch changes instead of releasing after every merge.
-  Cut a release, by the rule above and without asking, when `main` holds a
-  meaningful set of unreleased user-facing changes or a fix users need now.
+  After each merge, and when an agent starts work in this repository, the
+  agent checks the `Unreleased` section of
+  `CHANGELOG.md` and cuts a release, by the rule above and without asking,
+  when any of these holds:
+  - it contains a security fix, or a fix for a bug that blocks a documented
+    command or workflow (release right away);
+  - it has three or more user-facing entries;
+  - its oldest user-facing entry has been unreleased for 14 days or more.
+  Otherwise the changes wait for the next check.
   A major release must open its changelog entry with a "Breaking changes"
   list that names each change and the migration. A failing check, a blocked
   review or a failing release workflow stops the agent, which reports

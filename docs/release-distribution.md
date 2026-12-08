@@ -15,18 +15,47 @@ Gira ships as one Go-built binary. Package-manager channels are wrappers around 
     config key or JSON field.
   - minor: any additive user-facing surface (new command, flag, config key,
     JSON field or opt-in behavior), even when shipped together with fixes.
-  - major: any change that can break an existing config, script or JSON
-    consumer: removing or renaming a command, flag, config key or JSON field;
-    changing a field's type or nullability; bumping a JSON `schema_version`
-    to a new major identifier (for example `goal-plan/v1` to `goal-plan/v2`);
-    or changing a default.
-  - The highest-ranked change since the last tag decides the bump.
-- Release cadence: after a merged PR leaves `main` with unreleased
-  user-facing changes, the merging agent cuts the release by the rule above
-  without asking. A major release must open its changelog entry with a
-  "Breaking changes" list that names each change and the migration. A failing
-  check, a blocked review or a failing release workflow stops the agent,
-  which reports instead of tagging.
+  - major: only a break of the stable surface: removing or renaming a
+    command, flag or config key; changing a default; breaking a JSON output
+    that carries no `schema_version` (removing or renaming a field, changing
+    its type or nullability); or breaking a self-versioned report without
+    bumping its `schema_version` (see below).
+  - A JSON report that carries its own `schema_version` (goal, PM and
+    dispatch reports) is self-versioned: consumers detect the change from
+    that field. Bumping it (for example `goal-plan/v1` to `goal-plan/v2`) is
+    a minor release with a "Changed output formats" list in the changelog
+    that names each schema and the migration. It is not a major release.
+    Any breaking change to such a report (removing or renaming a field,
+    changing its type, nullability or meaning) must bump its
+    `schema_version` in the same change. A break left under the old
+    `schema_version` ranks as major for the release that would ship it, so
+    add the bump before tagging. If such a break is found only after it
+    shipped, published tags stay as they are: record it under "Breaking
+    changes" in a changelog note and bump the schema in the next release,
+    which follows the normal rule.
+  - The highest-ranked change since the last tag decides the bump. A release
+    with few user-visible changes does not become major because of an
+    internal change or a self-versioned report change that bumps its
+    `schema_version`. An unbumped break of a self-versioned report is still
+    major, as above.
+- Release cadence: batch changes instead of releasing after every merge.
+  After each merge, and when an agent starts work in this repository, the
+  agent checks the `Unreleased` section of
+  `CHANGELOG.md` and cuts a release, by the rule above and without asking,
+  when any of these holds:
+  - it contains a security fix, or a fix for a bug that blocks a documented
+    command or workflow (release right away);
+  - it has three or more user-facing entries;
+  - its oldest user-facing entry has been unreleased for 14 days or more.
+  Otherwise the changes wait for the next check.
+  A major release must open its changelog entry with a "Breaking changes"
+  list that names each change and the migration. A failing check, a blocked
+  review or a failing release workflow stops the agent, which reports
+  instead of tagging.
+- v4.0.0 was cut as a major for self-versioned schema bumps, which this rule
+  ranks as minor; it remains a major under this rule because it also changed
+  check-count meaning under `finish-readiness/v1` and `finish-receipt/v1`
+  (see the version note in its `CHANGELOG.md` entry).
 - Every release should update `CHANGELOG.md` before the tag is pushed.
 
 ## Release Impact In Ticket Delivery

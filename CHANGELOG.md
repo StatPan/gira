@@ -15,6 +15,14 @@ Fixed:
 
 ## v4.0.0 - 2026-11-23
 
+Version note (added after release): the major bump was taken for the
+self-versioned schema v2 moves in the first breaking item; under the revised
+bump rule in `docs/release-distribution.md` those alone are a minor change.
+The second breaking item changed the meaning of check counts in
+`finish-readiness/v1` and `finish-receipt/v1` without a schema bump, which the
+revised rule ranks as major, so v4.0.0 is a major under that rule as well.
+npm received v4.0.0 on 2026-12-08 (#1008).
+
 Breaking changes:
 
 - Goal, dispatch and PM JSON reports moved to schema v2. Goal commands:

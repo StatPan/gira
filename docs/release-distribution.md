@@ -35,7 +35,9 @@ Gira ships as one Go-built binary. Package-manager channels are wrappers around 
     which follows the normal rule.
   - The highest-ranked change since the last tag decides the bump. A release
     with few user-visible changes does not become major because of an
-    internal or self-versioned contract change.
+    internal change or a self-versioned report change that bumps its
+    `schema_version`. An unbumped break of a self-versioned report is still
+    major, as above.
 - Release cadence: batch changes instead of releasing after every merge.
   After each merge, and when an agent starts work in this repository, the
   agent checks the `Unreleased` section of

@@ -71,7 +71,7 @@ The README on `main` should describe the next public release surface only after 
 
 `@statpan/gira` is an npm-compatible wrapper. It resolves the package version to the matching GitHub tag, downloads the release archive, verifies checksums, and installs the native binary under the package `vendor/` directory. Bun uses the same npm registry package.
 
-Publishing uses npm trusted publishing (GitHub Actions OIDC), so there is no `NPM_TOKEN` to rotate. The `npm` job in `.github/workflows/release.yml` runs after the GitHub Release succeeds, with `id-token: write`, and publishes with provenance.
+Publishing uses npm trusted publishing (GitHub Actions OIDC), so there is no `NPM_TOKEN` to rotate. The `npm` job in `.github/workflows/release.yml` runs after the GitHub Release succeeds, with `id-token: write`; a tag push publishes with provenance. Only one npm publish runs at a time, and the job refuses to publish if it cannot read the current npm `latest`.
 
 One-time setup on npmjs.com, by the package owner: `@statpan/gira` → Settings → Trusted Publisher → GitHub Actions, organization or user `StatPan`, repository `gira`, workflow filename `release.yml`, no environment. After that, the `NPM_TOKEN` repository secret is unused and can be deleted.
 

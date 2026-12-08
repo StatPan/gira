@@ -46,9 +46,10 @@ Gira ships as one Go-built binary. Package-manager channels are wrappers around 
   list that names each change and the migration. A failing check, a blocked
   review or a failing release workflow stops the agent, which reports
   instead of tagging.
-- v4.0.0 was cut as a major only for self-versioned schema bumps; under this
-  rule it would have been v3.3.0. Published tags are immutable, so v4.0.0
-  stays and later releases continue from it.
+- v4.0.0 was cut as a major for self-versioned schema bumps; under this rule
+  it would have been v3.3.0 (see the version note in its `CHANGELOG.md`
+  entry). Published tags are immutable, so v4.0.0 stays and later releases
+  continue from it.
 - Every release should update `CHANGELOG.md` before the tag is pushed.
 
 ## Release Impact In Ticket Delivery

@@ -238,10 +238,12 @@ jobs:
       github.event_name == 'workflow_dispatch')
     runs-on: ubuntu-latest
     # One npm publish at a time, so the latest-tag comparison and the publish
-    # cannot interleave with another run.
+    # cannot interleave with another run. `queue: max` keeps every waiting
+    # publish instead of cancelling all but the newest pending one.
     concurrency:
       group: npm-publish
       cancel-in-progress: false
+      queue: max
     permissions:
       contents: read
       # npm trusted publishing (OIDC): no long-lived NPM_TOKEN is used.

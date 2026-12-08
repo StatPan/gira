@@ -261,11 +261,29 @@ jobs:
           fi
           echo "tag=${tag}" >>"${GITHUB_OUTPUT}"
 
-      - name: Require an existing GitHub Release
+      - name: Require a complete published GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ steps.tag.outputs.tag }}
-        run: gh release view "${TAG}" --repo "${GITHUB_REPOSITORY}" >/dev/null
+        run: |
+          set -euo pipefail
+          release_json="$(gh release view "${TAG}" --repo "${GITHUB_REPOSITORY}" --json isDraft,assets)"
+          if [ "$(printf '%s' "${release_json}" | jq -r '.isDraft')" != "false" ]; then
+            echo "release ${TAG} is a draft; refusing to publish npm" >&2
+            exit 1
+          fi
+          for asset in \
+            "gira_${TAG}_darwin_amd64.tar.gz" \
+            "gira_${TAG}_darwin_arm64.tar.gz" \
+            "gira_${TAG}_linux_amd64.tar.gz" \
+            "gira_${TAG}_linux_arm64.tar.gz" \
+            "gira_${TAG}_windows_amd64.zip" \
+            "checksums.txt"; do
+            if ! printf '%s' "${release_json}" | jq -e --arg name "${asset}" 'any(.assets[]; .name == $name)' >/dev/null; then
+              echo "release ${TAG} is missing ${asset}; refusing to publish npm" >&2
+              exit 1
+            fi
+          done
 
       - name: Check out release tag
         uses: actions/checkout@v6.0.2
@@ -292,10 +310,29 @@ jobs:
           npm pack --dry-run
 
       - name: Publish npm wrapper
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          TAG: ${{ steps.tag.outputs.tag }}
         run: |
           set -euo pipefail
           cd packages/npm
-          npm publish --access public --provenance
+          version="${TAG#v}"
+          # Only a version newer than the current npm latest may become latest,
+          # so backfilling an older release never moves latest backwards.
+          latest="$(npm view @statpan/gira dist-tags.latest 2>/dev/null || true)"
+          dist_tag="latest"
+          if [ -n "${latest}" ] && [ "$(printf '%s\n%s\n' "${latest}" "${version}" | sort -V | tail -n 1)" != "${version}" ]; then
+            dist_tag="backfill"
+          fi
+          # Provenance records GITHUB_SHA. A tag push builds that exact commit;
+          # a manual backfill runs on main but builds the tag, so it publishes
+          # without provenance rather than attest the wrong source commit.
+          provenance="true"
+          if [ "${EVENT_NAME}" = "workflow_dispatch" ]; then
+            provenance="false"
+          fi
+          echo "publishing ${version} with dist-tag ${dist_tag}, provenance ${provenance} (npm latest: ${latest:-none})"
+          npm publish --access public --tag "${dist_tag}" --provenance="${provenance}"
 
   pypi:
     name: Publish PyPI wrapper

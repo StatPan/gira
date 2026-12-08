@@ -81,7 +81,7 @@ To backfill npm for an existing release whose npm publish failed, run the workfl
 gh workflow run release.yml --ref main -f npm_tag=vX.Y.Z
 ```
 
-A manual run publishes only to npm. It refuses a tag without a GitHub Release, and npm refuses a version that is already published.
+A manual run publishes only to npm. It refuses a tag whose GitHub Release is a draft or lacks any platform archive or `checksums.txt`, and npm refuses a version that is already published. Either path moves the `latest` dist-tag only when the version is newer than the current npm `latest`; an older version gets the `backfill` dist-tag. A tag push publishes with provenance; a manual backfill runs on `main` while building the tag, so it publishes without provenance rather than attest the wrong commit.
 
 ### PyPI
 

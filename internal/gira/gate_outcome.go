@@ -23,6 +23,9 @@ type GateOutcome struct {
 	Decision      string   `json:"decision"`
 	Blockers      []string `json:"blockers"`
 	Actor         string   `json:"actor"`
+	Execution     string   `json:"execution"`
+	ErrorKind     string   `json:"error_kind,omitempty"`
+	Merged        bool     `json:"merged"`
 }
 
 func AppendGateOutcome(repo RepoRef, record GateOutcome) error {
@@ -55,7 +58,7 @@ func AppendGateOutcome(repo RepoRef, record GateOutcome) error {
 	if err := prepareSafeLocalFile(path); err != nil {
 		return err
 	}
-	unlock, err := acquireAuditLock(path)
+	unlock, err := acquireOutcomeLock(path)
 	if err != nil {
 		return err
 	}
@@ -65,4 +68,21 @@ func AppendGateOutcome(repo RepoRef, record GateOutcome) error {
 		return err
 	}
 	return appendSafeLocalFile(path, append(data, '\n'), 0600)
+}
+
+// Recover only old regular lock files; never follow or remove a symlink.
+func acquireOutcomeLock(path string) (func(), error) {
+	unlock, err := acquireAuditLock(path)
+	if err == nil {
+		return unlock, nil
+	}
+	lock := path + ".lock"
+	info, statErr := os.Lstat(lock)
+	if statErr != nil || !info.Mode().IsRegular() || time.Since(info.ModTime()) < 30*time.Second {
+		return nil, err
+	}
+	if removeErr := os.Remove(lock); removeErr != nil {
+		return nil, removeErr
+	}
+	return acquireAuditLock(path)
 }

@@ -6987,14 +6987,19 @@ func runTicketTransition(args []string, stdout io.Writer, stderr io.Writer) int 
 		return 2
 	}
 	result, err := transitionTicket(gira.TicketTransitionInput{Repo: repo, Ticket: ticketNumber, To: *to, DryRun: *dryRun})
-	if err == nil || len(result.Blockers) > 0 {
+	if result.OutcomeEvaluated || len(result.Blockers) > 0 {
 		decision := "ready"
 		if len(result.Blockers) > 0 {
 			decision = "blocked"
-		} else if !*dryRun {
-			decision = "applied"
 		}
-		recordGateOutcome(stderr, repo, gira.GateOutcome{Command: "ticket transition", Mode: outcomeMode(*dryRun), Repo: repo.FullName(), Ticket: ticketNumber, Decision: decision, Blockers: result.Blockers})
+		execution, kind := "none", ""
+		if !*dryRun {
+			execution = "applied"
+			if err != nil {
+				execution, kind = "failed", "mutation_failed"
+			}
+		}
+		recordGateOutcome(stderr, repo, gira.GateOutcome{Command: "ticket transition", Mode: outcomeMode(*dryRun), Repo: repo.FullName(), Ticket: ticketNumber, Decision: decision, Blockers: result.Blockers, Execution: execution, ErrorKind: kind})
 	}
 	if *jsonOutput {
 		out, _ := json.MarshalIndent(result, "", "  ")
@@ -7153,18 +7158,33 @@ func runTicketFinish(args []string, stdout io.Writer, stderr io.Writer) int {
 		result.SyncLocal = true
 	}
 	result = normalizeTicketFinishResult(result)
-	if result.Readiness.SchemaVersion != "" || len(result.Blockers) > 0 {
-		decision := "ready"
-		if len(result.Blockers) > 0 {
-			decision = "blocked"
-		} else if !*dryRun && result.Merged {
-			decision = "merged"
-		} else if !*dryRun && err != nil {
-			decision = "failed"
-		} else if !*dryRun {
-			decision = "applied"
+	if result.OutcomeEvaluated || result.Readiness.SchemaVersion != "" || len(result.Blockers) > 0 {
+		readiness := result.OutcomeReadiness
+		if !result.OutcomeEvaluated {
+			readiness = result.Readiness
+			if readiness.SchemaVersion == "" {
+				readiness.Blockers = result.Blockers
+				readiness.Ready = len(result.Blockers) == 0
+			}
 		}
-		recordGateOutcome(stderr, repo, gira.GateOutcome{Command: "ticket finish", Mode: outcomeMode(*dryRun), Repo: repo.FullName(), Ticket: ticketNumber, PR: result.PRNumber, HeadSHA: result.Readiness.PullRequest.HeadSHA, Decision: decision, Blockers: result.Blockers})
+		decision := "blocked"
+		if readiness.Ready {
+			decision = "ready"
+		}
+		execution, kind := "none", ""
+		if !*dryRun {
+			execution = "applied"
+			if result.Merged {
+				execution = "merged"
+			}
+			if err != nil {
+				execution, kind = "failed", result.OutcomeErrorKind
+				if kind == "" {
+					kind = "mutation_failed"
+				}
+			}
+		}
+		recordGateOutcome(stderr, repo, gira.GateOutcome{Command: "ticket finish", Mode: outcomeMode(*dryRun), Repo: repo.FullName(), Ticket: ticketNumber, PR: result.PRNumber, HeadSHA: readiness.PullRequest.HeadSHA, Decision: decision, Blockers: readiness.Blockers, Execution: execution, ErrorKind: kind, Merged: result.Merged})
 	}
 	if err != nil {
 		if *jsonOutput {

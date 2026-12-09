@@ -21,7 +21,7 @@ func TestFinishGateOutcomes(t *testing.T) {
 	}{
 		{name: "blocked", mode: "--dry-run", decision: "blocked", blockers: []string{"checks_pending"}},
 		{name: "ready", mode: "--dry-run", decision: "ready"},
-		{name: "merged", mode: "--apply", decision: "merged", merged: true},
+		{name: "merged", mode: "--apply", decision: "ready", merged: true},
 		{name: "disabled", mode: "--dry-run", disabled: true},
 		{name: "failure", mode: "--dry-run", failure: true},
 	} {
@@ -42,7 +42,7 @@ func TestFinishGateOutcomes(t *testing.T) {
 			old := newWorkFinishResult
 			t.Cleanup(func() { newWorkFinishResult = old })
 			newWorkFinishResult = func(repo gira.RepoRef, issue int, dry bool, wait time.Duration, opts gira.WorkFinishOptions) (gira.WorkFinishResult, error) {
-				r := gira.WorkFinishResult{Repo: repo.FullName(), Issue: issue, PRNumber: 12, Merged: tc.merged, Blockers: tc.blockers, Readiness: gira.WorkFinishReadinessReport{SchemaVersion: "finish-readiness/v1", PullRequest: gira.WorkFinishReadinessPullRequest{HeadSHA: "abc"}}}
+				r := gira.WorkFinishResult{Repo: repo.FullName(), Issue: issue, PRNumber: 12, Merged: tc.merged, Blockers: tc.blockers, Readiness: gira.WorkFinishReadinessReport{SchemaVersion: "finish-readiness/v1", Ready: len(tc.blockers) == 0, Blockers: tc.blockers, PullRequest: gira.WorkFinishReadinessPullRequest{HeadSHA: "abc"}}}
 				if len(tc.blockers) > 0 {
 					return r, errors.New("blocked")
 				}
@@ -60,6 +60,12 @@ func TestFinishGateOutcomes(t *testing.T) {
 			if tc.failure {
 				if strings.Count(stderr.String(), "warning:") != 1 {
 					t.Fatal(stderr.String())
+				}
+				t.Setenv("GIRA_OUTCOME_DIR", dir)
+				var baseline, baselineErr bytes.Buffer
+				baselineCode := runTicketFinish([]string{"--repo", "owner/repo", "--ticket", "7", tc.mode, "--json"}, &baseline, &baselineErr)
+				if baselineCode != code || !bytes.Equal(baseline.Bytes(), out.Bytes()) {
+					t.Fatalf("failure changed output or code: %d %d", code, baselineCode)
 				}
 				return
 			}

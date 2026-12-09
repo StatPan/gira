@@ -115,3 +115,53 @@ func TestTransitionGateOutcome(t *testing.T) {
 		t.Fatalf("record: %+v", record)
 	}
 }
+
+func TestBlockedApplyHasNoExecution(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("GIRA_OUTCOME_DIR", dir)
+	t.Setenv("GIRA_GATE_OUTCOMES", "")
+	old := newWorkFinishResult
+	t.Cleanup(func() { newWorkFinishResult = old })
+	newWorkFinishResult = func(repo gira.RepoRef, issue int, dry bool, wait time.Duration, opts gira.WorkFinishOptions) (gira.WorkFinishResult, error) {
+		return gira.WorkFinishResult{Repo: repo.FullName(), Issue: issue, Readiness: gira.WorkFinishReadinessReport{SchemaVersion: "finish-readiness/v1", Ready: false, Blockers: []string{"missing_linked_pr"}}, Actions: []gira.WorkFinishAction{{Action: "linked_pr:inspect", Status: "done"}}}, nil
+	}
+	var out, stderr bytes.Buffer
+	if code := runTicketFinish([]string{"--repo", "owner/repo", "--ticket", "7", "--apply", "--json"}, &out, &stderr); code != 0 {
+		t.Fatalf("code=%d err=%s", code, stderr.String())
+	}
+	data, err := os.ReadFile(filepath.Join(dir, "owner_repo.jsonl"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var record gira.GateOutcome
+	if err = json.Unmarshal(bytes.TrimSpace(data), &record); err != nil {
+		t.Fatal(err)
+	}
+	if record.Decision != "blocked" || record.Execution != "none" {
+		t.Fatalf("outcome=%+v", record)
+	}
+}
+
+func TestBlockedTransitionApplyHasNoExecution(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("GIRA_OUTCOME_DIR", dir)
+	t.Setenv("GIRA_GATE_OUTCOMES", "")
+	old := transitionTicket
+	t.Cleanup(func() { transitionTicket = old })
+	transitionTicket = func(in gira.TicketTransitionInput) (gira.TicketTransitionReport, error) {
+		return gira.TicketTransitionReport{OutcomeEvaluated: true, Blockers: []string{"missing_transition"}}, errors.New("blocked")
+	}
+	var out, stderr bytes.Buffer
+	runTicketTransition([]string{"--repo", "owner/repo", "--ticket", "7", "--to=done", "--apply", "--json"}, &out, &stderr)
+	data, err := os.ReadFile(filepath.Join(dir, "owner_repo.jsonl"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var record gira.GateOutcome
+	if err = json.Unmarshal(bytes.TrimSpace(data), &record); err != nil {
+		t.Fatal(err)
+	}
+	if record.Decision != "blocked" || record.Execution != "none" {
+		t.Fatalf("outcome=%+v", record)
+	}
+}

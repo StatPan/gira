@@ -69,20 +69,3 @@ func AppendGateOutcome(repo RepoRef, record GateOutcome) error {
 	}
 	return appendSafeLocalFile(path, append(data, '\n'), 0600)
 }
-
-// Recover only old regular lock files; never follow or remove a symlink.
-func acquireOutcomeLock(path string) (func(), error) {
-	unlock, err := acquireAuditLock(path)
-	if err == nil {
-		return unlock, nil
-	}
-	lock := path + ".lock"
-	info, statErr := os.Lstat(lock)
-	if statErr != nil || !info.Mode().IsRegular() || time.Since(info.ModTime()) < 30*time.Second {
-		return nil, err
-	}
-	if removeErr := os.Remove(lock); removeErr != nil {
-		return nil, removeErr
-	}
-	return acquireAuditLock(path)
-}

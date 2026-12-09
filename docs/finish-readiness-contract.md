@@ -278,8 +278,9 @@ Ticket finish and transition readiness evaluations append a local JSONL record,
 including dry runs. `schema_version` is `gate-outcome/v1`; fields are `ts`
 (UTC RFC3339), `version`, `command`, `mode` (`dry-run` or `apply`), `repo`,
 `ticket`, `pr`, `head_sha`, `decision`, `blockers` (readiness blocker codes),
-`actor` (the local `USER`, or `unknown`), `execution` (`none` for dry-run;
-`applied`, `merged`, or `failed` for apply), and `merged` (boolean). The
+`actor` (the local `USER`, or `unknown`), `execution` (`none` for dry-run
+or an apply with no mutation; otherwise `applied`, `merged`, or `failed`),
+and `merged` (boolean). The
 optional `error_kind` is a fixed category, never raw error text. `decision` is
 the gate verdict, `ready` or `blocked`, independently of execution. PR and
 head may be unavailable. Failures before readiness evaluation are not recorded.

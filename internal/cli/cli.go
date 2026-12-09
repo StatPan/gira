@@ -6994,8 +6994,13 @@ func runTicketTransition(args []string, stdout io.Writer, stderr io.Writer) int 
 		}
 		execution, kind := "none", ""
 		if !*dryRun {
-			execution = "applied"
-			if err != nil {
+			for _, action := range result.Actions {
+				if action.Status == "applied" {
+					execution = "applied"
+					break
+				}
+			}
+			if err != nil && len(result.Blockers) == 0 {
 				execution, kind = "failed", "mutation_failed"
 			}
 		}
@@ -7173,11 +7178,19 @@ func runTicketFinish(args []string, stdout io.Writer, stderr io.Writer) int {
 		}
 		execution, kind := "none", ""
 		if !*dryRun {
-			execution = "applied"
-			if result.Merged {
-				execution = "merged"
+			for _, action := range result.Actions {
+				if action.Status != "applied" || action.Action == "checks:wait" {
+					continue
+				}
+				if action.Action == "pr:merge" || action.Action == "pr:merge_fallback" {
+					if result.Merged && !result.AlreadyDone {
+						execution = "merged"
+					}
+				} else if execution == "none" {
+					execution = "applied"
+				}
 			}
-			if err != nil {
+			if err != nil && (readiness.Ready || execution != "none" || result.OutcomeErrorKind == "check_refresh_failed" || result.OutcomeErrorKind == "merge_failed" || result.OutcomeErrorKind == "receipt_failed") {
 				execution, kind = "failed", result.OutcomeErrorKind
 				if kind == "" {
 					kind = "mutation_failed"

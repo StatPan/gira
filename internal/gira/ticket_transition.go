@@ -23,20 +23,21 @@ type TicketTransitionAction struct {
 // TicketTransitionReport is the result of moving a ticket along one declared
 // workflow transition, such as ready-for-release -> done after a deploy.
 type TicketTransitionReport struct {
-	SchemaVersion string                   `json:"schema_version"`
-	Repo          string                   `json:"repo"`
-	Ticket        int                      `json:"ticket"`
-	DryRun        bool                     `json:"dry_run"`
-	Declared      bool                     `json:"declared_workflow"`
-	Transition    string                   `json:"transition,omitempty"`
-	From          string                   `json:"from"`
-	To            string                   `json:"to"`
-	Label         string                   `json:"label,omitempty"`
-	Category      statusCategory           `json:"category,omitempty"`
-	Resolution    string                   `json:"resolution,omitempty"`
-	Actions       []TicketTransitionAction `json:"actions"`
-	Blockers      []string                 `json:"blockers"`
-	NextStep      string                   `json:"next_step,omitempty"`
+	SchemaVersion    string                   `json:"schema_version"`
+	Repo             string                   `json:"repo"`
+	Ticket           int                      `json:"ticket"`
+	DryRun           bool                     `json:"dry_run"`
+	Declared         bool                     `json:"declared_workflow"`
+	Transition       string                   `json:"transition,omitempty"`
+	From             string                   `json:"from"`
+	To               string                   `json:"to"`
+	Label            string                   `json:"label,omitempty"`
+	Category         statusCategory           `json:"category,omitempty"`
+	Resolution       string                   `json:"resolution,omitempty"`
+	Actions          []TicketTransitionAction `json:"actions"`
+	Blockers         []string                 `json:"blockers"`
+	NextStep         string                   `json:"next_step,omitempty"`
+	OutcomeEvaluated bool                     `json:"-"`
 }
 
 // TransitionTicket moves a ticket to a status through a declared transition.
@@ -63,6 +64,7 @@ func TransitionTicket(input TicketTransitionInput, runner CommandRunner) (Ticket
 	}
 	gate, err := loadWorkflowGate(input.Repo)
 	if err != nil {
+		report.OutcomeEvaluated = true
 		report.Blockers = append(report.Blockers, workflowBlockerCode(err))
 		return report, err
 	}
@@ -75,6 +77,7 @@ func TransitionTicket(input TicketTransitionInput, runner CommandRunner) (Ticket
 		return report, err
 	}
 	closed := strings.EqualFold(issue.State, "closed")
+	report.OutcomeEvaluated = true
 	report.From = currentWorkflowStatus(gate.workflow, issue.Labels)
 	if report.From == "" && closed {
 		report.From = firstStatusInCategory(gate.workflow, statusCategoryDone)

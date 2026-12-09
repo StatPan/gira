@@ -192,6 +192,9 @@ type WorkFinishResult struct {
 	Readiness          WorkFinishReadinessReport `json:"readiness"`
 	Receipt            WorkFinishReceipt         `json:"receipt"`
 	NextStep           string                    `json:"next_step"`
+	OutcomeEvaluated   bool                      `json:"-"`
+	OutcomeReadiness   WorkFinishReadinessReport `json:"-"`
+	OutcomeErrorKind   string                    `json:"-"`
 	Approval           *ApprovalEvidence         `json:"approval,omitempty"`
 }
 
@@ -215,7 +218,7 @@ func FinishWork(repo RepoRef, issueNumber int, dryRun bool, wait time.Duration, 
 	return FinishWorkWithOptions(repo, issueNumber, dryRun, wait, WorkFinishOptions{}, runner)
 }
 
-func FinishWorkWithOptions(repo RepoRef, issueNumber int, dryRun bool, wait time.Duration, options WorkFinishOptions, runner CommandRunner) (WorkFinishResult, error) {
+func FinishWorkWithOptions(repo RepoRef, issueNumber int, dryRun bool, wait time.Duration, options WorkFinishOptions, runner CommandRunner) (out WorkFinishResult, outErr error) {
 	if runner == nil {
 		runner = ExecCommandRunner{}
 	}
@@ -275,6 +278,25 @@ func FinishWorkWithOptions(repo RepoRef, issueNumber int, dryRun bool, wait time
 	result.PRURL = status.PRURL
 	result.PRState = status.State
 	initialStatus := status
+	phase := "mutation_failed"
+	var evaluated *WorkFinishReadinessReport
+	defer func() {
+		out.OutcomeEvaluated = true
+		if out.Readiness.SchemaVersion != "" {
+			out.OutcomeReadiness = out.Readiness
+		} else if evaluated != nil {
+			out.OutcomeReadiness = *evaluated
+		} else {
+			blockers := append([]string(nil), out.Blockers...)
+			if len(blockers) == 0 {
+				blockers = append(blockers, initialStatus.Blockers...)
+			}
+			out.OutcomeReadiness = WorkFinishReadinessReport{Ready: len(blockers) == 0, Blockers: blockers, PullRequest: WorkFinishReadinessPullRequest{HeadSHA: initialStatus.HeadSHA}}
+		}
+		if outErr != nil && out.OutcomeErrorKind == "" {
+			out.OutcomeErrorKind = phase
+		}
+	}()
 	result.Actions = append(result.Actions, WorkFinishAction{Action: "linked_pr:inspect", Status: "done", Detail: linkedPRDetail(status)})
 	if result.HeadConstraint != nil {
 		if status.PRNumber == 0 {
@@ -402,6 +424,7 @@ func FinishWorkWithOptions(repo RepoRef, issueNumber int, dryRun bool, wait time
 	}
 
 	if containsString(status.Blockers, "checks_pending") && wait > 0 {
+		phase = "check_refresh_failed"
 		result.Actions = append(result.Actions, WorkFinishAction{Action: "checks:wait", Status: "applied", Detail: wait.String()})
 		deadline := time.Now().Add(wait)
 		for containsString(status.Blockers, "checks_pending") && time.Now().Before(deadline) {
@@ -420,6 +443,7 @@ func FinishWorkWithOptions(repo RepoRef, issueNumber int, dryRun bool, wait time
 		}
 	}
 
+	phase = "mutation_failed"
 	policy := resolveFinishReviewPolicy(repo, status, runner)
 	review := finishReviewEvidence(repo, status, policy, runner)
 	result.ReviewPolicy = policy
@@ -430,6 +454,7 @@ func FinishWorkWithOptions(repo RepoRef, issueNumber int, dryRun bool, wait time
 	}
 	result.Blockers = appendUniqueStrings(result.Blockers, statusBlockers...)
 	result.Blockers = appendUniqueStrings(result.Blockers, jiraDone.Blockers...)
+	evaluated = &WorkFinishReadinessReport{Ready: len(result.Blockers) == 0 && review.Blocker == "", Blockers: append([]string(nil), result.Blockers...), PullRequest: WorkFinishReadinessPullRequest{HeadSHA: status.HeadSHA}}
 	if review.Blocker != "" {
 		result.Blockers = appendUniqueStrings(result.Blockers, review.Blocker)
 		result.Actions = append(result.Actions, WorkFinishAction{Action: "review:verify", Status: "blocked", Detail: review.Blocker})
@@ -586,6 +611,7 @@ func FinishWorkWithOptions(repo RepoRef, issueNumber int, dryRun bool, wait time
 			}
 		}
 	} else if err := finishMergePR(repo, status, runner, &result, options.ExpectedHeadSHA); err != nil {
+		phase = "merge_failed"
 		if options.ExpectedHeadSHA == "" {
 			return result, err
 		}
@@ -1396,6 +1422,7 @@ func finishWithStatus(repo RepoRef, issueNumber int, runner CommandRunner, resul
 	if receiptAction, receiptErr := maybeApplyWorkFinishReceipt(repo, runner, &result, err); receiptAction.Action != "" {
 		result.Actions = append(result.Actions, receiptAction)
 		if receiptErr != nil {
+			result.OutcomeErrorKind = "receipt_failed"
 			return result, receiptErr
 		}
 	}

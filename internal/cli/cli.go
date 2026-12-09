@@ -6987,6 +6987,25 @@ func runTicketTransition(args []string, stdout io.Writer, stderr io.Writer) int 
 		return 2
 	}
 	result, err := transitionTicket(gira.TicketTransitionInput{Repo: repo, Ticket: ticketNumber, To: *to, DryRun: *dryRun})
+	if result.OutcomeEvaluated || len(result.Blockers) > 0 {
+		decision := "ready"
+		if len(result.Blockers) > 0 {
+			decision = "blocked"
+		}
+		execution, kind := "none", ""
+		if !*dryRun {
+			for _, action := range result.Actions {
+				if action.Status == "applied" {
+					execution = "applied"
+					break
+				}
+			}
+			if err != nil && len(result.Blockers) == 0 {
+				execution, kind = "failed", "mutation_failed"
+			}
+		}
+		recordGateOutcome(stderr, repo, gira.GateOutcome{Command: "ticket transition", Mode: outcomeMode(*dryRun), Repo: repo.FullName(), Ticket: ticketNumber, Decision: decision, Blockers: result.Blockers, Execution: execution, ErrorKind: kind})
+	}
 	if *jsonOutput {
 		out, _ := json.MarshalIndent(result, "", "  ")
 		fmt.Fprintf(stdout, "%s\n", out)
@@ -7144,6 +7163,42 @@ func runTicketFinish(args []string, stdout io.Writer, stderr io.Writer) int {
 		result.SyncLocal = true
 	}
 	result = normalizeTicketFinishResult(result)
+	if result.OutcomeEvaluated || result.Readiness.SchemaVersion != "" || len(result.Blockers) > 0 {
+		readiness := result.OutcomeReadiness
+		if !result.OutcomeEvaluated {
+			readiness = result.Readiness
+			if readiness.SchemaVersion == "" {
+				readiness.Blockers = result.Blockers
+				readiness.Ready = len(result.Blockers) == 0
+			}
+		}
+		decision := "blocked"
+		if readiness.Ready {
+			decision = "ready"
+		}
+		execution, kind := "none", ""
+		if !*dryRun {
+			for _, action := range result.Actions {
+				if action.Status != "applied" || action.Action == "checks:wait" {
+					continue
+				}
+				if action.Action == "pr:merge" || action.Action == "pr:merge_fallback" {
+					if result.Merged && !result.AlreadyDone {
+						execution = "merged"
+					}
+				} else if execution == "none" {
+					execution = "applied"
+				}
+			}
+			if err != nil && (readiness.Ready || execution != "none" || result.OutcomeErrorKind == "check_refresh_failed" || result.OutcomeErrorKind == "merge_failed" || result.OutcomeErrorKind == "receipt_failed") {
+				execution, kind = "failed", result.OutcomeErrorKind
+				if kind == "" {
+					kind = "mutation_failed"
+				}
+			}
+		}
+		recordGateOutcome(stderr, repo, gira.GateOutcome{Command: "ticket finish", Mode: outcomeMode(*dryRun), Repo: repo.FullName(), Ticket: ticketNumber, PR: result.PRNumber, HeadSHA: readiness.PullRequest.HeadSHA, Decision: decision, Blockers: readiness.Blockers, Execution: execution, ErrorKind: kind, Merged: result.Merged})
+	}
 	if err != nil {
 		if *jsonOutput {
 			gira.EnsureWorkFinishResultSchema(&result)
@@ -12876,4 +12931,17 @@ func runStatsPulse(args []string, stdout io.Writer, stderr io.Writer) int {
 	}
 	fmt.Fprint(stdout, gira.FormatPulseReport(report))
 	return 0
+}
+
+func outcomeMode(dryRun bool) string {
+	if dryRun {
+		return "dry-run"
+	}
+	return "apply"
+}
+
+func recordGateOutcome(stderr io.Writer, repo gira.RepoRef, record gira.GateOutcome) {
+	if err := gira.AppendGateOutcome(repo, record); err != nil {
+		fmt.Fprintf(stderr, "warning: could not record gate outcome: %v\n", err)
+	}
 }

@@ -1,6 +1,7 @@
 package gira
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 
@@ -159,5 +160,18 @@ finish_target: done
 	}
 	if !found {
 		t.Fatalf("expected review reachability finding: %+v", findings)
+	}
+}
+
+func TestTransitionOutcomeRealCloseFailure(t *testing.T) {
+	chdirDeclaredWorkflow(t, readyForReleaseWorkflow)
+	runner := &finishRunner{outputs: map[string][][]byte{
+		"gh api repos/StatPan/gira/issues/126":                                           {[]byte(`{"number":126,"state":"open","labels":[{"name":"status:ready-for-release"}]}`)},
+		"gh api repos/StatPan/gira/issues/126/labels/status:ready-for-release -X DELETE": {nil},
+		"gh api repos/StatPan/gira/issues/126/labels -X POST -f labels[]=status:done":    {nil},
+	}, errs: map[string]error{"gh issue close 126 --repo StatPan/gira --reason completed": fmt.Errorf("close failed")}}
+	report, err := TransitionTicket(TicketTransitionInput{Repo: RepoRef{Owner: "StatPan", Name: "gira"}, Ticket: 126, To: "done"}, runner)
+	if err == nil || !report.OutcomeEvaluated || len(report.Blockers) != 0 || !containsCall(runner.calls, "gh issue close 126 --repo StatPan/gira --reason completed") {
+		t.Fatalf("report=%+v err=%v calls=%v", report, err, runner.calls)
 	}
 }

@@ -1844,3 +1844,35 @@ func TestFinishWorkRecordedPostMergeWrongOrMissingHeadBlocksAllCompletionEffects
 		})
 	}
 }
+
+func TestFinishOutcomeRealDraftMutationFailure(t *testing.T) {
+	useFinishReviewPolicy(t, FinishReviewPolicyRequired)
+	repo := RepoRef{Owner: "StatPan", Name: "gira"}
+	runner := &finishRunner{outputs: map[string][][]byte{finishPRListKey: {finishHeadPRList(finishExpectedHeadSHA, "OPEN", true, "COMPLETED")}}, errs: map[string]error{"gh pr ready 220 --repo StatPan/gira": fmt.Errorf("mutation failed")}}
+	result, err := FinishWork(repo, 219, false, 0, runner)
+	if err == nil || !result.OutcomeEvaluated || result.OutcomeErrorKind != "mutation_failed" || !containsString(result.OutcomeReadiness.Blockers, "draft") || result.OutcomeReadiness.PullRequest.HeadSHA != finishExpectedHeadSHA {
+		t.Fatalf("result=%+v outcome=%+v err=%v calls=%v", result, result.OutcomeReadiness, err, runner.calls)
+	}
+}
+
+func TestFinishOutcomeRealMergeFailure(t *testing.T) {
+	useFinishReviewPolicy(t, FinishReviewPolicyNone)
+	repo := RepoRef{Owner: "StatPan", Name: "gira"}
+	runner := &finishRunner{outputs: map[string][][]byte{finishPRListKey: {finishHeadPRList(finishExpectedHeadSHA, "OPEN", false, "COMPLETED")}}, errs: map[string]error{"gh pr merge 220 --repo StatPan/gira --squash --delete-branch": fmt.Errorf("merge failed")}}
+	result, err := FinishWork(repo, 219, false, 0, runner)
+	if err == nil || !result.OutcomeEvaluated || result.OutcomeErrorKind != "merge_failed" || !result.OutcomeReadiness.Ready {
+		t.Fatalf("result=%+v outcome=%+v err=%v calls=%v", result, result.OutcomeReadiness, err, runner.calls)
+	}
+}
+
+func TestFinishOutcomeRealCheckRefreshFailure(t *testing.T) {
+	useFinishReviewPolicy(t, FinishReviewPolicyNone)
+	old := finishChecksPollInterval
+	finishChecksPollInterval = time.Millisecond
+	t.Cleanup(func() { finishChecksPollInterval = old })
+	runner := &finishRunner{outputs: map[string][][]byte{finishPRListKey: {finishHeadPRList(finishExpectedHeadSHA, "OPEN", false, "IN_PROGRESS")}}, errs: map[string]error{}}
+	result, err := FinishWork(RepoRef{Owner: "StatPan", Name: "gira"}, 219, false, time.Second, runner)
+	if err == nil || !result.OutcomeEvaluated || result.OutcomeErrorKind != "check_refresh_failed" || !containsString(result.OutcomeReadiness.Blockers, "checks_pending") {
+		t.Fatalf("outcome=%+v kind=%s err=%v calls=%v", result.OutcomeReadiness, result.OutcomeErrorKind, err, runner.calls)
+	}
+}

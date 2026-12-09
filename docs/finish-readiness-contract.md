@@ -271,3 +271,19 @@ The accepted local fixture suite lives under
 `internal/gira/testdata/agent_workflow_benchmark/` and protects finish,
 readiness, review, queue, and handoff workflow decisions without becoming a
 model leaderboard or code-generation benchmark.
+
+## Local gate outcomes
+
+Ticket finish and transition readiness evaluations append a local JSONL record,
+including dry runs. `schema_version` is `gate-outcome/v1`; fields are `ts`
+(UTC RFC3339), `version`, `command`, `mode` (`dry-run` or `apply`), `repo`,
+`ticket`, `pr`, `head_sha`, `decision`, `blockers` (readiness blocker codes),
+and `actor` (the local `USER`, or `unknown`). PR and head may be unavailable.
+Apply decisions include `merged`, `applied`, or `failed`; blocked evaluations
+use `blocked`, and passing previews use `ready`.
+
+Files are stored as `<owner>_<repo>.jsonl` under `GIRA_OUTCOME_DIR`, or
+`$XDG_STATE_HOME/gira/outcomes/`, or `~/.local/state/gira/outcomes/`, in that
+order. This is separate from the repository audit ledger. Set
+`GIRA_GATE_OUTCOMES=off` to disable recording. Write failures emit a warning
+on stderr without changing command output or exit status. No data is uploaded.

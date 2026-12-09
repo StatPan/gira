@@ -6,6 +6,10 @@ Gira uses SemVer tags. The bump rule is in `docs/release-distribution.md` ("Vers
 
 ## Unreleased
 
+Added:
+
+- Record local ticket finish and transition gate outcomes, with an opt-out.
+
 Fixed:
 
 - npm publishing of `@statpan/gira` now uses npm trusted publishing (GitHub

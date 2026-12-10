@@ -13,16 +13,62 @@ on:
     inputs:
       npm_tag:
         description: Existing release tag (vMAJOR.MINOR.PATCH) to publish to npm; use only to backfill a missed npm publish
-        required: true
+        required: false
+        type: string
+      candidate_version:
+        description: Validate a stable version without publishing (vMAJOR.MINOR.PATCH)
+        required: false
+        type: string
+      candidate_sha:
+        description: Full main commit SHA expected for candidate validation
+        required: false
         type: string
 
 permissions:
   contents: read
 
 jobs:
+  validate:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.target.outputs.version }}
+      mode: ${{ steps.target.outputs.mode }}
+    steps:
+      - id: target
+        name: Resolve and validate release target
+        env:
+          NPM_TAG: ${{ inputs.npm_tag }}
+          CANDIDATE_VERSION: ${{ inputs.candidate_version }}
+          CANDIDATE_SHA: ${{ inputs.candidate_sha }}
+        run: |
+          set -euo pipefail
+          mode=ci
+          version="${GITHUB_REF_NAME//\//-}"
+          if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
+            if [[ -n "$NPM_TAG" && -z "$CANDIDATE_VERSION" && -z "$CANDIDATE_SHA" ]]; then
+              mode=backfill
+              version="$NPM_TAG"
+            elif [[ -z "$NPM_TAG" && "$GITHUB_REF" == refs/heads/main &&
+                    "$CANDIDATE_SHA" =~ ^[a-f0-9]{40}$ && "$CANDIDATE_SHA" == "$GITHUB_SHA" ]]; then
+              mode=candidate
+              version="$CANDIDATE_VERSION"
+            else
+              echo 'Use either npm_tag alone, or candidate_version and exact candidate_sha on main.' >&2
+              exit 1
+            fi
+          elif [[ "$GITHUB_EVENT_NAME" == push && "$GITHUB_REF" == refs/tags/* ]]; then
+            mode=release
+          fi
+          if [[ "$mode" != ci && ! "$version" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo 'Release version must match vMAJOR.MINOR.PATCH.' >&2
+            exit 1
+          fi
+          printf 'mode=%s\nversion=%s\n' "$mode" "$version" >> "$GITHUB_OUTPUT"
+
   build:
     name: Build ${{ matrix.goos }}/${{ matrix.goarch }}
-    if: github.event_name != 'workflow_dispatch'
+    needs: validate
+    if: needs.validate.outputs.mode != 'backfill'
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
@@ -63,6 +109,10 @@ jobs:
         if: matrix.goos == 'linux' && matrix.goarch == 'amd64'
         run: sh scripts/check-docs-contract.sh .
 
+      - name: Test release candidate gate
+        if: matrix.goos == 'linux' && matrix.goarch == 'amd64'
+        run: bash scripts/test-release-candidate.sh
+
       - name: Validate release-notes contract
         if: github.event_name == 'pull_request' && matrix.goos == 'linux' && matrix.goarch == 'amd64'
         env:
@@ -85,8 +135,14 @@ jobs:
 
       - name: Build PyPI wrapper package
         if: matrix.goos == 'linux' && matrix.goarch == 'amd64'
+        env:
+          MODE: ${{ needs.validate.outputs.mode }}
+          VERSION: ${{ needs.validate.outputs.version }}
         run: |
           set -euo pipefail
+          if [[ "$MODE" != ci ]]; then
+            bash scripts/set-pypi-release-version.sh "$VERSION"
+          fi
           python -m pip install --upgrade build twine
           python -m build packages/pypi
           python -m twine check packages/pypi/dist/*
@@ -96,9 +152,10 @@ jobs:
           GOOS: ${{ matrix.goos }}
           GOARCH: ${{ matrix.goarch }}
           ARCHIVE: ${{ matrix.archive }}
+          VERSION: ${{ needs.validate.outputs.version }}
         run: |
           set -euo pipefail
-          version="${GITHUB_REF_NAME//\//-}"
+          version="$VERSION"
           commit="${GITHUB_SHA}"
           date="$(date -u +'%Y-%m-%dT%H:%M:%SZ')"
           name="gira_${version}_${GOOS}_${GOARCH}"
@@ -124,9 +181,14 @@ jobs:
         env:
           GOOS: ${{ matrix.goos }}
           GOARCH: ${{ matrix.goarch }}
+          VERSION: ${{ needs.validate.outputs.version }}
+          MODE: ${{ needs.validate.outputs.mode }}
         run: |
           set -euo pipefail
-          version="${GITHUB_REF_NAME//\//-}"
+          version="$VERSION"
+          check_version() {
+            "$@" version --json | jq -e --arg version "$version" --arg sha "$GITHUB_SHA" '.version == $version and .commit == $sha' >/dev/null
+          }
           name="gira_${version}_${GOOS}_${GOARCH}"
           archive="${name}.tar.gz"
           asset_dir="$(mktemp -d)"
@@ -135,21 +197,47 @@ jobs:
           (cd "${asset_dir}" && sha256sum "${archive}" > checksums.txt)
           GIRA_VERSION="${version}" GIRA_BASE_URL="file://${asset_dir}" GIRA_INSTALL_DIR="${install_dir}" sh install.sh
           "${install_dir}/gira" --help >/dev/null
-          "${install_dir}/gira" version
-          "${install_dir}/gira" version --json | grep "\"version\": \"${version}\""
+          corrupt_dir="$(mktemp -d)"
+          reject_dir="$(mktemp -d)"
+          cp "${asset_dir}/${archive}" "${corrupt_dir}/${archive}"
+          printf '%064d  %s\n' 0 "$archive" > "$corrupt_dir/checksums.txt"
+          if GIRA_VERSION="$version" GIRA_BASE_URL="file://${corrupt_dir}" GIRA_INSTALL_DIR="$reject_dir" sh install.sh; then
+            echo 'Installer accepted a checksum mismatch.' >&2
+            exit 1
+          fi
+          test ! -e "${reject_dir}/gira"
+          check_version "${install_dir}/gira"
+          fixture="$(mktemp -d)"
+          mkdir "$fixture/v0.0.0"
+          plan=$("${install_dir}/gira" cache prune --root "$fixture" --dry-run --json)
+          jq -e --arg version "$version" '.schema_version == "cache-prune-report/v1" and .active_version == $version and .dry_run and .counts.errors == 0 and .counts.applied == 0' <<< "$plan" >/dev/null
+          if [[ "$MODE" != ci && "$version" =~ [1-9] ]]; then
+            jq -e '.counts.planned == 1 and any(.actions[]; .version == "v0.0.0" and .status == "planned")' <<< "$plan" >/dev/null
+          fi
+          test -d "$fixture/v0.0.0"
 
           npm_project="$(mktemp -d)"
-          (cd "${npm_project}" && npm init -y >/dev/null)
+          npm_stage="$(mktemp -d)"
+          cp -R packages/npm/. "$npm_stage/"
+          version_env=()
+          unset GIRA_VERSION
+          if [[ "$MODE" == ci ]]; then
+            version_env=("GIRA_VERSION=$version")
+          else
+            (cd "$npm_stage" && npm version "${version#v}" --no-git-tag-version --allow-same-version)
+          fi
+          npm_tarball=$(cd "$npm_stage" && npm pack --json | jq -er '.[0].filename')
           (
             cd "${npm_project}"
-            GIRA_VERSION="${version}" GIRA_BASE_URL="file://${asset_dir}" npm install "${GITHUB_WORKSPACE}/packages/npm"
-            ./node_modules/.bin/gira version --json | grep "\"version\": \"${version}\""
+            npm init -y >/dev/null
+            env "${version_env[@]}" GIRA_BASE_URL="file://${asset_dir}" npm install "$npm_stage/$npm_tarball"
+            check_version ./node_modules/.bin/gira
           )
 
           py_project="$(mktemp -d)"
           python -m venv "${py_project}/venv"
-          "${py_project}/venv/bin/python" -m pip install "${GITHUB_WORKSPACE}/packages/pypi"
-          GIRA_VERSION="${version}" GIRA_BASE_URL="file://${asset_dir}" GIRA_PYPI_CACHE_DIR="${py_project}/cache" "${py_project}/venv/bin/gira" version --json | grep "\"version\": \"${version}\""
+          "${py_project}/venv/bin/python" -m pip install packages/pypi/dist/*.whl
+          check_version env "${version_env[@]}" GIRA_BASE_URL="file://${asset_dir}" GIRA_PYPI_CACHE_DIR="${py_project}/cache" "${py_project}/venv/bin/gira"
 
       - name: Upload build artifact
         uses: actions/upload-artifact@v7.0.1
@@ -158,31 +246,17 @@ jobs:
           path: release-assets/*
           if-no-files-found: error
 
-  release:
-    name: Publish GitHub release
-    needs: build
-    if: startsWith(github.ref, 'refs/tags/v')
+  prepare:
+    name: Assemble and validate release assets
+    needs: [validate, build]
+    if: contains(fromJSON('["candidate", "release"]'), needs.validate.outputs.mode)
     runs-on: ubuntu-latest
     permissions:
-      contents: write
-
+      contents: read
+      actions: read
+    env:
+      VERSION: ${{ needs.validate.outputs.version }}
     steps:
-      - name: Validate release tag
-        run: |
-          set -euo pipefail
-          case "${GITHUB_REF_NAME}" in
-            v[0-9]*.[0-9]*.[0-9]*)
-              ;;
-            *)
-              echo "release tag must match vMAJOR.MINOR.PATCH" >&2
-              exit 1
-              ;;
-          esac
-          if ! printf '%s\n' "${GITHUB_REF_NAME}" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+$'; then
-            echo "release tag must match vMAJOR.MINOR.PATCH" >&2
-            exit 1
-          fi
-
       - name: Check out repository
         uses: actions/checkout@v6.0.2
 
@@ -193,19 +267,19 @@ jobs:
           merge-multiple: true
 
       - name: Package docs contract snapshot
-        run: sh scripts/package-docs-snapshot.sh "${GITHUB_REF_NAME}" release-assets
+        run: sh scripts/package-docs-snapshot.sh "$VERSION" release-assets
 
       - name: Generate checksum asset
         run: |
           set -euo pipefail
           cd release-assets
           expected_assets=(
-            "gira_${GITHUB_REF_NAME}_darwin_amd64.tar.gz"
-            "gira_${GITHUB_REF_NAME}_darwin_arm64.tar.gz"
-            "gira_${GITHUB_REF_NAME}_linux_amd64.tar.gz"
-            "gira_${GITHUB_REF_NAME}_linux_arm64.tar.gz"
-            "gira_${GITHUB_REF_NAME}_windows_amd64.zip"
-            "gira_${GITHUB_REF_NAME}_docs.tar.gz"
+            "gira_${VERSION}_darwin_amd64.tar.gz"
+            "gira_${VERSION}_darwin_arm64.tar.gz"
+            "gira_${VERSION}_linux_amd64.tar.gz"
+            "gira_${VERSION}_linux_arm64.tar.gz"
+            "gira_${VERSION}_windows_amd64.zip"
+            "gira_${VERSION}_docs.tar.gz"
           )
           for asset in "${expected_assets[@]}"; do
             test -f "${asset}"
@@ -215,27 +289,53 @@ jobs:
           sha256sum "${expected_assets[@]}" > checksums.txt
           sha256sum -c checksums.txt
 
+      - name: Require a successful pre-tag candidate for this version and commit
+        if: needs.validate.outputs.mode == 'release'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash scripts/require-release-candidate.sh "$GITHUB_REPOSITORY" "$GITHUB_SHA" "$VERSION"
+
+      - name: Upload validated release bundle
+        uses: actions/upload-artifact@v7.0.1
+        with:
+          name: ${{ format('{0}-bundle-{1}', needs.validate.outputs.mode, needs.validate.outputs.version) }}
+          path: release-assets/*
+          if-no-files-found: error
+
+  release:
+    name: Publish GitHub release
+    needs: [validate, prepare]
+    if: needs.validate.outputs.mode == 'release'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Download validated release bundle
+        uses: actions/download-artifact@v8.0.1
+        with:
+          name: release-bundle-${{ needs.validate.outputs.version }}
+          path: release-assets
+
       - name: Publish release assets
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           tag="${GITHUB_REF_NAME}"
-          if gh release view "${tag}" >/dev/null 2>&1; then
+          if gh release view "${tag}" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             echo "release ${tag} already exists; refusing to replace immutable release assets" >&2
             exit 1
           fi
-          gh release create "${tag}" release-assets/* --verify-tag --title "${tag}" --generate-notes
+          gh release create "${tag}" release-assets/* --repo "$GITHUB_REPOSITORY" --verify-tag --title "${tag}" --generate-notes
 
   npm:
     name: Publish npm wrapper
-    needs: release
-    # Tag pushes publish after the GitHub Release succeeds. A manual dispatch
-    # backfills npm for an existing release whose npm publish was missed.
+    needs: [validate, release]
+    # A dispatch is read-only unless the validated mode is npm backfill.
     if: >-
-      always() &&
-      ((github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') && needs.release.result == 'success') ||
-      github.event_name == 'workflow_dispatch')
+      always() && !cancelled() && needs.validate.result == 'success' &&
+      ((needs.validate.outputs.mode == 'release' && needs.release.result == 'success') ||
+      needs.validate.outputs.mode == 'backfill')
     runs-on: ubuntu-latest
     # One npm publish at a time, so the latest-tag comparison and the publish
     # cannot interleave with another run. `queue: max` keeps every waiting
@@ -383,15 +483,7 @@ jobs:
           RELEASE_TAG: ${{ github.ref_name }}
         run: |
           set -euo pipefail
-          python - <<'PY'
-          import os
-          from pathlib import Path
-
-          path = Path("packages/pypi/pyproject.toml")
-          version = os.environ["RELEASE_TAG"].removeprefix("v")
-          text = path.read_text()
-          path.write_text(text.replace('version = "0.0.0.dev0"', f'version = "{version}"'))
-          PY
+          bash scripts/set-pypi-release-version.sh "$RELEASE_TAG"
           python -m pip install --upgrade build twine
           python -m build packages/pypi
           python -m twine check packages/pypi/dist/*

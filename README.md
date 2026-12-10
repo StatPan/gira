@@ -730,19 +730,11 @@ GOBIN="$(mktemp -d)" go install ./cmd/gira
 
 ## Release Flow
 
-Tagged Go releases are built by `.github/workflows/release.yml`. Pull requests and `main` pushes run validation builds only. Tags that start with `v` publish stable GitHub Release assets, then publish configured package-manager channels.
+Tagged Go releases are built by `.github/workflows/release.yml`. Pull requests and `main` pushes run validation builds only. A stable version tag publishes GitHub Release assets and configured package-manager channels only after matching candidate evidence and tagged checks pass.
 
 The workflow checks `install.sh` syntax, runs `go test ./...`, runs npm and PyPI wrapper tests, builds Linux, macOS, and Windows CLI archives with version metadata, generates `checksums.txt`, verifies the checksum manifest, and publishes those assets to the GitHub release. Published release assets are treated as immutable; rerun with a new patch tag instead of replacing an existing release. It publishes `@statpan/gira` through npm trusted publishing (no token). If `PYPI_API_TOKEN` is configured, it publishes `gira-cli`. If `HOMEBREW_TAP_TOKEN` is configured, it updates `StatPan/homebrew-tap`.
 
-Maintainer flow:
-
-```bash
-git checkout main
-git pull --ff-only origin main
-$EDITOR CHANGELOG.md
-git tag -a v1.0.0 -m "gira v1.0.0"
-git push origin v1.0.0
-```
+Maintainers: follow the [candidate-first release procedure](docs/release-distribution.md#release-flow). Validate the exact `main` commit and intended version in a non-publishing run before pushing a stable tag.
 
 Expected release assets:
 

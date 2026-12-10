@@ -193,7 +193,7 @@ For source builds, the module is `github.com/StatPan/gira` and the binary packag
 
 Package-manager wrappers such as npm, bun, uv, pip, pipx, or Homebrew are distribution channels for the Go-built `gira` release binary. They should not introduce a second product runtime. apt/deb packaging remains a future channel.
 
-Tagged Go releases are built by `.github/workflows/release.yml`. Maintainers publish one by tagging `main` with a `v*` tag and pushing the tag; the workflow checks the installer syntax, runs Go tests plus npm and PyPI wrapper tests, builds Linux/macOS/Windows archives with version metadata, generates `checksums.txt`, verifies it, attaches the assets to the GitHub release, and publishes configured npm/PyPI/Homebrew channels.
+Tagged Go releases are built by `.github/workflows/release.yml`. Maintainers must follow the [candidate-first release procedure](release-distribution.md#release-flow): validate the exact `main` commit and version without publishing, then tag that commit. The tag workflow repeats its checks and requires matching candidate evidence before publishing GitHub assets or configured package-manager channels.
 
 ## Output Conventions
 

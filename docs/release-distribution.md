@@ -41,8 +41,8 @@ Gira ships as one Go-built binary. Package-manager channels are wrappers around 
 - Release cadence: batch changes instead of releasing after every merge.
   After each merge, and when an agent starts work in this repository, the
   agent checks the `Unreleased` section of
-  `CHANGELOG.md` and cuts a release, by the rule above and without asking,
-  when any of these holds:
+  `CHANGELOG.md` and starts release validation, without asking, when any of
+  these holds. Cadence does not grant permission to skip readiness checks:
   - it contains a security fix, or a fix for a bug that blocks a documented
     command or workflow (release right away);
   - it has three or more user-facing entries;
@@ -78,13 +78,34 @@ status, while new Gira-managed stories receive the declaration automatically.
 
 ## Release Flow
 
-1. Merge feature PRs into `main`.
-2. Verify `go test ./...`, release workflow checks, and the release readiness gate.
-3. Update `CHANGELOG.md`.
-4. Tag `main`, for example `git tag -a v1.0.0 -m "gira v1.0.0" && git push origin v1.0.0`.
-5. The GitHub Actions release workflow builds archives, verifies checksums, publishes the GitHub Release, and then publishes configured package-manager channels.
-6. Smoke-test the tagged installer and any published package-manager channels before advertising the new version.
-7. Optionally capture an adoption signal snapshot for the release using
+1. Merge the candidate changes and release notes into `main`. Verify the release
+   readiness checks on the final commit, including the release-notes change.
+2. Record the full SHA and intended version, then dispatch a non-publishing run:
+
+   ```bash
+   gh workflow run release.yml --ref main -f candidate_version="$version" -f candidate_sha="$sha"
+   ```
+
+   This builds the five platform archives and docs snapshot, verifies the
+   bundle, and installs and runs native Linux amd64 through the direct installer,
+   npm, and PyPI wrappers. The install check verifies both the version and
+   commit; it does not exercise the live registries. The other targets are
+   cross-built, not natively executed. A candidate dispatch cannot publish.
+3. Wait for success and attach the Actions run and representative workflow
+   evidence to the release tracking issue. Exercise the changed workflows using
+   the candidate binary in an isolated fixture or approved dogfood repository;
+   include meaningful success and failure cases. Missing or failed evidence
+   blocks tagging. If the commit or intended version changes, start over with
+   a matching candidate; do not tag a newer commit on old evidence.
+4. Tag the validated SHA (not the moving branch tip), for example
+   `git tag -a "$version" "$sha" -m "gira $version"` and then push the tag.
+   The tag run repeats the automated checks on its own build and requires a
+   successful, non-expired candidate bundle from `main` for the exact SHA and
+   version before publishing any new release or channel.
+5. After publication, smoke-test the live installer and configured channels
+   before announcing the release. This checks registry and delivery behavior;
+   it does not replace the pre-tag gate.
+6. Optionally capture an adoption signal snapshot for the release using
    `docs/adoption-signal-model.md`. The snapshot is directional evidence only;
    do not convert package downloads into active-user claims.
 

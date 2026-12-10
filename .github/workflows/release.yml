@@ -135,8 +135,14 @@ jobs:
 
       - name: Build PyPI wrapper package
         if: matrix.goos == 'linux' && matrix.goarch == 'amd64'
+        env:
+          MODE: ${{ needs.validate.outputs.mode }}
+          VERSION: ${{ needs.validate.outputs.version }}
         run: |
           set -euo pipefail
+          if [[ "$MODE" != ci ]]; then
+            bash scripts/set-pypi-release-version.sh "$VERSION"
+          fi
           python -m pip install --upgrade build twine
           python -m build packages/pypi
           python -m twine check packages/pypi/dist/*
@@ -176,11 +182,12 @@ jobs:
           GOOS: ${{ matrix.goos }}
           GOARCH: ${{ matrix.goarch }}
           VERSION: ${{ needs.validate.outputs.version }}
+          MODE: ${{ needs.validate.outputs.mode }}
         run: |
           set -euo pipefail
           version="$VERSION"
           check_version() {
-            "$1" version --json | jq -e --arg version "$version" --arg sha "$GITHUB_SHA" '.version == $version and .commit == $sha' >/dev/null
+            "$@" version --json | jq -e --arg version "$version" --arg sha "$GITHUB_SHA" '.version == $version and .commit == $sha' >/dev/null
           }
           name="gira_${version}_${GOOS}_${GOARCH}"
           archive="${name}.tar.gz"
@@ -192,8 +199,8 @@ jobs:
           "${install_dir}/gira" --help >/dev/null
           corrupt_dir="$(mktemp -d)"
           reject_dir="$(mktemp -d)"
-          cp "${asset_dir}/checksums.txt" "${corrupt_dir}/"
-          printf 'corrupt archive\n' > "${corrupt_dir}/${archive}"
+          cp "${asset_dir}/${archive}" "${corrupt_dir}/${archive}"
+          printf '%064d  %s\n' 0 "$archive" > "$corrupt_dir/checksums.txt"
           if GIRA_VERSION="$version" GIRA_BASE_URL="file://${corrupt_dir}" GIRA_INSTALL_DIR="$reject_dir" sh install.sh; then
             echo 'Installer accepted a checksum mismatch.' >&2
             exit 1
@@ -202,22 +209,35 @@ jobs:
           check_version "${install_dir}/gira"
           fixture="$(mktemp -d)"
           mkdir "$fixture/v0.0.0"
-          "${install_dir}/gira" cache prune --root "$fixture" --dry-run --json |
-            jq -e --arg version "$version" '.schema_version == "cache-prune-report/v1" and .active_version == $version and .dry_run and .counts.errors == 0 and .counts.applied == 0' >/dev/null
+          plan=$("${install_dir}/gira" cache prune --root "$fixture" --dry-run --json)
+          jq -e --arg version "$version" '.schema_version == "cache-prune-report/v1" and .active_version == $version and .dry_run and .counts.errors == 0 and .counts.applied == 0' <<< "$plan" >/dev/null
+          if [[ "$MODE" != ci && "$version" =~ [1-9] ]]; then
+            jq -e '.counts.planned == 1 and any(.actions[]; .version == "v0.0.0" and .status == "planned")' <<< "$plan" >/dev/null
+          fi
           test -d "$fixture/v0.0.0"
 
           npm_project="$(mktemp -d)"
-          (cd "${npm_project}" && npm init -y >/dev/null)
+          npm_stage="$(mktemp -d)"
+          cp -R packages/npm/. "$npm_stage/"
+          version_env=()
+          unset GIRA_VERSION
+          if [[ "$MODE" == ci ]]; then
+            version_env=("GIRA_VERSION=$version")
+          else
+            (cd "$npm_stage" && npm version "${version#v}" --no-git-tag-version --allow-same-version)
+          fi
+          npm_tarball=$(cd "$npm_stage" && npm pack --json | jq -er '.[0].filename')
           (
             cd "${npm_project}"
-            GIRA_VERSION="${version}" GIRA_BASE_URL="file://${asset_dir}" npm install "${GITHUB_WORKSPACE}/packages/npm"
+            npm init -y >/dev/null
+            env "${version_env[@]}" GIRA_BASE_URL="file://${asset_dir}" npm install "$npm_stage/$npm_tarball"
             check_version ./node_modules/.bin/gira
           )
 
           py_project="$(mktemp -d)"
           python -m venv "${py_project}/venv"
-          "${py_project}/venv/bin/python" -m pip install "${GITHUB_WORKSPACE}/packages/pypi"
-          GIRA_VERSION="${version}" GIRA_BASE_URL="file://${asset_dir}" GIRA_PYPI_CACHE_DIR="${py_project}/cache" check_version "${py_project}/venv/bin/gira"
+          "${py_project}/venv/bin/python" -m pip install packages/pypi/dist/*.whl
+          check_version env "${version_env[@]}" GIRA_BASE_URL="file://${asset_dir}" GIRA_PYPI_CACHE_DIR="${py_project}/cache" "${py_project}/venv/bin/gira"
 
       - name: Upload build artifact
         uses: actions/upload-artifact@v7.0.1
@@ -302,11 +322,11 @@ jobs:
         run: |
           set -euo pipefail
           tag="${GITHUB_REF_NAME}"
-          if gh release view "${tag}" >/dev/null 2>&1; then
+          if gh release view "${tag}" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             echo "release ${tag} already exists; refusing to replace immutable release assets" >&2
             exit 1
           fi
-          gh release create "${tag}" release-assets/* --verify-tag --title "${tag}" --generate-notes
+          gh release create "${tag}" release-assets/* --repo "$GITHUB_REPOSITORY" --verify-tag --title "${tag}" --generate-notes
 
   npm:
     name: Publish npm wrapper
@@ -463,15 +483,7 @@ jobs:
           RELEASE_TAG: ${{ github.ref_name }}
         run: |
           set -euo pipefail
-          python - <<'PY'
-          import os
-          from pathlib import Path
-
-          path = Path("packages/pypi/pyproject.toml")
-          version = os.environ["RELEASE_TAG"].removeprefix("v")
-          text = path.read_text()
-          path.write_text(text.replace('version = "0.0.0.dev0"', f'version = "{version}"'))
-          PY
+          bash scripts/set-pypi-release-version.sh "$RELEASE_TAG"
           python -m pip install --upgrade build twine
           python -m build packages/pypi
           python -m twine check packages/pypi/dist/*

@@ -513,7 +513,9 @@ func FinishWorkWithOptions(repo RepoRef, issueNumber int, dryRun bool, wait time
 	if jiraDone.AlreadyDone() {
 		result.Actions = append(result.Actions, WorkFinishAction{Action: "jira:done", Status: "skipped", Detail: jiraDone.ApplyDetail()})
 	}
-	result.Actions = append(result.Actions, plannedOrAppliedAction("pr:merge", dryRun, fmt.Sprintf("squash merge PR #%d and delete remote branch", status.PRNumber)))
+	if dryRun {
+		result.Actions = append(result.Actions, plannedOrAppliedAction("pr:merge", true, fmt.Sprintf("squash merge PR #%d and request remote branch deletion", status.PRNumber)))
+	}
 	result.Warnings = append(result.Warnings, fmt.Sprintf("IRREVERSIBLE: ticket finish --apply will squash merge PR #%d and delete its remote branch", status.PRNumber))
 	if dryRun {
 		if jiraDone.Enabled {
@@ -715,6 +717,7 @@ func FinishWorkWithOptions(repo RepoRef, issueNumber int, dryRun bool, wait time
 			result.HeadConstraint.State = "merged_verified"
 		}
 	}
+	result.Actions = append(result.Actions, WorkFinishAction{Action: "pr:merge", Status: "applied", Detail: fmt.Sprintf("verified squash merge of PR #%d", status.PRNumber)})
 	jiraDone, err = planJiraDoneTransition(repo, dryRun, jiraDone)
 	if err != nil {
 		return result, err
@@ -798,21 +801,24 @@ func unknownFinishPRStatus(previous DevPRStatusResult) DevPRStatusResult {
 }
 
 func reconcileFinishMergeRequestFailure(repo RepoRef, issueNumber int, initial DevPRStatusResult, expectedHeadSHA string, previous DevPRStatusResult, runner CommandRunner, result *WorkFinishResult, requestErr error) (DevPRStatusResult, bool, error) {
-	current, readErr := DevPRStatus(repo, issueNumber, runner)
-	if readErr != nil || current.PRNumber <= 0 || strings.TrimSpace(current.State) == "" || strings.EqualFold(current.State, "UNKNOWN") {
+	current, verifyErr := verifyMergedDevPR(repo, issueNumber, previous.PRNumber, previous, runner)
+	if current.PRNumber != previous.PRNumber || strings.TrimSpace(current.State) == "" || strings.EqualFold(current.State, "UNKNOWN") {
 		current = unknownFinishPRStatus(previous)
 		result.PRState = current.State
 		result.MergeRequestStatus = "ambiguous_native_unverified"
 		result.HeadConstraint.State = "reconciliation_failed"
-		result.HeadConstraint.MismatchReason = fmt.Sprintf("merge request was dispatched (%v) but current native PR identity is unavailable (%v)", requestErr, readErr)
+		result.HeadConstraint.MismatchReason = fmt.Sprintf("merge request was dispatched (%v) but current native PR identity is unavailable (%v)", requestErr, verifyErr)
 		result.Blockers = appendUniqueStrings(result.Blockers, "merge_state_unavailable", "expected_head_verification_unavailable")
 		result.Actions = append(result.Actions, WorkFinishAction{Action: "pr:merge", Status: "blocked", Detail: "merge request was dispatched; native merged state could not be verified"})
 		return current, false, fmt.Errorf("ticket finish blocked: %s", result.HeadConstraint.MismatchReason)
 	}
 	result.PRState = current.State
 	result.HeadConstraint.ObservedPostMergeHeadSHA = strings.TrimSpace(current.HeadSHA)
-	if blocker, reason := validateFinishHeadIdentity(repo, issueNumber, expectedHeadSHA, initial, current, "native readback after dispatched merge request"); reason != "" {
+	if blocker, reason := validateFinishHeadIdentity(repo, issueNumber, expectedHeadSHA, initial, current, "native readback after dispatched merge request"); reason != "" && (!strings.EqualFold(current.State, "MERGED") || verifyErr == nil) {
 		result.MergeRequestStatus = "ambiguous_native_identity_mismatch"
+		if strings.EqualFold(current.State, "MERGED") && blocker == "expected_head_mismatch" {
+			result.MergeRequestStatus = "ambiguous_native_head_mismatch"
+		}
 		result.Merged = strings.EqualFold(current.State, "MERGED")
 		result.HeadConstraint.MismatchReason = reason
 		if blocker == "expected_head_mismatch" {
@@ -833,40 +839,18 @@ func reconcileFinishMergeRequestFailure(repo RepoRef, issueNumber int, initial D
 		result.Actions = append(result.Actions, WorkFinishAction{Action: "pr:merge", Status: "failed", Detail: result.HeadConstraint.MismatchReason})
 		return current, false, fmt.Errorf("ticket finish blocked: %s", result.HeadConstraint.MismatchReason)
 	}
-	result.MergeRequestStatus = "ambiguous_native_merged"
 	result.Merged = true
-	verified, verifyErr := verifyMergedDevPR(repo, issueNumber, current.PRNumber, current, runner)
-	result.PRState = verified.State
-	result.Merged = true
-	if strings.TrimSpace(verified.State) != "" && !strings.EqualFold(verified.State, "UNKNOWN") {
-		result.Merged = strings.EqualFold(verified.State, "MERGED")
-	}
-	result.HeadConstraint.ObservedPostMergeHeadSHA = strings.TrimSpace(verified.HeadSHA)
 	if verifyErr != nil {
 		result.MergeRequestStatus = "ambiguous_native_unverified"
 		result.HeadConstraint.State = "reconciliation_failed"
 		result.HeadConstraint.MismatchReason = fmt.Sprintf("native PR reported MERGED after dispatched request but immutable merge identity could not be verified: %v", verifyErr)
 		result.Blockers = appendUniqueStrings(result.Blockers, "pr_binding")
 		result.Actions = append(result.Actions, WorkFinishAction{Action: "pr:merge", Status: "blocked", Detail: result.HeadConstraint.MismatchReason})
-		return verified, false, fmt.Errorf("ticket finish blocked: %s", result.HeadConstraint.MismatchReason)
-	}
-	if blocker, reason := validateFinishHeadIdentity(repo, issueNumber, expectedHeadSHA, initial, verified, "native merged-state readback after ambiguous request"); reason != "" {
-		result.MergeRequestStatus = "ambiguous_native_head_mismatch"
-		result.Merged = true
-		result.HeadConstraint.MismatchReason = reason
-		if blocker == "expected_head_mismatch" {
-			result.HeadConstraint.State = "mismatch"
-		} else {
-			result.HeadConstraint.State = "identity_mismatch"
-		}
-		result.Blockers = appendUniqueStrings(result.Blockers, blocker)
-		result.Actions = append(result.Actions, WorkFinishAction{Action: "head:verify", Status: "blocked", Detail: reason})
-		result.NextStep = finishHeadMismatchNextStep(repo, issueNumber, result.HeadConstraint, blocker)
-		return verified, false, fmt.Errorf("ticket finish blocked: %s: %s", blocker, reason)
+		return current, false, fmt.Errorf("ticket finish blocked: %s", result.HeadConstraint.MismatchReason)
 	}
 	result.HeadConstraint.State = "merged_verified"
 	result.MergeRequestStatus = "ambiguous_native_verified"
-	return verified, true, nil
+	return current, true, nil
 }
 
 func blockFinishHeadConstraint(repo RepoRef, issueNumber int, runner CommandRunner, result WorkFinishResult, status DevPRStatusResult, blocker string, reason string) (WorkFinishResult, error) {

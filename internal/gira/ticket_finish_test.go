@@ -458,7 +458,7 @@ func TestFinishWorkRESTFallbackRefusesChangedExpectedHeadWithoutUnpinnedRetry(t 
 			finishHeadPRList(finishDifferentHeadSHA, "OPEN", false, "COMPLETED"),
 		},
 		"gh api rate_limit":                    {[]byte(`{"resources":{"core":{"limit":5000,"remaining":4900,"used":100,"reset":1783069200},"graphql":{"limit":5000,"remaining":4900,"used":100,"reset":1783069200},"search":{"limit":30,"remaining":30,"used":0,"reset":1783069200}}}`)},
-		"gh api repos/StatPan/gira/pulls/220":  {[]byte(fmt.Sprintf(`{"state":"open","mergeable":true,"mergeable_state":"clean","head":{"sha":%q},"base":{"ref":"main","sha":%q}}`, finishDifferentHeadSHA, finishBaseSHA))},
+		"gh api repos/StatPan/gira/pulls/220":  {[]byte(fmt.Sprintf(`{"state":"open","mergeable":true,"mergeable_state":"clean","head":{"sha":%q},"base":{"ref":"main","sha":%q}}`, finishDifferentHeadSHA, finishBaseSHA)), []byte(fmt.Sprintf(`{"number":220,"state":"open","body":"Closes #219","head":{"ref":"issue-219-finish","sha":%q},"base":{"ref":"main","sha":%q}}`, finishDifferentHeadSHA, finishBaseSHA))},
 		"gh api repos/StatPan/gira/issues/219": finishIssueResponses(),
 	}, errs: map[string]error{
 		mergeCommand: fmt.Errorf("GraphQL: API rate limit exceeded"),
@@ -1619,6 +1619,7 @@ func TestFinishWorkOrdinaryAmbiguousMergeRequestReconcilesExpectedHead(t *testin
 			finishHeadPRList(finishExpectedHeadSHA, "OPEN", false, "COMPLETED"),
 		}
 		runner, posts := newOrdinaryHeadFinishRunner(t, prLists, nil, mergeErr)
+		runner.errs["gh api repos/StatPan/gira/pulls/220"] = fmt.Errorf("native PR endpoint unavailable")
 		result, err := FinishWorkWithOptions(repo, 219, false, 0, WorkFinishOptions{ExpectedHeadSHA: finishExpectedHeadSHA, SyncLocal: true}, runner)
 		if err == nil || !containsString(result.Blockers, "merge_state_unavailable") || result.MergeRequestStatus != "ambiguous_native_unverified" || result.PRState != "UNKNOWN" || result.Receipt.PullRequest.State != "UNKNOWN" {
 			t.Fatalf("unavailable native readback must be marked ambiguous without stale OPEN status, result=%+v err=%v", result, err)
@@ -1656,7 +1657,6 @@ func TestFinishWorkRecordedAmbiguousMergeRequestUsesImmutableReviewedHead(t *tes
 		runner.pullResponses = [][]byte{
 			recordedFinishPR(finishExpectedHeadSHA, finishBaseSHA, "dev", false, ""),
 			recordedFinishPR(finishExpectedHeadSHA, finishBaseSHA, "dev", false, ""),
-			recordedFinishPR(finishExpectedHeadSHA, finishBaseSHA, "dev", true, "merge220"),
 			recordedFinishPR(finishDifferentHeadSHA, finishBaseSHA, "dev", true, "merge220"),
 		}
 		result, err := FinishWorkWithOptions(repo, 219, false, 0, WorkFinishOptions{ExpectedHeadSHA: finishExpectedHeadSHA, SyncLocal: true}, runner)
@@ -1675,7 +1675,6 @@ func TestFinishWorkRecordedAmbiguousMergeRequestUsesImmutableReviewedHead(t *tes
 		runner.pullResponses = [][]byte{
 			recordedFinishPR(finishExpectedHeadSHA, finishBaseSHA, "dev", false, ""),
 			recordedFinishPR(finishExpectedHeadSHA, finishBaseSHA, "dev", false, ""),
-			recordedFinishPR(finishExpectedHeadSHA, finishBaseSHA, "dev", true, "merge220"),
 			recordedFinishPR("", finishBaseSHA, "dev", true, "merge220"),
 		}
 		result, err := FinishWorkWithOptions(repo, 219, false, 0, WorkFinishOptions{ExpectedHeadSHA: finishExpectedHeadSHA, SyncLocal: true}, runner)
@@ -1865,7 +1864,7 @@ func TestFinishOutcomeRealDraftMutationFailure(t *testing.T) {
 func TestFinishOutcomeRealMergeFailure(t *testing.T) {
 	useFinishReviewPolicy(t, FinishReviewPolicyNone)
 	repo := RepoRef{Owner: "StatPan", Name: "gira"}
-	runner := &finishRunner{outputs: map[string][][]byte{finishPRListKey: {finishHeadPRList(finishExpectedHeadSHA, "OPEN", false, "COMPLETED"), finishHeadPRList(finishExpectedHeadSHA, "OPEN", false, "COMPLETED"), finishHeadPRList(finishExpectedHeadSHA, "OPEN", false, "COMPLETED")}}, errs: map[string]error{"gh pr merge 220 --repo StatPan/gira --squash --delete-branch --match-head-commit " + finishExpectedHeadSHA: fmt.Errorf("merge failed")}}
+	runner := &finishRunner{outputs: map[string][][]byte{"gh api repos/StatPan/gira/pulls/220": {[]byte(fmt.Sprintf(`{"number":220,"state":"open","body":"Closes #219","head":{"ref":"issue-219-finish","sha":%q},"base":{"ref":"main","sha":%q}}`, finishExpectedHeadSHA, finishBaseSHA))}, finishPRListKey: {finishHeadPRList(finishExpectedHeadSHA, "OPEN", false, "COMPLETED"), finishHeadPRList(finishExpectedHeadSHA, "OPEN", false, "COMPLETED"), finishHeadPRList(finishExpectedHeadSHA, "OPEN", false, "COMPLETED")}}, errs: map[string]error{"gh pr merge 220 --repo StatPan/gira --squash --delete-branch --match-head-commit " + finishExpectedHeadSHA: fmt.Errorf("merge failed")}}
 	result, err := FinishWork(repo, 219, false, 0, runner)
 	if err == nil || !result.OutcomeEvaluated || result.OutcomeErrorKind != "merge_failed" || !result.OutcomeReadiness.Ready {
 		t.Fatalf("result=%+v outcome=%+v err=%v calls=%v", result, result.OutcomeReadiness, err, runner.calls)

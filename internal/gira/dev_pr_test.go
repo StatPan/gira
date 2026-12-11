@@ -242,12 +242,12 @@ func TestTicketStatusAndFinishUseCurrentRerunChecks(t *testing.T) {
 	outputs := map[string][]byte{
 		"gh api repos/StatPan/gira/issues/219":                                                []byte(`{"number":219,"title":"Finish","state":"open","labels":[{"name":"status:in-review"}]}`),
 		"gh api repos/StatPan/gira/issues/219/timeline --paginate":                            []byte(`[{"source":{"issue":{"number":220,"pull_request":{"url":"https://api.github.com/repos/StatPan/gira/pulls/220"}}}}]`),
-		"gh api repos/StatPan/gira/pulls/220":                                                 []byte(`{"number":220,"body":"Closes #219","state":"open","html_url":"https://github.com/StatPan/gira/pull/220","mergeable_state":"clean","head":{"ref":"issue-219-finish","sha":"head123"},"base":{"ref":"main","sha":"` + baseSHA + `"}}`),
+		"gh api repos/StatPan/gira/pulls/220":                                                 []byte(`{"number":220,"body":"Closes #219","state":"open","html_url":"https://github.com/StatPan/gira/pull/220","mergeable_state":"clean","head":{"ref":"issue-219-finish","sha":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},"base":{"ref":"main","sha":"` + baseSHA + `"}}`),
 		"gh api repos/StatPan/gira/contents/.gira/config.yaml --method GET -f ref=" + baseSHA: githubContentsFile(".gira/config.yaml", "repo: StatPan/gira\nfinish_review_policy: required\nprofiles:\n  default:\n    labels: []\n"),
 		"gh api repos/StatPan/gira/pulls/220/reviews --paginate":                              []byte(`[{"state":"APPROVED","submitted_at":"2026-09-26T09:00:00Z"}]`),
-		"gh api repos/StatPan/gira/pulls/220/reviews --paginate --slurp":                      []byte(`[[{"state":"APPROVED","commit_id":"head123"}]]`),
-		"gh api repos/StatPan/gira/actions/runs/100":                                          []byte(`{"workflow_id":42,"head_sha":"head123"}`),
-		"gh api repos/StatPan/gira/commits/head123/status":                                    []byte(`{"statuses":[]}`),
+		"gh api repos/StatPan/gira/pulls/220/reviews --paginate --slurp":                      []byte(`[[{"state":"APPROVED","commit_id":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}]]`),
+		"gh api repos/StatPan/gira/actions/runs/100":                                          []byte(`{"workflow_id":42,"head_sha":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}`),
+		"gh api repos/StatPan/gira/commits/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/status":   []byte(`{"statuses":[]}`),
 	}
 	var runs strings.Builder
 	runs.WriteString(`{"check_runs":[`)
@@ -263,11 +263,11 @@ func TestTicketStatusAndFinishUseCurrentRerunChecks(t *testing.T) {
 				conclusion = "failure"
 			}
 			fmt.Fprintf(&runs, `{"name":%q,"status":"completed","conclusion":%q,"html_url":"https://github.com/StatPan/gira/actions/runs/100/job/%d","app":{"id":15368,"slug":"github-actions"}}`, name, conclusion, jobID)
-			outputs[fmt.Sprintf("gh api repos/StatPan/gira/actions/jobs/%d", jobID)] = []byte(fmt.Sprintf(`{"id":%d,"run_id":100,"run_attempt":%d,"head_sha":"head123","name":%q}`, jobID, attempt, name))
+			outputs[fmt.Sprintf("gh api repos/StatPan/gira/actions/jobs/%d", jobID)] = []byte(fmt.Sprintf(`{"id":%d,"run_id":100,"run_attempt":%d,"head_sha":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","name":%q}`, jobID, attempt, name))
 		}
 	}
 	runs.WriteString(`]}`)
-	outputs["gh api repos/StatPan/gira/commits/head123/check-runs -X GET -f per_page=100 -f filter=all --paginate --slurp"] = []byte(runs.String())
+	outputs["gh api repos/StatPan/gira/commits/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/check-runs -X GET -f per_page=100 -f filter=all --paginate --slurp"] = []byte(runs.String())
 	runner := devPRRunner{outputs: outputs}
 	status, err := GetWorkStatus(repo, 219, runner)
 	if err != nil {

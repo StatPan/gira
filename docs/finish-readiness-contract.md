@@ -195,10 +195,14 @@ When several PRs contain a closing reference, Gira resolves them conservatively:
 Finish preserves the selected PR number across merge and final status
 resolution. Before writing a successful receipt, Gira fetches that exact PR and
 requires its merged state, closing relationship, head SHA, and merge commit SHA.
-An explicit `--expect-head` is checked at each finish boundary and passed
-unchanged as the merge precondition, independent of review policy. The
-recorded-review lane captures its reviewed head and also rechecks the base
-binding and current receipt immediately before merge. GitHub's merge API does
+`finish --apply` pins the selected PR's full head SHA internally, independent
+of review policy. If the head cannot be verified or changes during the
+invocation, Gira refuses to merge rather than selecting a new head. GitHub CLI
+and REST merge requests both carry the pin. Use `--expect-head` only when a
+caller needs to enforce an exact head observed before this invocation; a
+separate `--dry-run` by itself does not bind a later invocation. The
+recorded-review lane also rechecks the base binding and current receipt
+immediately before merge. GitHub's merge API does
 not expose a corresponding base-SHA precondition, so Gira retains its existing
 base checks without claiming that the base is atomic.
 

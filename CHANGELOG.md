@@ -12,6 +12,8 @@ Added:
 
 Fixed:
 
+- `ticket finish --apply` pins the evaluated PR head without requiring an
+  explicit SHA, and stops instead of merging a changed or unverifiable head (#1020).
 - npm publishing of `@statpan/gira` now uses npm trusted publishing (GitHub
   Actions OIDC) instead of an `NPM_TOKEN` secret, which had expired and left npm
   at 3.1.3. A manual `workflow_dispatch` with `npm_tag` backfills a missed

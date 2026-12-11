@@ -240,7 +240,8 @@ func FinishWorkWithOptions(repo RepoRef, issueNumber int, dryRun bool, wait time
 		Warnings:      []string{},
 		NextStep:      fmt.Sprintf("gira ticket status --repo %s --ticket %d", repo.FullName(), issueNumber),
 	}
-	if options.ExpectedHeadSHA != "" {
+	expectedHeadSHA := options.ExpectedHeadSHA
+	if expectedHeadSHA != "" {
 		result.HeadConstraint = &WorkFinishHeadConstraint{
 			ExpectedHeadSHA: options.ExpectedHeadSHA,
 			ExpectedSource:  "caller",
@@ -278,11 +279,26 @@ func FinishWorkWithOptions(repo RepoRef, issueNumber int, dryRun bool, wait time
 	result.PRURL = status.PRURL
 	result.PRState = status.State
 	initialStatus := status
+	if expectedHeadSHA == "" && status.PRNumber > 0 && !strings.EqualFold(status.State, "MERGED") {
+		head := strings.TrimSpace(status.HeadSHA)
+		if IsFullCommitSHA(head) {
+			expectedHeadSHA = head
+			result.HeadConstraint = &WorkFinishHeadConstraint{
+				ExpectedHeadSHA: head,
+				ExpectedSource:  "observed",
+				PinMechanism:    "planned_gh_match_head_commit",
+				State:           "pending",
+			}
+		}
+	}
 	phase := "mutation_failed"
 	var evaluated *WorkFinishReadinessReport
 	defer func() {
 		out.OutcomeEvaluated = true
-		if out.Readiness.SchemaVersion != "" {
+		if evaluated != nil && out.MergeRequestStatus == "ambiguous_native_not_merged" {
+			// A failed dispatch is an execution outcome, not an intake blocker.
+			out.OutcomeReadiness = *evaluated
+		} else if out.Readiness.SchemaVersion != "" {
 			out.OutcomeReadiness = out.Readiness
 		} else if evaluated != nil {
 			out.OutcomeReadiness = *evaluated
@@ -304,8 +320,8 @@ func FinishWorkWithOptions(repo RepoRef, issueNumber int, dryRun bool, wait time
 			result.HeadConstraint.MismatchReason = "no linked pull request was available for the expected-head comparison"
 		} else {
 			result.HeadConstraint.ObservedInitialHeadSHA = strings.TrimSpace(status.HeadSHA)
-			if !strings.EqualFold(status.State, "MERGED") {
-				if blocker, reason := validateFinishHeadIdentity(repo, issueNumber, options.ExpectedHeadSHA, initialStatus, status, "initial intake"); reason != "" {
+			if !strings.EqualFold(status.State, "MERGED") && options.ExpectedHeadSHA != "" {
+				if blocker, reason := validateFinishHeadIdentity(repo, issueNumber, expectedHeadSHA, initialStatus, status, "initial intake"); reason != "" {
 					return blockFinishHeadConstraint(repo, issueNumber, runner, result, status, blocker, reason)
 				}
 				result.HeadConstraint.State = "matched"
@@ -342,7 +358,7 @@ func FinishWorkWithOptions(repo RepoRef, issueNumber int, dryRun bool, wait time
 		}
 		if result.HeadConstraint != nil {
 			result.HeadConstraint.ObservedPostMergeHeadSHA = strings.TrimSpace(status.HeadSHA)
-			if blocker, reason := validateFinishHeadIdentity(repo, issueNumber, options.ExpectedHeadSHA, initialStatus, status, "already-merged reconciliation"); reason != "" {
+			if blocker, reason := validateFinishHeadIdentity(repo, issueNumber, expectedHeadSHA, initialStatus, status, "already-merged reconciliation"); reason != "" {
 				result.Merged = true
 				result.MergeRequestStatus = "already_merged_head_mismatch"
 				return blockFinishHeadConstraint(repo, issueNumber, runner, result, status, blocker, reason)
@@ -408,7 +424,7 @@ func FinishWorkWithOptions(repo RepoRef, issueNumber int, dryRun bool, wait time
 		result.PRState = status.State
 		if result.HeadConstraint != nil {
 			result.HeadConstraint.ObservedAfterReadySHA = strings.TrimSpace(status.HeadSHA)
-			if blocker, reason := validateFinishHeadIdentity(repo, issueNumber, options.ExpectedHeadSHA, initialStatus, status, "after ready transition"); reason != "" {
+			if blocker, reason := validateFinishHeadIdentity(repo, issueNumber, expectedHeadSHA, initialStatus, status, "after ready transition"); reason != "" {
 				result.LocalSync = WorkFinishLocalSync{Skipped: true, Reason: "ready_transition_only"}
 				return blockFinishHeadConstraint(repo, issueNumber, runner, result, status, blocker, reason)
 			}
@@ -435,7 +451,7 @@ func FinishWorkWithOptions(repo RepoRef, issueNumber int, dryRun bool, wait time
 			}
 			if result.HeadConstraint != nil {
 				result.HeadConstraint.ObservedPreMergeHeadSHA = strings.TrimSpace(status.HeadSHA)
-				if blocker, reason := validateFinishHeadIdentity(repo, issueNumber, options.ExpectedHeadSHA, initialStatus, status, "after checks refresh"); reason != "" {
+				if blocker, reason := validateFinishHeadIdentity(repo, issueNumber, expectedHeadSHA, initialStatus, status, "after checks refresh"); reason != "" {
 					return blockFinishHeadConstraint(repo, issueNumber, runner, result, status, blocker, reason)
 				}
 				result.HeadConstraint.State = "matched"
@@ -484,10 +500,22 @@ func FinishWorkWithOptions(repo RepoRef, issueNumber int, dryRun bool, wait time
 		return report, fmt.Errorf("ticket finish blocked: %s", strings.Join(result.Blockers, ", "))
 	}
 
+	if expectedHeadSHA == "" {
+		result.HeadConstraint = &WorkFinishHeadConstraint{ExpectedSource: "observed"}
+		return blockFinishHeadConstraint(repo, issueNumber, runner, result, status, "expected_head_verification_unavailable", "a full PR head SHA was unavailable at intake")
+	}
+	if policy.Value != FinishReviewPolicyRecordedIndependent {
+		if blocker, reason := validateFinishHeadIdentity(repo, issueNumber, expectedHeadSHA, initialStatus, status, "merge readiness"); reason != "" {
+			return blockFinishHeadConstraint(repo, issueNumber, runner, result, status, blocker, reason)
+		}
+		result.HeadConstraint.State = "matched"
+	}
 	if jiraDone.AlreadyDone() {
 		result.Actions = append(result.Actions, WorkFinishAction{Action: "jira:done", Status: "skipped", Detail: jiraDone.ApplyDetail()})
 	}
-	result.Actions = append(result.Actions, plannedOrAppliedAction("pr:merge", dryRun, fmt.Sprintf("squash merge PR #%d and delete remote branch", status.PRNumber)))
+	if dryRun {
+		result.Actions = append(result.Actions, plannedOrAppliedAction("pr:merge", true, fmt.Sprintf("squash merge PR #%d and request remote branch deletion", status.PRNumber)))
+	}
 	result.Warnings = append(result.Warnings, fmt.Sprintf("IRREVERSIBLE: ticket finish --apply will squash merge PR #%d and delete its remote branch", status.PRNumber))
 	if dryRun {
 		if jiraDone.Enabled {
@@ -498,7 +526,7 @@ func FinishWorkWithOptions(repo RepoRef, issueNumber int, dryRun bool, wait time
 		return finishWithLocalSync(repo, issueNumber, runner, result, true, &status, &status, options)
 	}
 
-	if options.ExpectedHeadSHA != "" && policy.Value != FinishReviewPolicyRecordedIndependent {
+	if expectedHeadSHA != "" && policy.Value != FinishReviewPolicyRecordedIndependent {
 		fresh, refreshErr := DevPRStatus(repo, issueNumber, runner)
 		if refreshErr != nil {
 			result.HeadConstraint.State = "reconciliation_failed"
@@ -508,7 +536,7 @@ func FinishWorkWithOptions(repo RepoRef, issueNumber int, dryRun bool, wait time
 			return finishWithStatus(repo, issueNumber, runner, result, &status, fmt.Errorf("ticket finish blocked: expected head could not be revalidated: %w", refreshErr))
 		}
 		result.HeadConstraint.ObservedPreMergeHeadSHA = strings.TrimSpace(fresh.HeadSHA)
-		if blocker, reason := validateFinishHeadIdentity(repo, issueNumber, options.ExpectedHeadSHA, initialStatus, fresh, "immediately before merge"); reason != "" {
+		if blocker, reason := validateFinishHeadIdentity(repo, issueNumber, expectedHeadSHA, initialStatus, fresh, "immediately before merge"); reason != "" {
 			return blockFinishHeadConstraint(repo, issueNumber, runner, result, fresh, blocker, reason)
 		}
 		freshPolicy := resolveFinishReviewPolicy(repo, fresh, runner)
@@ -610,11 +638,8 @@ func FinishWorkWithOptions(repo RepoRef, issueNumber int, dryRun bool, wait time
 				return finishWithStatus(repo, issueNumber, runner, result, &status, fmt.Errorf("ticket finish blocked: %w", err))
 			}
 		}
-	} else if err := finishMergePR(repo, status, runner, &result, options.ExpectedHeadSHA); err != nil {
+	} else if err := finishMergePR(repo, status, runner, &result, expectedHeadSHA); err != nil {
 		phase = "merge_failed"
-		if options.ExpectedHeadSHA == "" {
-			return result, err
-		}
 		var requestErr *finishMergeRequestError
 		if !errors.As(err, &requestErr) {
 			current, readErr := DevPRStatus(repo, issueNumber, runner)
@@ -629,7 +654,7 @@ func FinishWorkWithOptions(repo RepoRef, issueNumber int, dryRun bool, wait time
 			} else {
 				result.PRState = current.State
 				result.HeadConstraint.ObservedPreMergeHeadSHA = strings.TrimSpace(current.HeadSHA)
-				if blocker, reason := validateFinishHeadIdentity(repo, issueNumber, options.ExpectedHeadSHA, initialStatus, current, "before merge dispatch"); reason != "" {
+				if blocker, reason := validateFinishHeadIdentity(repo, issueNumber, expectedHeadSHA, initialStatus, current, "before merge dispatch"); reason != "" {
 					return blockFinishHeadConstraint(repo, issueNumber, runner, result, current, blocker, reason)
 				}
 				result.Blockers = appendUniqueStrings(result.Blockers, "merge_failed")
@@ -637,7 +662,7 @@ func FinishWorkWithOptions(repo RepoRef, issueNumber int, dryRun bool, wait time
 			result.Actions = append(result.Actions, WorkFinishAction{Action: "pr:merge", Status: "blocked", Detail: "merge request failed before backend dispatch"})
 			return finishWithStatus(repo, issueNumber, runner, result, &current, fmt.Errorf("ticket finish blocked before merge dispatch: %w", err))
 		}
-		current, verified, reconcileErr := reconcileFinishMergeRequestFailure(repo, issueNumber, initialStatus, options.ExpectedHeadSHA, status, runner, &result, err)
+		current, verified, reconcileErr := reconcileFinishMergeRequestFailure(repo, issueNumber, initialStatus, expectedHeadSHA, status, runner, &result, err)
 		if reconcileErr != nil {
 			return finishWithStatus(repo, issueNumber, runner, result, &current, reconcileErr)
 		}
@@ -692,6 +717,7 @@ func FinishWorkWithOptions(repo RepoRef, issueNumber int, dryRun bool, wait time
 			result.HeadConstraint.State = "merged_verified"
 		}
 	}
+	result.Actions = append(result.Actions, WorkFinishAction{Action: "pr:merge", Status: "applied", Detail: fmt.Sprintf("verified squash merge of PR #%d", status.PRNumber)})
 	jiraDone, err = planJiraDoneTransition(repo, dryRun, jiraDone)
 	if err != nil {
 		return result, err
@@ -775,21 +801,24 @@ func unknownFinishPRStatus(previous DevPRStatusResult) DevPRStatusResult {
 }
 
 func reconcileFinishMergeRequestFailure(repo RepoRef, issueNumber int, initial DevPRStatusResult, expectedHeadSHA string, previous DevPRStatusResult, runner CommandRunner, result *WorkFinishResult, requestErr error) (DevPRStatusResult, bool, error) {
-	current, readErr := DevPRStatus(repo, issueNumber, runner)
-	if readErr != nil || current.PRNumber <= 0 || strings.TrimSpace(current.State) == "" || strings.EqualFold(current.State, "UNKNOWN") {
+	current, verifyErr := verifyMergedDevPR(repo, issueNumber, previous.PRNumber, previous, runner)
+	if current.PRNumber != previous.PRNumber || strings.TrimSpace(current.State) == "" || strings.EqualFold(current.State, "UNKNOWN") {
 		current = unknownFinishPRStatus(previous)
 		result.PRState = current.State
 		result.MergeRequestStatus = "ambiguous_native_unverified"
 		result.HeadConstraint.State = "reconciliation_failed"
-		result.HeadConstraint.MismatchReason = fmt.Sprintf("merge request was dispatched (%v) but current native PR identity is unavailable (%v)", requestErr, readErr)
+		result.HeadConstraint.MismatchReason = fmt.Sprintf("merge request was dispatched (%v) but current native PR identity is unavailable (%v)", requestErr, verifyErr)
 		result.Blockers = appendUniqueStrings(result.Blockers, "merge_state_unavailable", "expected_head_verification_unavailable")
 		result.Actions = append(result.Actions, WorkFinishAction{Action: "pr:merge", Status: "blocked", Detail: "merge request was dispatched; native merged state could not be verified"})
 		return current, false, fmt.Errorf("ticket finish blocked: %s", result.HeadConstraint.MismatchReason)
 	}
 	result.PRState = current.State
 	result.HeadConstraint.ObservedPostMergeHeadSHA = strings.TrimSpace(current.HeadSHA)
-	if blocker, reason := validateFinishHeadIdentity(repo, issueNumber, expectedHeadSHA, initial, current, "native readback after dispatched merge request"); reason != "" {
+	if blocker, reason := validateFinishHeadIdentity(repo, issueNumber, expectedHeadSHA, initial, current, "native readback after dispatched merge request"); reason != "" && (!strings.EqualFold(current.State, "MERGED") || verifyErr == nil) {
 		result.MergeRequestStatus = "ambiguous_native_identity_mismatch"
+		if strings.EqualFold(current.State, "MERGED") && blocker == "expected_head_mismatch" {
+			result.MergeRequestStatus = "ambiguous_native_head_mismatch"
+		}
 		result.Merged = strings.EqualFold(current.State, "MERGED")
 		result.HeadConstraint.MismatchReason = reason
 		if blocker == "expected_head_mismatch" {
@@ -810,40 +839,18 @@ func reconcileFinishMergeRequestFailure(repo RepoRef, issueNumber int, initial D
 		result.Actions = append(result.Actions, WorkFinishAction{Action: "pr:merge", Status: "failed", Detail: result.HeadConstraint.MismatchReason})
 		return current, false, fmt.Errorf("ticket finish blocked: %s", result.HeadConstraint.MismatchReason)
 	}
-	result.MergeRequestStatus = "ambiguous_native_merged"
 	result.Merged = true
-	verified, verifyErr := verifyMergedDevPR(repo, issueNumber, current.PRNumber, current, runner)
-	result.PRState = verified.State
-	result.Merged = true
-	if strings.TrimSpace(verified.State) != "" && !strings.EqualFold(verified.State, "UNKNOWN") {
-		result.Merged = strings.EqualFold(verified.State, "MERGED")
-	}
-	result.HeadConstraint.ObservedPostMergeHeadSHA = strings.TrimSpace(verified.HeadSHA)
 	if verifyErr != nil {
 		result.MergeRequestStatus = "ambiguous_native_unverified"
 		result.HeadConstraint.State = "reconciliation_failed"
 		result.HeadConstraint.MismatchReason = fmt.Sprintf("native PR reported MERGED after dispatched request but immutable merge identity could not be verified: %v", verifyErr)
 		result.Blockers = appendUniqueStrings(result.Blockers, "pr_binding")
 		result.Actions = append(result.Actions, WorkFinishAction{Action: "pr:merge", Status: "blocked", Detail: result.HeadConstraint.MismatchReason})
-		return verified, false, fmt.Errorf("ticket finish blocked: %s", result.HeadConstraint.MismatchReason)
-	}
-	if blocker, reason := validateFinishHeadIdentity(repo, issueNumber, expectedHeadSHA, initial, verified, "native merged-state readback after ambiguous request"); reason != "" {
-		result.MergeRequestStatus = "ambiguous_native_head_mismatch"
-		result.Merged = true
-		result.HeadConstraint.MismatchReason = reason
-		if blocker == "expected_head_mismatch" {
-			result.HeadConstraint.State = "mismatch"
-		} else {
-			result.HeadConstraint.State = "identity_mismatch"
-		}
-		result.Blockers = appendUniqueStrings(result.Blockers, blocker)
-		result.Actions = append(result.Actions, WorkFinishAction{Action: "head:verify", Status: "blocked", Detail: reason})
-		result.NextStep = finishHeadMismatchNextStep(repo, issueNumber, result.HeadConstraint, blocker)
-		return verified, false, fmt.Errorf("ticket finish blocked: %s: %s", blocker, reason)
+		return current, false, fmt.Errorf("ticket finish blocked: %s", result.HeadConstraint.MismatchReason)
 	}
 	result.HeadConstraint.State = "merged_verified"
 	result.MergeRequestStatus = "ambiguous_native_verified"
-	return verified, true, nil
+	return current, true, nil
 }
 
 func blockFinishHeadConstraint(repo RepoRef, issueNumber int, runner CommandRunner, result WorkFinishResult, status DevPRStatusResult, blocker string, reason string) (WorkFinishResult, error) {
@@ -868,6 +875,13 @@ func blockFinishHeadConstraint(repo RepoRef, issueNumber int, runner CommandRunn
 }
 
 func finishHeadMismatchNextStep(repo RepoRef, issueNumber int, evidence *WorkFinishHeadConstraint, blocker string) string {
+	if evidence != nil && evidence.ExpectedSource == "observed" {
+		next := workFinishCommand(repo, issueNumber, "", "--dry-run")
+		if blocker == "expected_head_mismatch" {
+			return "review the changed PR head before retrying; run " + next
+		}
+		return "verify the PR identity and head before retrying; run " + next
+	}
 	if blocker == "expected_head_mismatch" {
 		expected := ""
 		if evidence != nil {
@@ -933,32 +947,27 @@ func revalidateRecordedReviewBeforeMerge(repo RepoRef, issueNumber int, reviewed
 func finishMergePR(repo RepoRef, status DevPRStatusResult, runner CommandRunner, result *WorkFinishResult, expectedHeadSHA string) error {
 	args := []string{"pr", "merge", fmt.Sprintf("%d", status.PRNumber), "--repo", repo.FullName(), "--squash", "--delete-branch"}
 	expectedHeadSHA = strings.TrimSpace(expectedHeadSHA)
-	if expectedHeadSHA != "" {
-		if !strings.EqualFold(expectedHeadSHA, strings.TrimSpace(status.HeadSHA)) {
-			return fmt.Errorf("refuse merge: expected head %s does not match selected PR head %s", expectedHeadSHA, valueOrUnknown(status.HeadSHA))
-		}
-		args = append(args, "--match-head-commit", expectedHeadSHA)
-		if result != nil && result.HeadConstraint != nil {
-			result.HeadConstraint.PinMechanism = "gh_match_head_commit"
-		}
+	if !IsFullCommitSHA(expectedHeadSHA) {
+		return fmt.Errorf("refuse merge: a full expected PR head SHA is required")
+	}
+	if !strings.EqualFold(expectedHeadSHA, strings.TrimSpace(status.HeadSHA)) {
+		return fmt.Errorf("refuse merge: expected head %s does not match selected PR head %s", expectedHeadSHA, valueOrUnknown(status.HeadSHA))
+	}
+	args = append(args, "--match-head-commit", expectedHeadSHA)
+	if result != nil && result.HeadConstraint != nil {
+		result.HeadConstraint.PinMechanism = "gh_match_head_commit"
 	}
 	if _, err := runner.Run("gh", args...); err != nil {
 		if !finishGraphQLRateLimitError(err) {
 			return &finishMergeRequestError{err: fmt.Errorf("merge PR: %w", err)}
 		}
 		diagnostic := finishMergeRateLimitDiagnostic(repo, runner)
-		var fallbackDetail string
-		var fallbackErr error
-		if expectedHeadSHA != "" {
-			if result != nil && result.HeadConstraint != nil {
-				result.HeadConstraint.PinMechanism = "gh_match_head_commit+rest_sha_expected_head"
-			}
-			expectedStatus := status
-			expectedStatus.HeadSHA = expectedHeadSHA
-			fallbackDetail, fallbackErr = finishMergePRViaRESTForStatus(repo, expectedStatus, runner)
-		} else {
-			fallbackDetail, fallbackErr = finishMergePRViaREST(repo, status.PRNumber, runner)
+		if result != nil && result.HeadConstraint != nil {
+			result.HeadConstraint.PinMechanism = "gh_match_head_commit+rest_sha_expected_head"
 		}
+		expectedStatus := status
+		expectedStatus.HeadSHA = expectedHeadSHA
+		fallbackDetail, fallbackErr := finishMergePRViaRESTForStatus(repo, expectedStatus, runner)
 		if fallbackErr != nil {
 			if result != nil {
 				result.Actions = append(result.Actions, WorkFinishAction{Action: "pr:merge_fallback", Status: "blocked", Detail: strings.TrimSpace("GraphQL merge rate limit; " + diagnostic + "; " + fallbackErr.Error())})
@@ -994,15 +1003,12 @@ func finishMergeRateLimitDiagnostic(repo RepoRef, runner CommandRunner) string {
 	)
 }
 
-func finishMergePRViaREST(repo RepoRef, prNumber int, runner CommandRunner) (string, error) {
-	return finishMergePRViaRESTExpected(repo, prNumber, nil, runner)
-}
-
-func finishMergePRViaRESTForStatus(repo RepoRef, status DevPRStatusResult, runner CommandRunner) (string, error) {
-	return finishMergePRViaRESTExpected(repo, status.PRNumber, &status, runner)
-}
-
-func finishMergePRViaRESTExpected(repo RepoRef, prNumber int, expected *DevPRStatusResult, runner CommandRunner) (string, error) {
+func finishMergePRViaRESTForStatus(repo RepoRef, expected DevPRStatusResult, runner CommandRunner) (string, error) {
+	prNumber := expected.PRNumber
+	headSHA := strings.TrimSpace(expected.HeadSHA)
+	if !IsFullCommitSHA(headSHA) {
+		return "", fmt.Errorf("refuse REST merge: a full expected PR head SHA is required")
+	}
 	output, err := runner.Run("gh", "api", fmt.Sprintf("repos/%s/pulls/%d", repo.FullName(), prNumber))
 	if err != nil {
 		return "", fmt.Errorf("inspect PR via REST: %w", err)
@@ -1034,17 +1040,10 @@ func finishMergePRViaRESTExpected(repo RepoRef, prNumber int, expected *DevPRSta
 	if !strings.EqualFold(strings.TrimSpace(pr.MergeableState), "clean") {
 		return "", fmt.Errorf("PR #%d mergeable_state is %q, want clean", prNumber, pr.MergeableState)
 	}
-	headSHA := strings.TrimSpace(pr.Head.SHA)
-	if headSHA == "" {
-		return "", fmt.Errorf("PR #%d REST head SHA is empty", prNumber)
-	}
-	if expected != nil {
-		if !strings.EqualFold(headSHA, strings.TrimSpace(expected.HeadSHA)) ||
-			!strings.EqualFold(strings.TrimSpace(pr.Base.SHA), strings.TrimSpace(expected.BaseSHA)) ||
-			strings.TrimSpace(pr.Base.Ref) != strings.TrimSpace(expected.Binding.BaseRef) {
-			return "", fmt.Errorf("PR #%d changed its reviewed head or base before REST merge", prNumber)
-		}
-		headSHA = strings.TrimSpace(expected.HeadSHA)
+	if !strings.EqualFold(strings.TrimSpace(pr.Head.SHA), headSHA) ||
+		!strings.EqualFold(strings.TrimSpace(pr.Base.SHA), strings.TrimSpace(expected.BaseSHA)) ||
+		strings.TrimSpace(pr.Base.Ref) != strings.TrimSpace(expected.Binding.BaseRef) {
+		return "", fmt.Errorf("PR #%d changed its reviewed head or base before REST merge", prNumber)
 	}
 	if _, err := runner.Run("gh", "api", "-X", "PUT", fmt.Sprintf("repos/%s/pulls/%d/merge", repo.FullName(), prNumber), "-f", "merge_method=squash", "-f", "sha="+headSHA); err != nil {
 		return "", fmt.Errorf("REST squash merge PR #%d with expected_head_sha=%s: %w", prNumber, headSHA, err)

@@ -8288,7 +8288,9 @@ func formatTicketFinish(result gira.WorkFinishResult) string {
 		strings.Join(actions, ","),
 		ticketFinishNextStep(result),
 	)
-	if result.HeadConstraint != nil {
+	if result.HeadConstraint != nil && result.HeadConstraint.ExpectedSource == "observed" {
+		output += fmt.Sprintf("head pin: %s\n", result.HeadConstraint.State)
+	} else if result.HeadConstraint != nil {
 		constraintValue := func(value string) string {
 			if strings.TrimSpace(value) == "" {
 				return "unknown"

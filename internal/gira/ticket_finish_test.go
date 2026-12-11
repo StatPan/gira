@@ -28,10 +28,10 @@ func (r *finishRunner) Run(name string, args ...string) ([]byte, error) {
 	}
 	queue := r.outputs[key]
 	if len(queue) == 0 && key == "gh api repos/StatPan/gira/pulls/220" {
-		return []byte(`{"number":220,"body":"Closes #219","state":"closed","merged_at":"2026-07-22T00:00:00Z","merge_commit_sha":"merge220","html_url":"https://github.com/StatPan/gira/pull/220","head":{"ref":"issue-219-finish","sha":"head220"},"base":{"ref":"main"}}`), nil
+		return []byte(`{"number":220,"body":"Closes #219","state":"closed","merged_at":"2026-07-22T00:00:00Z","merge_commit_sha":"merge220","html_url":"https://github.com/StatPan/gira/pull/220","head":{"ref":"issue-219-finish","sha":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},"base":{"ref":"main"}}`), nil
 	}
 	if len(queue) == 0 && key == "gh api repos/StatPan/gira/pulls/220/reviews --paginate --slurp" {
-		return []byte(`[[{"state":"APPROVED","commit_id":"head220"}]]`), nil
+		return []byte(`[[{"state":"APPROVED","commit_id":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}]]`), nil
 	}
 	if len(queue) == 0 && strings.HasPrefix(key, "gh issue comment ") {
 		return nil, nil
@@ -51,7 +51,7 @@ func (r *finishRunner) Run(name string, args ...string) ([]byte, error) {
 		if err := json.Unmarshal(out, &prs); err == nil {
 			for _, pr := range prs {
 				if _, ok := pr["headRefOid"]; !ok {
-					pr["headRefOid"] = "head220"
+					pr["headRefOid"] = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
 				}
 				if _, ok := pr["baseRefOid"]; !ok {
 					pr["baseRefOid"] = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
@@ -104,8 +104,8 @@ func TestFinishWorkApplyMarksDraftReadyAndStopsBeforeMerge(t *testing.T) {
 	repo := RepoRef{Owner: "StatPan", Name: "gira"}
 	runner := &finishRunner{outputs: map[string][][]byte{
 		"gh pr list --repo StatPan/gira --state all --search repo:StatPan/gira is:pr 219 --json number,title,body,state,url,reviewDecision,isDraft,mergeStateStatus,statusCheckRollup,headRefName,baseRefName,headRefOid,baseRefOid --limit 20": {
-			[]byte(`[{"number":220,"title":"x","body":"Closes #219","state":"OPEN","url":"https://github.com/StatPan/gira/pull/220","reviewDecision":"APPROVED","isDraft":true,"mergeStateStatus":"CLEAN","statusCheckRollup":[{"conclusion":"SUCCESS","status":"COMPLETED"}]}]`),
-			[]byte(`[{"number":220,"title":"x","body":"Closes #219","state":"OPEN","url":"https://github.com/StatPan/gira/pull/220","reviewDecision":"APPROVED","isDraft":false,"mergeStateStatus":"CLEAN","statusCheckRollup":[{"conclusion":"SUCCESS","status":"COMPLETED"}]}]`),
+			[]byte(`[{"number":220,"title":"x","body":"Closes #219","state":"OPEN","url":"https://github.com/StatPan/gira/pull/220","reviewDecision":"APPROVED","isDraft":true,"mergeStateStatus":"CLEAN","headRefName":"issue-219-finish","baseRefName":"main","statusCheckRollup":[{"conclusion":"SUCCESS","status":"COMPLETED"}]}]`),
+			[]byte(`[{"number":220,"title":"x","body":"Closes #219","state":"OPEN","url":"https://github.com/StatPan/gira/pull/220","reviewDecision":"APPROVED","isDraft":false,"mergeStateStatus":"CLEAN","headRefName":"issue-219-finish","baseRefName":"main","statusCheckRollup":[{"conclusion":"SUCCESS","status":"COMPLETED"}]}]`),
 		},
 		"gh pr ready 220 --repo StatPan/gira": {nil},
 		"gh api repos/StatPan/gira/issues/219": {
@@ -153,7 +153,7 @@ func TestFinishWorkDraftDryRunPreviewsOnlyReadyTransition(t *testing.T) {
 	repo := RepoRef{Owner: "StatPan", Name: "gira"}
 	runner := &finishRunner{outputs: map[string][][]byte{
 		"gh pr list --repo StatPan/gira --state all --search repo:StatPan/gira is:pr 219 --json number,title,body,state,url,reviewDecision,isDraft,mergeStateStatus,statusCheckRollup,headRefName,baseRefName,headRefOid,baseRefOid --limit 20": {
-			[]byte(`[{"number":220,"body":"Closes #219","state":"OPEN","url":"u","reviewDecision":"APPROVED","isDraft":true,"mergeStateStatus":"CLEAN","headRefName":"issue-219-finish","baseRefName":"main","headRefOid":"head220","statusCheckRollup":[{"conclusion":"SUCCESS","status":"COMPLETED"}]}]`),
+			[]byte(`[{"number":220,"body":"Closes #219","state":"OPEN","url":"u","reviewDecision":"APPROVED","isDraft":true,"mergeStateStatus":"CLEAN","headRefName":"issue-219-finish","baseRefName":"main","headRefOid":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","statusCheckRollup":[{"conclusion":"SUCCESS","status":"COMPLETED"}]}]`),
 		},
 		"gh api repos/StatPan/gira/issues/219": {[]byte(`{"number":219,"title":"Finish","state":"open","labels":[{"name":"status:in-review"}]}`)},
 	}, errs: map[string]error{}}
@@ -188,7 +188,7 @@ func TestFinishWorkDraftDryRunRetainsOtherBlockers(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			repo := RepoRef{Owner: "StatPan", Name: "gira"}
-			pr := fmt.Sprintf(`[{"number":220,"body":"Closes #219","state":"OPEN","url":"u","reviewDecision":%q,"isDraft":true,"mergeStateStatus":"BLOCKED","headRefName":"issue-219-finish","baseRefName":"main","headRefOid":"head220","statusCheckRollup":[{"conclusion":%q,"status":%q}]}]`, tt.reviewDecision, tt.conclusion, tt.checkStatus)
+			pr := fmt.Sprintf(`[{"number":220,"body":"Closes #219","state":"OPEN","url":"u","reviewDecision":%q,"isDraft":true,"mergeStateStatus":"BLOCKED","headRefName":"issue-219-finish","baseRefName":"main","headRefOid":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","statusCheckRollup":[{"conclusion":%q,"status":%q}]}]`, tt.reviewDecision, tt.conclusion, tt.checkStatus)
 			runner := &finishRunner{outputs: map[string][][]byte{
 				"gh pr list --repo StatPan/gira --state all --search repo:StatPan/gira is:pr 219 --json number,title,body,state,url,reviewDecision,isDraft,mergeStateStatus,statusCheckRollup,headRefName,baseRefName,headRefOid,baseRefOid --limit 20": {[]byte(pr)},
 				"gh api repos/StatPan/gira/issues/219": {[]byte(`{"number":219,"title":"Finish","state":"open","labels":[{"name":"status:in-review"}]}`)},
@@ -212,16 +212,17 @@ func TestFinishWorkApplyGraphQLRateLimitFallsBackToRESTMerge(t *testing.T) {
 	repo := RepoRef{Owner: "StatPan", Name: "gira"}
 	runner := &finishRunner{outputs: map[string][][]byte{
 		"gh pr list --repo StatPan/gira --state all --search repo:StatPan/gira is:pr 219 --json number,title,body,state,url,reviewDecision,isDraft,mergeStateStatus,statusCheckRollup,headRefName,baseRefName,headRefOid,baseRefOid --limit 20": {
-			[]byte(`[{"number":220,"title":"x","body":"Closes #219","state":"OPEN","url":"https://github.com/StatPan/gira/pull/220","reviewDecision":"APPROVED","isDraft":false,"mergeStateStatus":"CLEAN","headRefName":"issue-219-finish","baseRefName":"main","headRefOid":"head220","statusCheckRollup":[{"conclusion":"SUCCESS","status":"COMPLETED"}]}]`),
-			[]byte(`[{"number":220,"title":"x","body":"Closes #219","state":"MERGED","url":"https://github.com/StatPan/gira/pull/220","reviewDecision":"APPROVED","isDraft":false,"mergeStateStatus":"UNKNOWN","headRefName":"issue-219-finish","baseRefName":"main","headRefOid":"head220","statusCheckRollup":[{"conclusion":"SUCCESS","status":"COMPLETED"}]}]`),
+			[]byte(`[{"number":220,"title":"x","body":"Closes #219","state":"OPEN","url":"https://github.com/StatPan/gira/pull/220","reviewDecision":"APPROVED","isDraft":false,"mergeStateStatus":"CLEAN","headRefName":"issue-219-finish","baseRefName":"main","headRefOid":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","statusCheckRollup":[{"conclusion":"SUCCESS","status":"COMPLETED"}]}]`),
+			[]byte(`[{"number":220,"title":"x","body":"Closes #219","state":"OPEN","url":"https://github.com/StatPan/gira/pull/220","reviewDecision":"APPROVED","isDraft":false,"mergeStateStatus":"CLEAN","headRefName":"issue-219-finish","baseRefName":"main","headRefOid":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","statusCheckRollup":[{"conclusion":"SUCCESS","status":"COMPLETED"}]}]`),
+			[]byte(`[{"number":220,"title":"x","body":"Closes #219","state":"MERGED","url":"https://github.com/StatPan/gira/pull/220","reviewDecision":"APPROVED","isDraft":false,"mergeStateStatus":"UNKNOWN","headRefName":"issue-219-finish","baseRefName":"main","headRefOid":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","statusCheckRollup":[{"conclusion":"SUCCESS","status":"COMPLETED"}]}]`),
 		},
 		"gh api rate_limit": {
 			[]byte(`{"resources":{"core":{"limit":5000,"remaining":4916,"used":84,"reset":1783069200},"graphql":{"limit":5000,"remaining":4942,"used":58,"reset":1783069200},"search":{"limit":30,"remaining":30,"used":0,"reset":1783069200}}}`),
 		},
 		"gh api repos/StatPan/gira/pulls/220": {
-			[]byte(`{"state":"open","mergeable":true,"mergeable_state":"clean","head":{"sha":"abc123"}}`),
+			[]byte(`{"state":"open","mergeable":true,"mergeable_state":"clean","head":{"sha":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},"base":{"ref":"main","sha":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"}}`),
 		},
-		"gh api -X PUT repos/StatPan/gira/pulls/220/merge -f merge_method=squash -f sha=abc123": {
+		"gh api -X PUT repos/StatPan/gira/pulls/220/merge -f merge_method=squash -f sha=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa": {
 			[]byte(`{"sha":"merge123","merged":true,"message":"Pull Request successfully merged"}`),
 		},
 		"gh api repos/StatPan/gira/issues/219": {
@@ -229,7 +230,7 @@ func TestFinishWorkApplyGraphQLRateLimitFallsBackToRESTMerge(t *testing.T) {
 			[]byte(`{"number":219,"title":"Finish","state":"closed","labels":[]}`),
 		},
 	}, errs: map[string]error{
-		"gh pr merge 220 --repo StatPan/gira --squash --delete-branch": fmt.Errorf("GraphQL: API rate limit exceeded for user ID 159117309"),
+		"gh pr merge 220 --repo StatPan/gira --squash --delete-branch --match-head-commit " + finishExpectedHeadSHA: fmt.Errorf("GraphQL: API rate limit exceeded for user ID 159117309"),
 	}}
 
 	result, err := FinishWork(repo, 219, false, 0, runner)
@@ -240,17 +241,17 @@ func TestFinishWorkApplyGraphQLRateLimitFallsBackToRESTMerge(t *testing.T) {
 		t.Fatalf("unexpected result: %+v", result)
 	}
 	for _, want := range []string{
-		"gh pr merge 220 --repo StatPan/gira --squash --delete-branch",
+		"gh pr merge 220 --repo StatPan/gira --squash --delete-branch --match-head-commit " + finishExpectedHeadSHA,
 		"gh api rate_limit",
 		"gh api repos/StatPan/gira/pulls/220",
-		"gh api -X PUT repos/StatPan/gira/pulls/220/merge -f merge_method=squash -f sha=abc123",
+		"gh api -X PUT repos/StatPan/gira/pulls/220/merge -f merge_method=squash -f sha=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
 	} {
 		if !containsCall(runner.calls, want) {
 			t.Fatalf("missing call %q in %v", want, runner.calls)
 		}
 	}
 	detail := finishActionDetail(result.Actions, "pr:merge_fallback")
-	for _, want := range []string{"expected_head_sha=abc123", "core_remaining=4916/5000", "graphql_remaining=4942/5000"} {
+	for _, want := range []string{"expected_head_sha=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "core_remaining=4916/5000", "graphql_remaining=4942/5000"} {
 		if !strings.Contains(detail, want) {
 			t.Fatalf("fallback detail missing %q: %q", want, detail)
 		}
@@ -258,7 +259,7 @@ func TestFinishWorkApplyGraphQLRateLimitFallsBackToRESTMerge(t *testing.T) {
 	if !finishActionStatus(result.Actions, "pr:merge_fallback", "applied") {
 		t.Fatalf("missing applied fallback action: %+v", result.Actions)
 	}
-	if result.Receipt.PullRequest.Number != 220 || result.Receipt.PullRequest.HeadSHA != "head220" || result.Receipt.PullRequest.MergeCommitSHA != "merge220" || !result.Receipt.PullRequest.ClosingReference {
+	if result.Receipt.PullRequest.Number != 220 || result.Receipt.PullRequest.HeadSHA != "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" || result.Receipt.PullRequest.MergeCommitSHA != "merge220" || !result.Receipt.PullRequest.ClosingReference {
 		t.Fatalf("finish receipt did not preserve verified PR evidence: %+v", result.Receipt.PullRequest)
 	}
 }
@@ -457,7 +458,7 @@ func TestFinishWorkRESTFallbackRefusesChangedExpectedHeadWithoutUnpinnedRetry(t 
 			finishHeadPRList(finishDifferentHeadSHA, "OPEN", false, "COMPLETED"),
 		},
 		"gh api rate_limit":                    {[]byte(`{"resources":{"core":{"limit":5000,"remaining":4900,"used":100,"reset":1783069200},"graphql":{"limit":5000,"remaining":4900,"used":100,"reset":1783069200},"search":{"limit":30,"remaining":30,"used":0,"reset":1783069200}}}`)},
-		"gh api repos/StatPan/gira/pulls/220":  {[]byte(fmt.Sprintf(`{"state":"open","mergeable":true,"mergeable_state":"clean","head":{"sha":%q},"base":{"ref":"main","sha":%q}}`, finishDifferentHeadSHA, finishBaseSHA))},
+		"gh api repos/StatPan/gira/pulls/220":  {[]byte(fmt.Sprintf(`{"state":"open","mergeable":true,"mergeable_state":"clean","head":{"sha":%q},"base":{"ref":"main","sha":%q}}`, finishDifferentHeadSHA, finishBaseSHA)), []byte(fmt.Sprintf(`{"number":220,"state":"open","body":"Closes #219","head":{"ref":"issue-219-finish","sha":%q},"base":{"ref":"main","sha":%q}}`, finishDifferentHeadSHA, finishBaseSHA))},
 		"gh api repos/StatPan/gira/issues/219": finishIssueResponses(),
 	}, errs: map[string]error{
 		mergeCommand: fmt.Errorf("GraphQL: API rate limit exceeded"),
@@ -603,7 +604,7 @@ func TestFinishWorkApplyConvergesOpenIssueAfterMergedNonDefaultDelivery(t *testi
 	repo := RepoRef{Owner: "StatPan", Name: "gira"}
 	runner := &finishRunner{outputs: map[string][][]byte{
 		"gh pr list --repo StatPan/gira --state all --search repo:StatPan/gira is:pr 219 --json number,title,body,state,url,reviewDecision,isDraft,mergeStateStatus,statusCheckRollup,headRefName,baseRefName,headRefOid,baseRefOid --limit 20": {
-			[]byte(`[{"number":220,"title":"x","body":"Closes #219","state":"MERGED","url":"u","reviewDecision":"APPROVED","isDraft":false,"mergeStateStatus":"UNKNOWN","headRefName":"issue-219-finish","baseRefName":"dev","headRefOid":"head220","statusCheckRollup":[{"conclusion":"SUCCESS","status":"COMPLETED"}]}]`),
+			[]byte(`[{"number":220,"title":"x","body":"Closes #219","state":"MERGED","url":"u","reviewDecision":"APPROVED","isDraft":false,"mergeStateStatus":"UNKNOWN","headRefName":"issue-219-finish","baseRefName":"dev","headRefOid":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","statusCheckRollup":[{"conclusion":"SUCCESS","status":"COMPLETED"}]}]`),
 		},
 		"gh api repos/StatPan/gira/issues/219": {
 			[]byte(`{"number":219,"title":"Finish","state":"open","labels":[{"name":"status:in-review"}]}`),
@@ -642,7 +643,7 @@ func TestFinishWorkDryRunOffersCompletionConvergenceForAlreadyMergedOpenIssue(t 
 	repo := RepoRef{Owner: "StatPan", Name: "gira"}
 	runner := &finishRunner{outputs: map[string][][]byte{
 		"gh pr list --repo StatPan/gira --state all --search repo:StatPan/gira is:pr 219 --json number,title,body,state,url,reviewDecision,isDraft,mergeStateStatus,statusCheckRollup,headRefName,baseRefName,headRefOid,baseRefOid --limit 20": {
-			[]byte(`[{"number":220,"title":"x","body":"Closes #219","state":"MERGED","url":"u","reviewDecision":"APPROVED","isDraft":false,"mergeStateStatus":"UNKNOWN","headRefName":"issue-219-finish","baseRefName":"dev","headRefOid":"head220","statusCheckRollup":[{"conclusion":"SUCCESS","status":"COMPLETED"}]}]`),
+			[]byte(`[{"number":220,"title":"x","body":"Closes #219","state":"MERGED","url":"u","reviewDecision":"APPROVED","isDraft":false,"mergeStateStatus":"UNKNOWN","headRefName":"issue-219-finish","baseRefName":"dev","headRefOid":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","statusCheckRollup":[{"conclusion":"SUCCESS","status":"COMPLETED"}]}]`),
 		},
 		"gh api repos/StatPan/gira/issues/219": {
 			[]byte(`{"number":219,"title":"Finish","state":"open","labels":[{"name":"status:in-review"}]}`),
@@ -672,17 +673,18 @@ func TestFinishWorkApplySyncLocalOptInTargetsPRBase(t *testing.T) {
 	repo := RepoRef{Owner: "StatPan", Name: "gira"}
 	runner := &finishRunner{outputs: map[string][][]byte{
 		"gh pr list --repo StatPan/gira --state all --search repo:StatPan/gira is:pr 219 --json number,title,body,state,url,reviewDecision,isDraft,mergeStateStatus,statusCheckRollup,headRefName,baseRefName,headRefOid,baseRefOid --limit 20": {
-			[]byte(`[{"number":220,"title":"x","body":"Closes #219","state":"OPEN","url":"u","reviewDecision":"APPROVED","isDraft":false,"mergeStateStatus":"CLEAN","headRefName":"issue-219-finish","baseRefName":"release/2.0","headRefOid":"head220","statusCheckRollup":[{"conclusion":"SUCCESS","status":"COMPLETED"}]}]`),
-			[]byte(`[{"number":220,"title":"x","body":"Closes #219","state":"MERGED","url":"u","reviewDecision":"APPROVED","isDraft":false,"mergeStateStatus":"UNKNOWN","headRefName":"issue-219-finish","baseRefName":"release/2.0","headRefOid":"head220","statusCheckRollup":[{"conclusion":"SUCCESS","status":"COMPLETED"}]}]`),
+			[]byte(`[{"number":220,"title":"x","body":"Closes #219","state":"OPEN","url":"u","reviewDecision":"APPROVED","isDraft":false,"mergeStateStatus":"CLEAN","headRefName":"issue-219-finish","baseRefName":"release/2.0","headRefOid":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","statusCheckRollup":[{"conclusion":"SUCCESS","status":"COMPLETED"}]}]`),
+			[]byte(`[{"number":220,"title":"x","body":"Closes #219","state":"OPEN","url":"u","reviewDecision":"APPROVED","isDraft":false,"mergeStateStatus":"CLEAN","headRefName":"issue-219-finish","baseRefName":"release/2.0","headRefOid":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","statusCheckRollup":[{"conclusion":"SUCCESS","status":"COMPLETED"}]}]`),
+			[]byte(`[{"number":220,"title":"x","body":"Closes #219","state":"MERGED","url":"u","reviewDecision":"APPROVED","isDraft":false,"mergeStateStatus":"UNKNOWN","headRefName":"issue-219-finish","baseRefName":"release/2.0","headRefOid":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","statusCheckRollup":[{"conclusion":"SUCCESS","status":"COMPLETED"}]}]`),
 		},
-		"gh pr merge 220 --repo StatPan/gira --squash --delete-branch": {nil},
-		"gh api repos/StatPan/gira/pulls/220":                          {[]byte(`{"number":220,"body":"Closes #219","state":"closed","merged_at":"2026-07-22T00:00:00Z","merge_commit_sha":"merge220","html_url":"u","head":{"ref":"issue-219-finish","sha":"head220"},"base":{"ref":"release/2.0"}}`)},
-		"git remote get-url origin":                                    {[]byte("git@github.com:StatPan/gira.git\n")},
-		"git branch --show-current":                                    {[]byte("issue-219-finish\n")},
-		"git status --porcelain":                                       {[]byte("")},
-		"git worktree list --porcelain":                                {[]byte("worktree /workspace/gira\nHEAD abc\nbranch refs/heads/issue-219-finish\n\n")},
-		"git checkout release/2.0":                                     {nil},
-		"git pull --ff-only origin release/2.0":                        {nil},
+		"gh pr merge 220 --repo StatPan/gira --squash --delete-branch --match-head-commit " + finishExpectedHeadSHA: {nil},
+		"gh api repos/StatPan/gira/pulls/220":   {[]byte(`{"number":220,"body":"Closes #219","state":"closed","merged_at":"2026-07-22T00:00:00Z","merge_commit_sha":"merge220","html_url":"u","head":{"ref":"issue-219-finish","sha":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},"base":{"ref":"release/2.0"}}`)},
+		"git remote get-url origin":             {[]byte("git@github.com:StatPan/gira.git\n")},
+		"git branch --show-current":             {[]byte("issue-219-finish\n")},
+		"git status --porcelain":                {[]byte("")},
+		"git worktree list --porcelain":         {[]byte("worktree /workspace/gira\nHEAD abc\nbranch refs/heads/issue-219-finish\n\n")},
+		"git checkout release/2.0":              {nil},
+		"git pull --ff-only origin release/2.0": {nil},
 		"gh api repos/StatPan/gira/issues/219": {
 			[]byte(`{"number":219,"title":"Finish","state":"closed","labels":[]}`),
 			[]byte(`{"number":219,"title":"Finish","state":"closed","labels":[]}`),
@@ -721,15 +723,16 @@ func TestFinishWorkApplySyncLocalSkipsBranchCheckedOutInAnotherWorktree(t *testi
 	repo := RepoRef{Owner: "StatPan", Name: "gira"}
 	runner := &finishRunner{outputs: map[string][][]byte{
 		"gh pr list --repo StatPan/gira --state all --search repo:StatPan/gira is:pr 219 --json number,title,body,state,url,reviewDecision,isDraft,mergeStateStatus,statusCheckRollup,headRefName,baseRefName,headRefOid,baseRefOid --limit 20": {
-			[]byte(`[{"number":220,"title":"x","body":"Closes #219","state":"OPEN","url":"u","reviewDecision":"APPROVED","isDraft":false,"mergeStateStatus":"CLEAN","headRefName":"issue-219-finish","baseRefName":"release/2.0","headRefOid":"head220","statusCheckRollup":[{"conclusion":"SUCCESS","status":"COMPLETED"}]}]`),
-			[]byte(`[{"number":220,"title":"x","body":"Closes #219","state":"MERGED","url":"u","reviewDecision":"APPROVED","isDraft":false,"mergeStateStatus":"UNKNOWN","headRefName":"issue-219-finish","baseRefName":"release/2.0","headRefOid":"head220","statusCheckRollup":[{"conclusion":"SUCCESS","status":"COMPLETED"}]}]`),
+			[]byte(`[{"number":220,"title":"x","body":"Closes #219","state":"OPEN","url":"u","reviewDecision":"APPROVED","isDraft":false,"mergeStateStatus":"CLEAN","headRefName":"issue-219-finish","baseRefName":"release/2.0","headRefOid":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","statusCheckRollup":[{"conclusion":"SUCCESS","status":"COMPLETED"}]}]`),
+			[]byte(`[{"number":220,"title":"x","body":"Closes #219","state":"OPEN","url":"u","reviewDecision":"APPROVED","isDraft":false,"mergeStateStatus":"CLEAN","headRefName":"issue-219-finish","baseRefName":"release/2.0","headRefOid":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","statusCheckRollup":[{"conclusion":"SUCCESS","status":"COMPLETED"}]}]`),
+			[]byte(`[{"number":220,"title":"x","body":"Closes #219","state":"MERGED","url":"u","reviewDecision":"APPROVED","isDraft":false,"mergeStateStatus":"UNKNOWN","headRefName":"issue-219-finish","baseRefName":"release/2.0","headRefOid":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","statusCheckRollup":[{"conclusion":"SUCCESS","status":"COMPLETED"}]}]`),
 		},
-		"gh pr merge 220 --repo StatPan/gira --squash --delete-branch": {nil},
-		"gh api repos/StatPan/gira/pulls/220":                          {[]byte(`{"number":220,"body":"Closes #219","state":"closed","merged_at":"2026-07-22T00:00:00Z","merge_commit_sha":"merge220","html_url":"u","head":{"ref":"issue-219-finish","sha":"head220"},"base":{"ref":"release/2.0"}}`)},
-		"git remote get-url origin":                                    {[]byte("git@github.com:StatPan/gira.git\n")},
-		"git branch --show-current":                                    {[]byte("issue-219-finish\n")},
-		"git status --porcelain":                                       {[]byte("")},
-		"git worktree list --porcelain":                                {[]byte("worktree /workspace/gira\nHEAD abc\nbranch refs/heads/issue-219-finish\n\nworktree /workspace/gira-dev\nHEAD def\nbranch refs/heads/release/2.0\n\n")},
+		"gh pr merge 220 --repo StatPan/gira --squash --delete-branch --match-head-commit " + finishExpectedHeadSHA: {nil},
+		"gh api repos/StatPan/gira/pulls/220": {[]byte(`{"number":220,"body":"Closes #219","state":"closed","merged_at":"2026-07-22T00:00:00Z","merge_commit_sha":"merge220","html_url":"u","head":{"ref":"issue-219-finish","sha":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},"base":{"ref":"release/2.0"}}`)},
+		"git remote get-url origin":           {[]byte("git@github.com:StatPan/gira.git\n")},
+		"git branch --show-current":           {[]byte("issue-219-finish\n")},
+		"git status --porcelain":              {[]byte("")},
+		"git worktree list --porcelain":       {[]byte("worktree /workspace/gira\nHEAD abc\nbranch refs/heads/issue-219-finish\n\nworktree /workspace/gira-dev\nHEAD def\nbranch refs/heads/release/2.0\n\n")},
 		"gh api repos/StatPan/gira/issues/219": {
 			[]byte(`{"number":219,"title":"Finish","state":"open","labels":[{"name":"status:in-review"}]}`),
 			[]byte(`{"number":219,"title":"Finish","state":"closed","labels":[{"name":"status:in-review"}]}`),
@@ -762,7 +765,7 @@ func TestFinishWorkApplySyncLocalCheckoutFailureDoesNotUndoConvergence(t *testin
 	repo := RepoRef{Owner: "StatPan", Name: "gira"}
 	runner := &finishRunner{outputs: map[string][][]byte{
 		"gh pr list --repo StatPan/gira --state all --search repo:StatPan/gira is:pr 219 --json number,title,body,state,url,reviewDecision,isDraft,mergeStateStatus,statusCheckRollup,headRefName,baseRefName,headRefOid,baseRefOid --limit 20": {
-			[]byte(`[{"number":220,"title":"x","body":"Closes #219","state":"MERGED","url":"u","reviewDecision":"APPROVED","isDraft":false,"mergeStateStatus":"UNKNOWN","headRefName":"issue-219-finish","baseRefName":"release/2.0","headRefOid":"head220","statusCheckRollup":[{"conclusion":"SUCCESS","status":"COMPLETED"}]}]`),
+			[]byte(`[{"number":220,"title":"x","body":"Closes #219","state":"MERGED","url":"u","reviewDecision":"APPROVED","isDraft":false,"mergeStateStatus":"UNKNOWN","headRefName":"issue-219-finish","baseRefName":"release/2.0","headRefOid":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","statusCheckRollup":[{"conclusion":"SUCCESS","status":"COMPLETED"}]}]`),
 		},
 		"git remote get-url origin":     {[]byte("git@github.com:StatPan/gira.git\n")},
 		"git branch --show-current":     {[]byte("issue-219-finish\n")},
@@ -794,15 +797,16 @@ func TestFinishWorkApplyRemovesActiveStatusFromClosedIssue(t *testing.T) {
 	repo := RepoRef{Owner: "StatPan", Name: "gira"}
 	runner := &finishRunner{outputs: map[string][][]byte{
 		"gh pr list --repo StatPan/gira --state all --search repo:StatPan/gira is:pr 219 --json number,title,body,state,url,reviewDecision,isDraft,mergeStateStatus,statusCheckRollup,headRefName,baseRefName,headRefOid,baseRefOid --limit 20": {
-			[]byte(`[{"number":220,"title":"x","body":"Closes #219","state":"OPEN","url":"u","reviewDecision":"APPROVED","isDraft":false,"mergeStateStatus":"CLEAN","statusCheckRollup":[{"conclusion":"SUCCESS","status":"COMPLETED"}]}]`),
+			[]byte(`[{"number":220,"title":"x","body":"Closes #219","state":"OPEN","url":"u","reviewDecision":"APPROVED","isDraft":false,"mergeStateStatus":"CLEAN","headRefName":"issue-219-finish","baseRefName":"main","statusCheckRollup":[{"conclusion":"SUCCESS","status":"COMPLETED"}]}]`),
+			[]byte(`[{"number":220,"title":"x","body":"Closes #219","state":"OPEN","url":"u","reviewDecision":"APPROVED","isDraft":false,"mergeStateStatus":"CLEAN","headRefName":"issue-219-finish","baseRefName":"main","statusCheckRollup":[{"conclusion":"SUCCESS","status":"COMPLETED"}]}]`),
 			[]byte(`[{"number":220,"title":"x","body":"Closes #219","state":"MERGED","url":"u","reviewDecision":"APPROVED","isDraft":false,"mergeStateStatus":"UNKNOWN","statusCheckRollup":[{"conclusion":"SUCCESS","status":"COMPLETED"}]}]`),
 		},
-		"gh pr merge 220 --repo StatPan/gira --squash --delete-branch": {nil},
-		"git remote get-url origin":                                    {[]byte("git@github.com:StatPan/gira.git\n")},
-		"git branch --show-current":                                    {[]byte("issue-219-finish\n")},
-		"git status --porcelain":                                       {[]byte("")},
-		"git checkout main":                                            {nil},
-		"git pull --ff-only origin main":                               {nil},
+		"gh pr merge 220 --repo StatPan/gira --squash --delete-branch --match-head-commit " + finishExpectedHeadSHA: {nil},
+		"git remote get-url origin":      {[]byte("git@github.com:StatPan/gira.git\n")},
+		"git branch --show-current":      {[]byte("issue-219-finish\n")},
+		"git status --porcelain":         {[]byte("")},
+		"git checkout main":              {nil},
+		"git pull --ff-only origin main": {nil},
 		"gh api repos/StatPan/gira/issues/219": {
 			[]byte(`{"number":219,"title":"Finish","state":"closed","labels":[{"name":"status:in-review"},{"name":"type:task"}]}`),
 			[]byte(`{"number":219,"title":"Finish","state":"closed","labels":[{"name":"type:task"}]}`),
@@ -833,15 +837,16 @@ func TestFinishWorkApplyRetriesTransientMissingLinkedPR(t *testing.T) {
 	runner := &finishRunner{outputs: map[string][][]byte{
 		"gh pr list --repo StatPan/gira --state all --search repo:StatPan/gira is:pr 219 --json number,title,body,state,url,reviewDecision,isDraft,mergeStateStatus,statusCheckRollup,headRefName,baseRefName,headRefOid,baseRefOid --limit 20": {
 			[]byte(`[]`),
-			[]byte(`[{"number":220,"title":"x","body":"Closes #219","state":"OPEN","url":"https://github.com/StatPan/gira/pull/220","reviewDecision":"APPROVED","isDraft":false,"mergeStateStatus":"CLEAN","headRefName":"issue-219-finish","baseRefName":"main","headRefOid":"head220","statusCheckRollup":[{"conclusion":"SUCCESS","status":"COMPLETED"}]}]`),
-			[]byte(`[{"number":220,"title":"x","body":"Closes #219","state":"MERGED","url":"https://github.com/StatPan/gira/pull/220","reviewDecision":"APPROVED","isDraft":false,"mergeStateStatus":"UNKNOWN","headRefName":"issue-219-finish","baseRefName":"main","headRefOid":"head220","statusCheckRollup":[{"conclusion":"SUCCESS","status":"COMPLETED"}]}]`),
+			[]byte(`[{"number":220,"title":"x","body":"Closes #219","state":"OPEN","url":"https://github.com/StatPan/gira/pull/220","reviewDecision":"APPROVED","isDraft":false,"mergeStateStatus":"CLEAN","headRefName":"issue-219-finish","baseRefName":"main","headRefOid":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","statusCheckRollup":[{"conclusion":"SUCCESS","status":"COMPLETED"}]}]`),
+			[]byte(`[{"number":220,"title":"x","body":"Closes #219","state":"OPEN","url":"https://github.com/StatPan/gira/pull/220","reviewDecision":"APPROVED","isDraft":false,"mergeStateStatus":"CLEAN","headRefName":"issue-219-finish","baseRefName":"main","headRefOid":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","statusCheckRollup":[{"conclusion":"SUCCESS","status":"COMPLETED"}]}]`),
+			[]byte(`[{"number":220,"title":"x","body":"Closes #219","state":"MERGED","url":"https://github.com/StatPan/gira/pull/220","reviewDecision":"APPROVED","isDraft":false,"mergeStateStatus":"UNKNOWN","headRefName":"issue-219-finish","baseRefName":"main","headRefOid":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","statusCheckRollup":[{"conclusion":"SUCCESS","status":"COMPLETED"}]}]`),
 		},
-		"gh pr merge 220 --repo StatPan/gira --squash --delete-branch": {nil},
-		"git remote get-url origin":                                    {[]byte("git@github.com:StatPan/gira.git\n")},
-		"git branch --show-current":                                    {[]byte("issue-219-finish\n")},
-		"git status --porcelain":                                       {[]byte("")},
-		"git checkout main":                                            {nil},
-		"git pull --ff-only origin main":                               {nil},
+		"gh pr merge 220 --repo StatPan/gira --squash --delete-branch --match-head-commit " + finishExpectedHeadSHA: {nil},
+		"git remote get-url origin":      {[]byte("git@github.com:StatPan/gira.git\n")},
+		"git branch --show-current":      {[]byte("issue-219-finish\n")},
+		"git status --porcelain":         {[]byte("")},
+		"git checkout main":              {nil},
+		"git pull --ff-only origin main": {nil},
 		"gh api repos/StatPan/gira/issues/219": {
 			[]byte(`{"number":219,"title":"Finish","state":"closed","labels":[]}`),
 			[]byte(`{"number":219,"title":"Finish","state":"closed","labels":[]}`),
@@ -858,8 +863,8 @@ func TestFinishWorkApplyRetriesTransientMissingLinkedPR(t *testing.T) {
 	if !containsFinishCallPrefix(runner.calls, "gh issue comment 219 --repo StatPan/gira --body ## Finish Receipt") || !finishActionStatus(result.Actions, "finish:receipt", "applied") {
 		t.Fatalf("expected applied finish receipt comment, calls=%v actions=%+v", runner.calls, result.Actions)
 	}
-	if got := countFinishCall(runner.calls, "gh pr list --repo StatPan/gira --state all --search repo:StatPan/gira is:pr 219 --json number,title,body,state,url,reviewDecision,isDraft,mergeStateStatus,statusCheckRollup,headRefName,baseRefName,headRefOid,baseRefOid --limit 20"); got != 2 {
-		t.Fatalf("expected transient retry followed by exact merged-PR verification, got %d discovery calls: %v", got, runner.calls)
+	if got := countFinishCall(runner.calls, "gh pr list --repo StatPan/gira --state all --search repo:StatPan/gira is:pr 219 --json number,title,body,state,url,reviewDecision,isDraft,mergeStateStatus,statusCheckRollup,headRefName,baseRefName,headRefOid,baseRefOid --limit 20"); got != 3 {
+		t.Fatalf("expected transient retry and pre-merge revalidation, got %d discovery calls: %v", got, runner.calls)
 	}
 }
 
@@ -867,8 +872,8 @@ func TestFinishWorkReceiptWarnsWhenAgentTelemetryMissing(t *testing.T) {
 	repo := RepoRef{Owner: "StatPan", Name: "gira"}
 	runner := &finishRunner{outputs: map[string][][]byte{
 		"gh pr list --repo StatPan/gira --state all --search repo:StatPan/gira is:pr 219 --json number,title,body,state,url,reviewDecision,isDraft,mergeStateStatus,statusCheckRollup,headRefName,baseRefName,headRefOid,baseRefOid --limit 20": {
-			[]byte(`[{"number":220,"title":"x","body":"Closes #219","state":"OPEN","url":"u","reviewDecision":"APPROVED","isDraft":false,"mergeStateStatus":"CLEAN","headRefName":"issue-219-finish","baseRefName":"main","headRefOid":"head220","statusCheckRollup":[{"conclusion":"SUCCESS","status":"COMPLETED"}]}]`),
-			[]byte(`[{"number":220,"title":"x","body":"Closes #219","state":"OPEN","url":"u","reviewDecision":"APPROVED","isDraft":false,"mergeStateStatus":"CLEAN","headRefName":"issue-219-finish","baseRefName":"main","headRefOid":"head220","statusCheckRollup":[{"conclusion":"SUCCESS","status":"COMPLETED"}]}]`),
+			[]byte(`[{"number":220,"title":"x","body":"Closes #219","state":"OPEN","url":"u","reviewDecision":"APPROVED","isDraft":false,"mergeStateStatus":"CLEAN","headRefName":"issue-219-finish","baseRefName":"main","headRefOid":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","statusCheckRollup":[{"conclusion":"SUCCESS","status":"COMPLETED"}]}]`),
+			[]byte(`[{"number":220,"title":"x","body":"Closes #219","state":"OPEN","url":"u","reviewDecision":"APPROVED","isDraft":false,"mergeStateStatus":"CLEAN","headRefName":"issue-219-finish","baseRefName":"main","headRefOid":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","statusCheckRollup":[{"conclusion":"SUCCESS","status":"COMPLETED"}]}]`),
 		},
 		"git remote get-url origin": {[]byte("git@github.com:StatPan/gira.git\n")},
 		"git branch --show-current": {[]byte("issue-219-finish\n")},
@@ -897,15 +902,16 @@ func TestFinishWorkApplyAddsDoneLabelWhenAvailable(t *testing.T) {
 	repo := RepoRef{Owner: "StatPan", Name: "gira"}
 	runner := &finishRunner{outputs: map[string][][]byte{
 		"gh pr list --repo StatPan/gira --state all --search repo:StatPan/gira is:pr 219 --json number,title,body,state,url,reviewDecision,isDraft,mergeStateStatus,statusCheckRollup,headRefName,baseRefName,headRefOid,baseRefOid --limit 20": {
-			[]byte(`[{"number":220,"title":"x","body":"Closes #219","state":"OPEN","url":"u","reviewDecision":"APPROVED","isDraft":false,"mergeStateStatus":"CLEAN","statusCheckRollup":[{"conclusion":"SUCCESS","status":"COMPLETED"}]}]`),
+			[]byte(`[{"number":220,"title":"x","body":"Closes #219","state":"OPEN","url":"u","reviewDecision":"APPROVED","isDraft":false,"mergeStateStatus":"CLEAN","headRefName":"issue-219-finish","baseRefName":"main","statusCheckRollup":[{"conclusion":"SUCCESS","status":"COMPLETED"}]}]`),
+			[]byte(`[{"number":220,"title":"x","body":"Closes #219","state":"OPEN","url":"u","reviewDecision":"APPROVED","isDraft":false,"mergeStateStatus":"CLEAN","headRefName":"issue-219-finish","baseRefName":"main","statusCheckRollup":[{"conclusion":"SUCCESS","status":"COMPLETED"}]}]`),
 			[]byte(`[{"number":220,"title":"x","body":"Closes #219","state":"MERGED","url":"u","reviewDecision":"APPROVED","isDraft":false,"mergeStateStatus":"UNKNOWN","statusCheckRollup":[{"conclusion":"SUCCESS","status":"COMPLETED"}]}]`),
 		},
-		"gh pr merge 220 --repo StatPan/gira --squash --delete-branch": {nil},
-		"git remote get-url origin":                                    {[]byte("git@github.com:StatPan/gira.git\n")},
-		"git branch --show-current":                                    {[]byte("issue-219-finish\n")},
-		"git status --porcelain":                                       {[]byte("")},
-		"git checkout main":                                            {nil},
-		"git pull --ff-only origin main":                               {nil},
+		"gh pr merge 220 --repo StatPan/gira --squash --delete-branch --match-head-commit " + finishExpectedHeadSHA: {nil},
+		"git remote get-url origin":      {[]byte("git@github.com:StatPan/gira.git\n")},
+		"git branch --show-current":      {[]byte("issue-219-finish\n")},
+		"git status --porcelain":         {[]byte("")},
+		"git checkout main":              {nil},
+		"git pull --ff-only origin main": {nil},
 		"gh api repos/StatPan/gira/issues/219": {
 			[]byte(`{"number":219,"title":"Finish","state":"closed","labels":[{"name":"status:in-review"}]}`),
 			[]byte(`{"number":219,"title":"Finish","state":"closed","labels":[{"name":"status:done"}]}`),
@@ -980,8 +986,8 @@ func TestFinishWorkDryRunReadySuggestsFinishApply(t *testing.T) {
 	repo := RepoRef{Owner: "StatPan", Name: "gira"}
 	runner := &finishRunner{outputs: map[string][][]byte{
 		"gh pr list --repo StatPan/gira --state all --search repo:StatPan/gira is:pr 219 --json number,title,body,state,url,reviewDecision,isDraft,mergeStateStatus,statusCheckRollup,headRefName,baseRefName,headRefOid,baseRefOid --limit 20": {
-			[]byte(`[{"number":220,"title":"x","body":"Closes #219","state":"OPEN","url":"u","reviewDecision":"APPROVED","isDraft":false,"mergeStateStatus":"CLEAN","headRefName":"issue-219-finish","baseRefName":"release/2.0","headRefOid":"head220","statusCheckRollup":[{"conclusion":"SUCCESS","status":"COMPLETED"}]}]`),
-			[]byte(`[{"number":220,"title":"x","body":"Closes #219","state":"OPEN","url":"u","reviewDecision":"APPROVED","isDraft":false,"mergeStateStatus":"CLEAN","headRefName":"issue-219-finish","baseRefName":"release/2.0","headRefOid":"head220","statusCheckRollup":[{"conclusion":"SUCCESS","status":"COMPLETED"}]}]`),
+			[]byte(`[{"number":220,"title":"x","body":"Closes #219","state":"OPEN","url":"u","reviewDecision":"APPROVED","isDraft":false,"mergeStateStatus":"CLEAN","headRefName":"issue-219-finish","baseRefName":"release/2.0","headRefOid":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","statusCheckRollup":[{"conclusion":"SUCCESS","status":"COMPLETED"}]}]`),
+			[]byte(`[{"number":220,"title":"x","body":"Closes #219","state":"OPEN","url":"u","reviewDecision":"APPROVED","isDraft":false,"mergeStateStatus":"CLEAN","headRefName":"issue-219-finish","baseRefName":"release/2.0","headRefOid":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","statusCheckRollup":[{"conclusion":"SUCCESS","status":"COMPLETED"}]}]`),
 		},
 		"git remote get-url origin": {[]byte("git@github.com:StatPan/gira.git\n")},
 		"git branch --show-current": {[]byte("issue-219-finish\n")},
@@ -1062,8 +1068,8 @@ func TestFinishWorkAllowsCustomPRHeadBindingWithAdvisory(t *testing.T) {
 	issueJSON := []byte(`{"number":219,"title":"Finish","state":"open","labels":[{"name":"status:in-review"}]}`)
 	runner := &finishRunner{outputs: map[string][][]byte{
 		"gh pr list --repo StatPan/gira --state all --search repo:StatPan/gira is:pr 219 --json number,title,body,state,url,reviewDecision,isDraft,mergeStateStatus,statusCheckRollup,headRefName,baseRefName,headRefOid,baseRefOid --limit 20": {
-			[]byte(`[{"number":220,"title":"x","body":"Closes #219","state":"OPEN","url":"u","reviewDecision":"APPROVED","isDraft":false,"mergeStateStatus":"CLEAN","headRefName":"feature/unrelated","baseRefName":"main","headRefOid":"head220","statusCheckRollup":[{"conclusion":"SUCCESS","status":"COMPLETED"}]}]`),
-			[]byte(`[{"number":220,"title":"x","body":"Closes #219","state":"OPEN","url":"u","reviewDecision":"APPROVED","isDraft":false,"mergeStateStatus":"CLEAN","headRefName":"feature/unrelated","baseRefName":"main","headRefOid":"head220","statusCheckRollup":[{"conclusion":"SUCCESS","status":"COMPLETED"}]}]`),
+			[]byte(`[{"number":220,"title":"x","body":"Closes #219","state":"OPEN","url":"u","reviewDecision":"APPROVED","isDraft":false,"mergeStateStatus":"CLEAN","headRefName":"feature/unrelated","baseRefName":"main","headRefOid":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","statusCheckRollup":[{"conclusion":"SUCCESS","status":"COMPLETED"}]}]`),
+			[]byte(`[{"number":220,"title":"x","body":"Closes #219","state":"OPEN","url":"u","reviewDecision":"APPROVED","isDraft":false,"mergeStateStatus":"CLEAN","headRefName":"feature/unrelated","baseRefName":"main","headRefOid":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","statusCheckRollup":[{"conclusion":"SUCCESS","status":"COMPLETED"}]}]`),
 		},
 		"gh api repos/StatPan/gira/issues/219": {issueJSON, issueJSON},
 	}, errs: map[string]error{}}
@@ -1140,8 +1146,8 @@ func TestFinishWorkDryRunSkipsLocalSyncOnDirtyWorktree(t *testing.T) {
 	repo := RepoRef{Owner: "StatPan", Name: "gira"}
 	runner := &finishRunner{outputs: map[string][][]byte{
 		"gh pr list --repo StatPan/gira --state all --search repo:StatPan/gira is:pr 219 --json number,title,body,state,url,reviewDecision,isDraft,mergeStateStatus,statusCheckRollup,headRefName,baseRefName,headRefOid,baseRefOid --limit 20": {
-			[]byte(`[{"number":220,"title":"x","body":"Closes #219","state":"OPEN","url":"u","reviewDecision":"APPROVED","isDraft":false,"mergeStateStatus":"CLEAN","headRefName":"issue-219-finish","baseRefName":"release/2.0","headRefOid":"head220","statusCheckRollup":[{"conclusion":"SUCCESS","status":"COMPLETED"}]}]`),
-			[]byte(`[{"number":220,"title":"x","body":"Closes #219","state":"OPEN","url":"u","reviewDecision":"APPROVED","isDraft":false,"mergeStateStatus":"CLEAN","headRefName":"issue-219-finish","baseRefName":"release/2.0","headRefOid":"head220","statusCheckRollup":[{"conclusion":"SUCCESS","status":"COMPLETED"}]}]`),
+			[]byte(`[{"number":220,"title":"x","body":"Closes #219","state":"OPEN","url":"u","reviewDecision":"APPROVED","isDraft":false,"mergeStateStatus":"CLEAN","headRefName":"issue-219-finish","baseRefName":"release/2.0","headRefOid":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","statusCheckRollup":[{"conclusion":"SUCCESS","status":"COMPLETED"}]}]`),
+			[]byte(`[{"number":220,"title":"x","body":"Closes #219","state":"OPEN","url":"u","reviewDecision":"APPROVED","isDraft":false,"mergeStateStatus":"CLEAN","headRefName":"issue-219-finish","baseRefName":"release/2.0","headRefOid":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","statusCheckRollup":[{"conclusion":"SUCCESS","status":"COMPLETED"}]}]`),
 		},
 		"git remote get-url origin":            {[]byte("https://github.com/StatPan/gira.git\n")},
 		"git branch --show-current":            {[]byte("issue-219-finish\n")},
@@ -1192,19 +1198,20 @@ func TestFinishWorkJiraPrimaryApplyTransitionsDoneAfterMerge(t *testing.T) {
 	repo := RepoRef{Owner: "StatPan", Name: "gira"}
 	runner := &finishRunner{outputs: map[string][][]byte{
 		"gh pr list --repo StatPan/gira --state all --search repo:StatPan/gira is:pr 219 --json number,title,body,state,url,reviewDecision,isDraft,mergeStateStatus,statusCheckRollup,headRefName,baseRefName,headRefOid,baseRefOid --limit 20": {
-			[]byte(`[{"number":220,"title":"x","body":"Closes #219","state":"OPEN","url":"u","reviewDecision":"APPROVED","isDraft":false,"mergeStateStatus":"CLEAN","statusCheckRollup":[{"conclusion":"SUCCESS","status":"COMPLETED"}]}]`),
+			[]byte(`[{"number":220,"title":"x","body":"Closes #219","state":"OPEN","url":"u","reviewDecision":"APPROVED","isDraft":false,"mergeStateStatus":"CLEAN","headRefName":"issue-219-finish","baseRefName":"main","statusCheckRollup":[{"conclusion":"SUCCESS","status":"COMPLETED"}]}]`),
+			[]byte(`[{"number":220,"title":"x","body":"Closes #219","state":"OPEN","url":"u","reviewDecision":"APPROVED","isDraft":false,"mergeStateStatus":"CLEAN","headRefName":"issue-219-finish","baseRefName":"main","statusCheckRollup":[{"conclusion":"SUCCESS","status":"COMPLETED"}]}]`),
 			[]byte(`[{"number":220,"title":"x","body":"Closes #219","state":"MERGED","url":"u","reviewDecision":"APPROVED","isDraft":false,"mergeStateStatus":"UNKNOWN","statusCheckRollup":[{"conclusion":"SUCCESS","status":"COMPLETED"}]}]`),
 		},
 		"gh api repos/StatPan/gira/issues/219": {
 			[]byte(`{"number":219,"title":"Finish","body":"Jira-Key: ABC-123\n","state":"open","labels":[{"name":"status:in-review"}]}`),
 			[]byte(`{"number":219,"title":"Finish","body":"Jira-Key: ABC-123\n","state":"closed","labels":[]}`),
 		},
-		"gh pr merge 220 --repo StatPan/gira --squash --delete-branch": {nil},
-		"git remote get-url origin":                                    {[]byte("git@github.com:StatPan/gira.git\n")},
-		"git branch --show-current":                                    {[]byte("issue-219-finish\n")},
-		"git status --porcelain":                                       {[]byte("")},
-		"git checkout main":                                            {nil},
-		"git pull --ff-only origin main":                               {nil},
+		"gh pr merge 220 --repo StatPan/gira --squash --delete-branch --match-head-commit " + finishExpectedHeadSHA: {nil},
+		"git remote get-url origin":      {[]byte("git@github.com:StatPan/gira.git\n")},
+		"git branch --show-current":      {[]byte("issue-219-finish\n")},
+		"git status --porcelain":         {[]byte("")},
+		"git checkout main":              {nil},
+		"git pull --ff-only origin main": {nil},
 	}, errs: map[string]error{}}
 
 	result, err := FinishWork(repo, 219, false, 0, runner)
@@ -1228,8 +1235,8 @@ func TestFinishWorkJiraPrimaryDryRunBlocksDoneUntilPRMerged(t *testing.T) {
 	repo := RepoRef{Owner: "StatPan", Name: "gira"}
 	runner := &finishRunner{outputs: map[string][][]byte{
 		"gh pr list --repo StatPan/gira --state all --search repo:StatPan/gira is:pr 219 --json number,title,body,state,url,reviewDecision,isDraft,mergeStateStatus,statusCheckRollup,headRefName,baseRefName,headRefOid,baseRefOid --limit 20": {
-			[]byte(`[{"number":220,"title":"x","body":"Closes #219","state":"OPEN","url":"u","reviewDecision":"APPROVED","isDraft":false,"mergeStateStatus":"CLEAN","statusCheckRollup":[{"conclusion":"SUCCESS","status":"COMPLETED"}]}]`),
-			[]byte(`[{"number":220,"title":"x","body":"Closes #219","state":"OPEN","url":"u","reviewDecision":"APPROVED","isDraft":false,"mergeStateStatus":"CLEAN","statusCheckRollup":[{"conclusion":"SUCCESS","status":"COMPLETED"}]}]`),
+			[]byte(`[{"number":220,"title":"x","body":"Closes #219","state":"OPEN","url":"u","reviewDecision":"APPROVED","isDraft":false,"mergeStateStatus":"CLEAN","headRefName":"issue-219-finish","baseRefName":"main","statusCheckRollup":[{"conclusion":"SUCCESS","status":"COMPLETED"}]}]`),
+			[]byte(`[{"number":220,"title":"x","body":"Closes #219","state":"OPEN","url":"u","reviewDecision":"APPROVED","isDraft":false,"mergeStateStatus":"CLEAN","headRefName":"issue-219-finish","baseRefName":"main","statusCheckRollup":[{"conclusion":"SUCCESS","status":"COMPLETED"}]}]`),
 		},
 		"gh api repos/StatPan/gira/issues/219": {
 			[]byte(`{"number":219,"title":"Finish","body":"Jira-Key: ABC-123\n","state":"open","labels":[{"name":"status:in-review"}]}`),
@@ -1612,6 +1619,7 @@ func TestFinishWorkOrdinaryAmbiguousMergeRequestReconcilesExpectedHead(t *testin
 			finishHeadPRList(finishExpectedHeadSHA, "OPEN", false, "COMPLETED"),
 		}
 		runner, posts := newOrdinaryHeadFinishRunner(t, prLists, nil, mergeErr)
+		runner.errs["gh api repos/StatPan/gira/pulls/220"] = fmt.Errorf("native PR endpoint unavailable")
 		result, err := FinishWorkWithOptions(repo, 219, false, 0, WorkFinishOptions{ExpectedHeadSHA: finishExpectedHeadSHA, SyncLocal: true}, runner)
 		if err == nil || !containsString(result.Blockers, "merge_state_unavailable") || result.MergeRequestStatus != "ambiguous_native_unverified" || result.PRState != "UNKNOWN" || result.Receipt.PullRequest.State != "UNKNOWN" {
 			t.Fatalf("unavailable native readback must be marked ambiguous without stale OPEN status, result=%+v err=%v", result, err)
@@ -1649,7 +1657,6 @@ func TestFinishWorkRecordedAmbiguousMergeRequestUsesImmutableReviewedHead(t *tes
 		runner.pullResponses = [][]byte{
 			recordedFinishPR(finishExpectedHeadSHA, finishBaseSHA, "dev", false, ""),
 			recordedFinishPR(finishExpectedHeadSHA, finishBaseSHA, "dev", false, ""),
-			recordedFinishPR(finishExpectedHeadSHA, finishBaseSHA, "dev", true, "merge220"),
 			recordedFinishPR(finishDifferentHeadSHA, finishBaseSHA, "dev", true, "merge220"),
 		}
 		result, err := FinishWorkWithOptions(repo, 219, false, 0, WorkFinishOptions{ExpectedHeadSHA: finishExpectedHeadSHA, SyncLocal: true}, runner)
@@ -1668,7 +1675,6 @@ func TestFinishWorkRecordedAmbiguousMergeRequestUsesImmutableReviewedHead(t *tes
 		runner.pullResponses = [][]byte{
 			recordedFinishPR(finishExpectedHeadSHA, finishBaseSHA, "dev", false, ""),
 			recordedFinishPR(finishExpectedHeadSHA, finishBaseSHA, "dev", false, ""),
-			recordedFinishPR(finishExpectedHeadSHA, finishBaseSHA, "dev", true, "merge220"),
 			recordedFinishPR("", finishBaseSHA, "dev", true, "merge220"),
 		}
 		result, err := FinishWorkWithOptions(repo, 219, false, 0, WorkFinishOptions{ExpectedHeadSHA: finishExpectedHeadSHA, SyncLocal: true}, runner)
@@ -1735,7 +1741,7 @@ func TestFinishWorkRecordedPreDispatchFailureWithUnavailableReadbackClearsNested
 		expectedSource string
 	}{
 		{name: "caller expected head", expectedHead: finishExpectedHeadSHA, expectedSource: "caller"},
-		{name: "legacy recorded expected head", expectedSource: "recorded_review"},
+		{name: "legacy recorded expected head", expectedSource: "observed"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -1858,7 +1864,7 @@ func TestFinishOutcomeRealDraftMutationFailure(t *testing.T) {
 func TestFinishOutcomeRealMergeFailure(t *testing.T) {
 	useFinishReviewPolicy(t, FinishReviewPolicyNone)
 	repo := RepoRef{Owner: "StatPan", Name: "gira"}
-	runner := &finishRunner{outputs: map[string][][]byte{finishPRListKey: {finishHeadPRList(finishExpectedHeadSHA, "OPEN", false, "COMPLETED")}}, errs: map[string]error{"gh pr merge 220 --repo StatPan/gira --squash --delete-branch": fmt.Errorf("merge failed")}}
+	runner := &finishRunner{outputs: map[string][][]byte{"gh api repos/StatPan/gira/pulls/220": {[]byte(fmt.Sprintf(`{"number":220,"state":"open","body":"Closes #219","head":{"ref":"issue-219-finish","sha":%q},"base":{"ref":"main","sha":%q}}`, finishExpectedHeadSHA, finishBaseSHA))}, finishPRListKey: {finishHeadPRList(finishExpectedHeadSHA, "OPEN", false, "COMPLETED"), finishHeadPRList(finishExpectedHeadSHA, "OPEN", false, "COMPLETED"), finishHeadPRList(finishExpectedHeadSHA, "OPEN", false, "COMPLETED")}}, errs: map[string]error{"gh pr merge 220 --repo StatPan/gira --squash --delete-branch --match-head-commit " + finishExpectedHeadSHA: fmt.Errorf("merge failed")}}
 	result, err := FinishWork(repo, 219, false, 0, runner)
 	if err == nil || !result.OutcomeEvaluated || result.OutcomeErrorKind != "merge_failed" || !result.OutcomeReadiness.Ready {
 		t.Fatalf("result=%+v outcome=%+v err=%v calls=%v", result, result.OutcomeReadiness, err, runner.calls)

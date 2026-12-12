@@ -12,14 +12,21 @@ from its first command to final cleanup (#1023, part of the #1012 go/no-go).
   - `git`
   - other
 - **Failed or blocked attempts**: non-zero exit.
-- **Manual inputs**: a literal 40-hex SHA, and `--body`/`--body-file` content the operator had to author.
-- **Command seconds** per phase, and **wall seconds** from the first command to the last.
+- **Manual inputs**, as a token heuristic:
+  - a 40-hex SHA argument
+  - a body flag (`--body`, `-b`, `--body-file`, `-F`) whose content the operator had to author
+
+  A SHA passed through a shell variable counts the same as a pasted one. Inline body text is redacted in the log.
+- **Command seconds** per phase.
+- **Wall seconds** from the first command to the end of the last command or cleanup probe, whichever is later.
 - **Cleanup state** at the end:
   - issue state and `status:*` label
   - remote branch left
   - local branch left
   - worktree left
-  - local base branch synced with origin
+  - local base branch synced with the repository's remote (the default branch, or the one given with `--base`)
+
+  Each cleanup check is `unknown` when git itself failed, never silently `false`.
 
 Phases are free-form labels. Use `create`, `start`, `pr`, `fix`, `checks`, `review`, `premerge`, `merge`, `verify`, and `cleanup` so tasks compare.
 
@@ -30,9 +37,11 @@ export LIFECYCLE_LOG=/tmp/task-1234.jsonl
 M=scripts/lifecycle-measure.sh
 $M run start -- gira ticket start 1234 --apply
 $M run checks -- gh pr checks 1240 --watch
-$M probe OWNER/REPO 1234 issue/1234-some-branch   # run from the primary checkout
+$M probe OWNER/REPO 1234 issue/1234-some-branch --worktree ../wt1234
 $M report
 ```
+
+Requires bash 4+, `jq`, and GNU `date`. The log is created owner-only.
 
 ## Rules
 

@@ -39,7 +39,7 @@ if "$measure" run cleanup 2>/dev/null; then fail "missing command must be reject
 [[ $(jq -rs 'map(select(.tool=="gira"))|length' "$LIFECYCLE_LOG") == 5 ]] || fail "gira classified by basename"
 [[ $(jq -rs 'map(.manual[]|select(.=="sha"))|length' "$LIFECYCLE_LOG") == 2 ]] || fail "lower and upper case SHA tokens"
 [[ $(jq -rs 'map(.manual[]|select(.=="body"))|length' "$LIFECYCLE_LOG") == 1 ]] || fail "only a real body flag counts, not a title mentioning --body"
-[[ $(jq -rs '.[0].argv|join(" ")' "$LIFECYCLE_LOG") == "gira ticket start 1 --apply" ]] || fail "argv preserved"
+[[ $(jq -rs '.[0].argv|join(" ")' "$LIFECYCLE_LOG") == "gira ticket start --apply" ]] || fail "allowlisted argv shape"
 [[ $(stat -c %a "$LIFECYCLE_LOG") == 600 ]] || fail "log must be owner-only"
 
 # --- run: gh/gira argument values are never logged ---------------------------
@@ -51,9 +51,12 @@ export LIFECYCLE_LOG="$tmp/redact.jsonl"
 "$measure" run pr -- gh pr create -dbprivate6b --title private7
 "$measure" run pr -- gira ticket new "private8 title" --apply
 grep -q private "$LIFECYCLE_LOG" && fail "argument values must not be logged: $(cat "$LIFECYCLE_LOG")"
-[[ $(jq -rs '.[0].argv|join(" ")' "$LIFECYCLE_LOG") == "gh pr edit 2 --body <v> --title <v>" ]] || fail "logged shape: $(jq -rs '.[0].argv|join(" ")' "$LIFECYCLE_LOG")"
-[[ $(jq -rs '.[5].argv|join(" ")' "$LIFECYCLE_LOG") == "gira ticket new <v> --apply" ]] || fail "free-text positional hidden"
-[[ $(jq -rs 'map(.manual|length)|join(",")' "$LIFECYCLE_LOG") == "1,2,1,0,0,0" ]] || fail "body counts on unambiguous tokens only: $(jq -rs 'map(.manual|length)|join(",")' "$LIFECYCLE_LOG")"
+[[ $(jq -rs '.[0].argv|join(" ")' "$LIFECYCLE_LOG") == "gh pr edit --body --title" ]] || fail "logged shape: $(jq -rs '.[0].argv|join(" ")' "$LIFECYCLE_LOG")"
+[[ $(jq -rs '.[5].argv|join(" ")' "$LIFECYCLE_LOG") == "gira ticket new --apply" ]] || fail "free-text positional dropped"
+"$measure" run pr -- gh pr edit 2 --body 987654 --title --private9
+"$measure" run pr -- gh api repos/example/private10/issues/2
+grep -qE 'private|987654' "$LIFECYCLE_LOG" && fail "number- or flag-shaped values and api paths must not be logged"
+[[ $(jq -rs '.[:6]|map(.manual|length)|join(",")' "$LIFECYCLE_LOG") == "1,2,1,0,0,0" ]] || fail "body counts on unambiguous tokens only: $(jq -rs 'map(.manual|length)|join(",")' "$LIFECYCLE_LOG")"
 "$measure" run pr -- gh pr create -Bbranch
 [[ $(jq -rs '.[-1].manual|length' "$LIFECYCLE_LOG") == 0 ]] || fail "-B base is not a body"
 git init -q "$tmp/branchy"

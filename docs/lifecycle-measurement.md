@@ -18,7 +18,7 @@ from its first command to final cleanup (#1023, part of the #1012 go/no-go).
 
   A SHA passed through a shell variable counts the same as a pasted one. A body hidden in combined short flags, such as `-dbTEXT`, is not counted.
 
-  For `gh` and `gira`, argument values are never logged. Only the command path, plain numbers, and flag names are kept.
+  For `gh` and `gira`, only allowlisted subcommand words and flag names are logged. Every other argument is dropped.
 - **Command seconds** per phase.
 - **Wall seconds** from the first command to the end of the last command or cleanup probe, whichever is later.
 - **Cleanup state** at the end:

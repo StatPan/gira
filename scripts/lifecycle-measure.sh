@@ -47,26 +47,26 @@ cmd_run() {
   # the operator had to author. A SHA from a shell variable looks the same as a
   # pasted one; bodies hidden in combined short flags (-dbTEXT) are not counted.
   #
-  # For gh and gira, argument values are never logged: only the command path,
-  # plain numbers, and flag names survive; everything else becomes <v>.
-  local tool argv=() manual=() i=0 arg
+  # For gh and gira only allowlisted words are logged: static subcommand names
+  # and known flag names. Every other token, whatever its shape, is dropped.
+  local tool argv=() manual=() arg
   tool=$(classify "$1")
-  for arg in "$@"; do
+  if [[ $tool == gh || $tool == gira ]]; then argv+=("$tool"); else argv+=("$1"); fi
+  for arg in "${@:2}"; do
     if [[ ${arg#*=} =~ ^[0-9a-fA-F]{40}$ ]]; then manual+=(sha); fi
     if [[ $tool != gh && $tool != gira ]]; then argv+=("$arg"); continue; fi
     case $arg in
       --body | --body=* | --body-file | --body-file=* | -b | -F) manual+=(body) ;;
     esac
-    if ((i < 3)) && [[ $arg =~ ^[A-Za-z0-9/._-]+$ && $arg != -* ]] || [[ $arg =~ ^[0-9]+$ ]]; then
-      argv+=("$arg")
-    elif [[ $arg =~ ^(--[A-Za-z0-9-]+) ]]; then
-      argv+=("${BASH_REMATCH[1]}")
-    elif [[ $arg == -* ]]; then
-      argv+=("-<short>")
-    else
-      argv+=("<v>")
-    fi
-    i=$((i + 1))
+    case $arg in
+      ticket | new | start | pr | checks | wait | finish | note | status | transition | review | list | \
+        issue | run | workflow | api | release | repo | view | create | edit | merge | close | watch | \
+        --apply | --dry-run | --json | --expect-head | --expect-head=* | --body | --body=* | \
+        --body-file | --body-file=* | --title | --watch | --sync-local | --wait | --wait=* | \
+        --timeout | --timeout=* | --interval | --interval=* | --squash | --delete-branch | \
+        --match-head-commit | --repo | --repo=* | -R | --start | --parent | --label | --base)
+        argv+=("${arg%%=*}") ;;
+    esac
   done
 
   local start end status=0

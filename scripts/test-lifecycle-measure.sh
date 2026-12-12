@@ -42,24 +42,24 @@ if "$measure" run cleanup 2>/dev/null; then fail "missing command must be reject
 [[ $(jq -rs '.[0].argv|join(" ")' "$LIFECYCLE_LOG") == "gira ticket start 1 --apply" ]] || fail "argv preserved"
 [[ $(stat -c %a "$LIFECYCLE_LOG") == 600 ]] || fail "log must be owner-only"
 
-# --- run: inline bodies are redacted ----------------------------------------
+# --- run: gh/gira argument values are never logged ---------------------------
 export LIFECYCLE_LOG="$tmp/redact.jsonl"
-"$measure" run pr -- gh pr edit 2 --body "private text" --title t
+"$measure" run pr -- gh pr edit 2 --body "private text" --title private1
 "$measure" run pr -- gh issue create -b private2 -F file.md
 "$measure" run pr -- gh pr edit 2 --body=private3
 "$measure" run pr -- gh issue create -bprivate4 -b=private5
-"$measure" run pr -- gh pr create -dbprivate6
-"$measure" run pr -- gh pr create -db private7
-grep -q private "$LIFECYCLE_LOG" && fail "inline body text must be redacted"
-[[ $(jq -rs '.[4].argv|join(" ")' "$LIFECYCLE_LOG") == "gh pr create -db<redacted>" ]] || fail "combined short flags redacted"
-[[ $(jq -rs '.[4:]|map(.manual|length)|add' "$LIFECYCLE_LOG") == 2 ]] || fail "combined short flags count as body"
+"$measure" run pr -- gh pr create -dbprivate6b --title private7
+"$measure" run pr -- gira ticket new "private8 title" --apply
+grep -q private "$LIFECYCLE_LOG" && fail "argument values must not be logged: $(cat "$LIFECYCLE_LOG")"
+[[ $(jq -rs '.[0].argv|join(" ")' "$LIFECYCLE_LOG") == "gh pr edit 2 --body <v> --title <v>" ]] || fail "logged shape: $(jq -rs '.[0].argv|join(" ")' "$LIFECYCLE_LOG")"
+[[ $(jq -rs '.[5].argv|join(" ")' "$LIFECYCLE_LOG") == "gira ticket new <v> --apply" ]] || fail "free-text positional hidden"
+[[ $(jq -rs 'map(.manual|length)|join(",")' "$LIFECYCLE_LOG") == "1,2,1,0,0,0" ]] || fail "body counts on unambiguous tokens only: $(jq -rs 'map(.manual|length)|join(",")' "$LIFECYCLE_LOG")"
+"$measure" run pr -- gh pr create -Bbranch
+[[ $(jq -rs '.[-1].manual|length' "$LIFECYCLE_LOG") == 0 ]] || fail "-B base is not a body"
 git init -q "$tmp/branchy"
 "$measure" run start -- git -C "$tmp/branchy" checkout -q -btopic
 [[ $(jq -rs '.[-1].manual|length' "$LIFECYCLE_LOG") == 0 ]] || fail "git -b is a branch, not a body"
 [[ $(jq -rs '.[-1].argv[-1]' "$LIFECYCLE_LOG") == "-btopic" ]] || fail "non-gh args are logged unchanged"
-[[ $(jq -rs '.[3].manual|join(",")' "$LIFECYCLE_LOG") == "body,body" ]] || fail "attached -b values are body inputs"
-[[ $(jq -rs '.[0].argv|join(" ")' "$LIFECYCLE_LOG") == "gh pr edit 2 --body <redacted> --title t" ]] || fail "redacted argv shape"
-[[ $(jq -rs '.[1].manual|join(",")' "$LIFECYCLE_LOG") == "body,body" ]] || fail "-b and -F are body inputs"
 
 # --- run: the wrapped command keeps the caller's umask ----------------------
 [[ $(umask 022 && "$measure" run x -- sh -c umask) == 0022 ]] || fail "wrapped command must keep the caller umask"

@@ -16,7 +16,9 @@ from its first command to final cleanup (#1023, part of the #1012 go/no-go).
   - a 40-hex SHA argument
   - a body flag (`--body`, `-b`, `--body-file`, `-F`) whose content the operator had to author
 
-  A SHA passed through a shell variable counts the same as a pasted one. Inline body text is redacted in the log.
+  A SHA passed through a shell variable counts the same as a pasted one. A body hidden in combined short flags, such as `-dbTEXT`, is not counted.
+
+  For `gh` and `gira`, argument values are never logged. Only the command path, plain numbers, and flag names are kept.
 - **Command seconds** per phase.
 - **Wall seconds** from the first command to the end of the last command or cleanup probe, whichever is later.
 - **Cleanup state** at the end:

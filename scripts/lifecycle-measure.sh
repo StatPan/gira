@@ -11,7 +11,6 @@
 # The log is JSONL at $LIFECYCLE_LOG (default ./lifecycle.jsonl), created owner-only.
 # Requires bash 4+, git 2.43+ (show-ref --exists), jq, and GNU date (on macOS, put coreutils' gdate first in PATH as date).
 set -euo pipefail
-shopt -s extglob
 
 log=${LIFECYCLE_LOG:-lifecycle.jsonl}
 
@@ -43,28 +42,31 @@ cmd_run() {
   [[ $# -gt 0 ]] || die "run: missing command"
   preflight
 
-  # Inspect real argument tokens. Manual inputs are a heuristic: a 40-hex SHA
-  # token, or a gh/gira body flag whose content the operator had to author. A
-  # SHA that arrived through a shell variable looks the same as a pasted one.
-  # Body flags only mean "body" for gh and gira (git -b is a branch name).
-  local tool argv=() manual=() redact=0 arg
+  # Manual inputs are a heuristic over unambiguous tokens: a 40-hex SHA
+  # argument, or a gh/gira body flag (--body, --body-file, -b, -F) whose content
+  # the operator had to author. A SHA from a shell variable looks the same as a
+  # pasted one; bodies hidden in combined short flags (-dbTEXT) are not counted.
+  #
+  # For gh and gira, argument values are never logged: only the command path,
+  # plain numbers, and flag names survive; everything else becomes <v>.
+  local tool argv=() manual=() i=0 arg
   tool=$(classify "$1")
   for arg in "$@"; do
-    if ((redact)); then argv+=("<redacted>"); redact=0; continue; fi
     if [[ ${arg#*=} =~ ^[0-9a-fA-F]{40}$ ]]; then manual+=(sha); fi
     if [[ $tool != gh && $tool != gira ]]; then argv+=("$arg"); continue; fi
     case $arg in
-      --body) manual+=(body); argv+=("$arg"); redact=1 ;;
-      --body=*) manual+=(body); argv+=("--body=<redacted>") ;;
-      --body-file | --body-file=*) manual+=(body); argv+=("$arg") ;;
-      --*) argv+=("$arg") ;;
-      # Short-flag clusters such as -b, -db, -dbTEXT, -b=TEXT: everything after
-      # b is the inline body, and a trailing b takes the next argument.
-      -*([[:alpha:]])b) manual+=(body); argv+=("$arg"); redact=1 ;;
-      -*([[:alpha:]])b?*) manual+=(body); argv+=("${arg%%b*}b<redacted>") ;;
-      -*([[:alpha:]])F | -*([[:alpha:]])F?*) manual+=(body); argv+=("$arg") ;;
-      *) argv+=("$arg") ;;
+      --body | --body=* | --body-file | --body-file=* | -b | -F) manual+=(body) ;;
     esac
+    if ((i < 3)) && [[ $arg =~ ^[A-Za-z0-9/._-]+$ && $arg != -* ]] || [[ $arg =~ ^[0-9]+$ ]]; then
+      argv+=("$arg")
+    elif [[ $arg =~ ^(--[A-Za-z0-9-]+) ]]; then
+      argv+=("${BASH_REMATCH[1]}")
+    elif [[ $arg == -* ]]; then
+      argv+=("-<short>")
+    else
+      argv+=("<v>")
+    fi
+    i=$((i + 1))
   done
 
   local start end status=0

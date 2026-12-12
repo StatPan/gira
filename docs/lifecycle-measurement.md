@@ -41,7 +41,7 @@ $M probe OWNER/REPO 1234 issue/1234-some-branch --worktree ../wt1234
 $M report
 ```
 
-Requires bash 4+, `jq`, and GNU `date`. The log is created owner-only.
+Requires bash 4+, git 2.43+, `jq`, and GNU `date`. The log is created owner-only.
 
 ## Rules
 

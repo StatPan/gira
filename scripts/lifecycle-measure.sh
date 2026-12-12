@@ -9,11 +9,10 @@
 #       Print the per-phase table and the latest cleanup probe.
 #
 # The log is JSONL at $LIFECYCLE_LOG (default ./lifecycle.jsonl), created owner-only.
-# Requires bash 4+, jq, and GNU date (on macOS, put coreutils' gdate first in PATH as date).
+# Requires bash 4+, git 2.43+ (show-ref --exists), jq, and GNU date (on macOS, put coreutils' gdate first in PATH as date).
 set -euo pipefail
 
 log=${LIFECYCLE_LOG:-lifecycle.jsonl}
-umask 077
 
 die() { echo "lifecycle-measure: $*" >&2; exit 2; }
 
@@ -22,7 +21,9 @@ now_ms() { date +%s%3N; }
 preflight() {
   command -v jq >/dev/null || die "jq is required"
   [[ $(now_ms) =~ ^[0-9]{13,}$ ]] || die "GNU date with %3N is required"
-  if ! { : >>"$log"; } 2>/dev/null || [[ ! -f $log ]]; then die "cannot write log $log"; fi
+  if [[ -e $log && ! -f $log ]]; then die "log $log is not a regular file"; fi
+  # Owner-only log; the umask is scoped so wrapped commands keep the caller's.
+  if ! (umask 077 && : >>"$log") 2>/dev/null; then die "cannot write log $log"; fi
 }
 
 classify() {
@@ -50,8 +51,9 @@ cmd_run() {
     if [[ ${arg#*=} =~ ^[0-9a-fA-F]{40}$ ]]; then manual+=(sha); fi
     case $arg in
       --body | -b) manual+=(body); argv+=("$arg"); redact=1 ;;
+      -b?*) manual+=(body); argv+=("-b<redacted>") ;;
       --body=*) manual+=(body); argv+=("--body=<redacted>") ;;
-      --body-file | -F | --body-file=*) manual+=(body); argv+=("$arg") ;;
+      --body-file | -F | --body-file=* | -F?*) manual+=(body); argv+=("$arg") ;;
       *) argv+=("$arg") ;;
     esac
   done
@@ -88,7 +90,9 @@ cmd_probe() {
   # Match the configured URL, not the insteadOf-rewritten one `git remote -v` shows.
   local key url remote=""
   while read -r key url; do
-    if [[ ${url,,} =~ github\.com[:/]${repo,,}(\.git)?/?$ ]]; then
+    url=${url,,}; url=${url%/}; url=${url%.git}
+    if [[ $url == "https://github.com/${repo,,}" || $url == "git@github.com:${repo,,}" ||
+      $url == "ssh://git@github.com/${repo,,}" ]]; then
       remote=${key#remote.}; remote=${remote%.url}; break
     fi
   done < <(git config --get-regexp '^remote\..*\.url$' || true)
@@ -101,17 +105,28 @@ cmd_probe() {
 
   # Each check is true/false on a successful lookup, or unknown when git itself failed.
   local rc remote_left local_left worktree_left synced worktrees local_sha remote_sha
-  rc=0; git ls-remote --exit-code "$remote" "refs/heads/$branch" >/dev/null 2>&1 || rc=$?
-  case $rc in 0) remote_left=true ;; 2) remote_left=false ;; *) remote_left=unknown ;; esac
+  # ls-remote patterns tail-match, so compare the returned ref names literally.
+  local refs
+  if refs=$(git ls-remote "$remote" "refs/heads/$branch" 2>/dev/null); then
+    remote_left=false
+    if cut -f2 <<<"$refs" | grep -qFx -- "refs/heads/$branch"; then remote_left=true; fi
+  else
+    remote_left=unknown
+  fi
 
-  if git show-ref --verify --quiet "refs/heads/$branch"; then local_left=true; else local_left=false; fi
+  rc=0; git show-ref --exists "refs/heads/$branch" 2>/dev/null || rc=$?
+  case $rc in 0) local_left=true ;; 2) local_left=false ;; *) local_left=unknown ;; esac
 
-  if worktrees=$(git worktree list --porcelain); then
+  # NUL-separated porcelain fields, compared whole, so paths cannot inject patterns.
+  local field want_path=""
+  [[ -n $worktree_path ]] && want_path="worktree $(realpath -m -- "$worktree_path")"
+  if worktrees=$(git worktree list --porcelain -z | tr '\0' '\36'); then
     worktree_left=false
-    if grep -qFx "branch refs/heads/$branch" <<<"$worktrees"; then worktree_left=true; fi
-    if [[ -n $worktree_path ]] && grep -qFx "worktree $(realpath -m "$worktree_path")" <<<"$worktrees"; then
-      worktree_left=true
-    fi
+    while IFS= read -r -d $'\36' field; do
+      if [[ $field == "branch refs/heads/$branch" || (-n $want_path && $field == "$want_path") ]]; then
+        worktree_left=true
+      fi
+    done <<<"$worktrees"
   else
     worktree_left=unknown
   fi
@@ -140,9 +155,10 @@ cmd_report() {
     def secs: (map(.ms) | add // 0) / 100 | round / 10;
     def count($t): map(select(.tool == $t)) | length;
     def failed: map(select(.exit != 0)) | length;
-    map(select(.kind == "invocation")) as $inv
+    # Number entries so phases order by first appearance, not by (tie-prone) timestamps.
+    [to_entries[] | .value + {seq: .key}] | map(select(.kind == "invocation")) as $inv
     | "phase\tgira\tgh\tgit\tother\tfailed\tmanual\tcmd_seconds",
-      ($inv | group_by(.phase) | sort_by(map(.ts) | min) | .[]
+      ($inv | group_by(.phase) | sort_by(map(.seq) | min) | .[]
         | [.[0].phase, count("gira"), count("gh"), count("git"), count("other"), failed, manual, secs] | @tsv),
       ($inv | ["TOTAL", count("gira"), count("gh"), count("git"), count("other"), failed, manual, secs] | @tsv)
   ' "$log" | column -t -s $'\t'

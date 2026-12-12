@@ -47,9 +47,19 @@ export LIFECYCLE_LOG="$tmp/redact.jsonl"
 "$measure" run pr -- gh pr edit 2 --body "private text" --title t
 "$measure" run pr -- gh issue create -b private2 -F file.md
 "$measure" run pr -- gh pr edit 2 --body=private3
+"$measure" run pr -- gh issue create -bprivate4 -b=private5
 grep -q private "$LIFECYCLE_LOG" && fail "inline body text must be redacted"
+[[ $(jq -rs '.[3].manual|join(",")' "$LIFECYCLE_LOG") == "body,body" ]] || fail "attached -b values are body inputs"
 [[ $(jq -rs '.[0].argv|join(" ")' "$LIFECYCLE_LOG") == "gh pr edit 2 --body <redacted> --title t" ]] || fail "redacted argv shape"
 [[ $(jq -rs '.[1].manual|join(",")' "$LIFECYCLE_LOG") == "body,body" ]] || fail "-b and -F are body inputs"
+
+# --- run: the wrapped command keeps the caller's umask ----------------------
+[[ $(umask 022 && "$measure" run x -- sh -c umask) == 0022 ]] || fail "wrapped command must keep the caller umask"
+
+# --- run: a non-regular log destination is refused without blocking ---------
+mkfifo "$tmp/fifo"
+rc=0; LIFECYCLE_LOG="$tmp/fifo" timeout 5 "$measure" run x -- true 2>/dev/null || rc=$?
+[[ $rc == 2 ]] || fail "FIFO log must be rejected, got $rc"
 
 # --- run: an unwritable log fails before the command executes ---------------
 mkdir "$tmp/dir.jsonl"
@@ -106,6 +116,22 @@ p=$(tail -1 "$LIFECYCLE_LOG")
 [[ $(tail -1 "$LIFECYCLE_LOG" | jq -r .local_base_synced) == false ]] || fail "missing local base branch is not synced"
 
 if "$measure" probe other/repo 1 issue/a.b 2>/dev/null; then fail "probe must reject a repo with no matching remote"; fi
+git remote add lookalike https://notgithub.com/acme/look.git
+if "$measure" probe acme/look 1 issue/a.b 2>/dev/null; then fail "probe must match the github.com host exactly"; fi
+
+# A ref that only tail-matches must not count, and a worktree path cannot inject patterns.
+git push -q upstream main:refs/heads/archive/refs/heads/issue/c
+"$measure" probe acme/gira 1 issue/c --worktree "$tmp/nope"$'\n'"detached" >/dev/null
+p=$(tail -1 "$LIFECYCLE_LOG")
+[[ $(jq -r .remote_branch_left <<<"$p") == false ]] || fail "tail-matched remote ref: $p"
+[[ $(jq -r .worktree_left <<<"$p") == false ]] || fail "worktree path pattern injection: $p"
+
+# A corrupt local ref is unknown, not absent.
+mkdir -p "$(git rev-parse --git-common-dir)/refs/heads/issue"
+printf 'not-a-sha\n' >"$(git rev-parse --git-common-dir)/refs/heads/issue/c"
+"$measure" probe acme/gira 1 issue/c >/dev/null 2>&1 || true
+[[ $(tail -1 "$LIFECYCLE_LOG" | jq -r .local_branch_left) == unknown ]] || fail "corrupt ref must be unknown: $(tail -1 "$LIFECYCLE_LOG")"
+rm "$(git rev-parse --git-common-dir)/refs/heads/issue/c"
 
 git remote set-url upstream https://github.com/acme/missing.git
 git config url."$tmp/nonexistent.git".insteadOf https://github.com/acme/missing.git

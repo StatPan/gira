@@ -11,6 +11,7 @@
 # The log is JSONL at $LIFECYCLE_LOG (default ./lifecycle.jsonl), created owner-only.
 # Requires bash 4+, git 2.43+ (show-ref --exists), jq, and GNU date (on macOS, put coreutils' gdate first in PATH as date).
 set -euo pipefail
+shopt -s extglob
 
 log=${LIFECYCLE_LOG:-lifecycle.jsonl}
 
@@ -43,17 +44,25 @@ cmd_run() {
   preflight
 
   # Inspect real argument tokens. Manual inputs are a heuristic: a 40-hex SHA
-  # token, or a body flag whose content the operator had to author. A SHA that
-  # arrived through a shell variable looks the same as a pasted one.
-  local argv=() manual=() redact=0 arg
+  # token, or a gh/gira body flag whose content the operator had to author. A
+  # SHA that arrived through a shell variable looks the same as a pasted one.
+  # Body flags only mean "body" for gh and gira (git -b is a branch name).
+  local tool argv=() manual=() redact=0 arg
+  tool=$(classify "$1")
   for arg in "$@"; do
     if ((redact)); then argv+=("<redacted>"); redact=0; continue; fi
     if [[ ${arg#*=} =~ ^[0-9a-fA-F]{40}$ ]]; then manual+=(sha); fi
+    if [[ $tool != gh && $tool != gira ]]; then argv+=("$arg"); continue; fi
     case $arg in
-      --body | -b) manual+=(body); argv+=("$arg"); redact=1 ;;
-      -b?*) manual+=(body); argv+=("-b<redacted>") ;;
+      --body) manual+=(body); argv+=("$arg"); redact=1 ;;
       --body=*) manual+=(body); argv+=("--body=<redacted>") ;;
-      --body-file | -F | --body-file=* | -F?*) manual+=(body); argv+=("$arg") ;;
+      --body-file | --body-file=*) manual+=(body); argv+=("$arg") ;;
+      --*) argv+=("$arg") ;;
+      # Short-flag clusters such as -b, -db, -dbTEXT, -b=TEXT: everything after
+      # b is the inline body, and a trailing b takes the next argument.
+      -*([[:alpha:]])b) manual+=(body); argv+=("$arg"); redact=1 ;;
+      -*([[:alpha:]])b?*) manual+=(body); argv+=("${arg%%b*}b<redacted>") ;;
+      -*([[:alpha:]])F | -*([[:alpha:]])F?*) manual+=(body); argv+=("$arg") ;;
       *) argv+=("$arg") ;;
     esac
   done
@@ -62,7 +71,7 @@ cmd_run() {
   start=$(now_ms)
   "$@" || status=$?
   end=$(now_ms)
-  if ! jq -cn --arg phase "$phase" --arg tool "$(classify "$1")" \
+  if ! jq -cn --arg phase "$phase" --arg tool "$tool" \
     --argjson ms $((end - start)) --argjson exit "$status" --argjson ts "$start" \
     --arg manual "${manual[*]-}" \
     '{kind:"invocation", ts:$ts, phase:$phase, tool:$tool, argv:$ARGS.positional,

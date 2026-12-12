@@ -48,7 +48,15 @@ export LIFECYCLE_LOG="$tmp/redact.jsonl"
 "$measure" run pr -- gh issue create -b private2 -F file.md
 "$measure" run pr -- gh pr edit 2 --body=private3
 "$measure" run pr -- gh issue create -bprivate4 -b=private5
+"$measure" run pr -- gh pr create -dbprivate6
+"$measure" run pr -- gh pr create -db private7
 grep -q private "$LIFECYCLE_LOG" && fail "inline body text must be redacted"
+[[ $(jq -rs '.[4].argv|join(" ")' "$LIFECYCLE_LOG") == "gh pr create -db<redacted>" ]] || fail "combined short flags redacted"
+[[ $(jq -rs '.[4:]|map(.manual|length)|add' "$LIFECYCLE_LOG") == 2 ]] || fail "combined short flags count as body"
+git init -q "$tmp/branchy"
+"$measure" run start -- git -C "$tmp/branchy" checkout -q -btopic
+[[ $(jq -rs '.[-1].manual|length' "$LIFECYCLE_LOG") == 0 ]] || fail "git -b is a branch, not a body"
+[[ $(jq -rs '.[-1].argv[-1]' "$LIFECYCLE_LOG") == "-btopic" ]] || fail "non-gh args are logged unchanged"
 [[ $(jq -rs '.[3].manual|join(",")' "$LIFECYCLE_LOG") == "body,body" ]] || fail "attached -b values are body inputs"
 [[ $(jq -rs '.[0].argv|join(" ")' "$LIFECYCLE_LOG") == "gh pr edit 2 --body <redacted> --title t" ]] || fail "redacted argv shape"
 [[ $(jq -rs '.[1].manual|join(",")' "$LIFECYCLE_LOG") == "body,body" ]] || fail "-b and -F are body inputs"

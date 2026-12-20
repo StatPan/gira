@@ -738,7 +738,7 @@ func markSupersededSeparateRuns(checks []DevPRCheck, headSHA string) []DevPRChec
 		for number, index := range byRunNumber {
 			if number < latestNumber {
 				checks[index].Superseded = true
-				checks[index].State = "passing"
+				checks[index].State = supersededCheckState(checks[index])
 			}
 		}
 	}
@@ -1114,6 +1114,19 @@ func classifyDevPRCheck(status string, conclusion string) string {
 		return "skipped"
 	}
 	return "unknown"
+}
+
+func supersededCheckState(check DevPRCheck) string {
+	switch strings.ToLower(strings.TrimSpace(check.Conclusion)) {
+	case "skipped":
+		return "skipped"
+	case "neutral":
+		return "neutral"
+	}
+	if isSkippedOrNeutralCheckState(check.State) {
+		return strings.ToLower(strings.TrimSpace(check.State))
+	}
+	return "passing"
 }
 
 var closingReferencePattern = regexp.MustCompile(`(?i)(?:^|[^\pL\pM\pN_])(?:close|closes|closed|fix|fixes|fixed|resolve|resolves|resolved)[[:space:]]+#([0-9]+)`)

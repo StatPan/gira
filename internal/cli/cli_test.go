@@ -5091,6 +5091,24 @@ func TestTicketChecksAndWaitExitCodes(t *testing.T) {
 			report:  gira.TicketChecksReport{Repo: "StatPan/gira", Issue: 227, PRNumber: 228, Blockers: []string{"review"}, Checks: []gira.DevPRCheck{{Name: "Build", State: "passing"}}},
 			want:    0,
 		},
+		{
+			name:    "failing takes precedence over pending",
+			command: []string{"ticket", "checks", "227", "--repo", "StatPan/gira"},
+			report:  gira.TicketChecksReport{Repo: "StatPan/gira", Issue: 227, PRNumber: 228, Blockers: []string{"checks", "checks_pending"}, Checks: []gira.DevPRCheck{{Name: "Build", State: "pending"}, {Name: "Test", State: "failing"}}},
+			want:    1,
+		},
+		{
+			name:    "failing state without blocker",
+			command: []string{"ticket", "checks", "227", "--repo", "StatPan/gira"},
+			report:  gira.TicketChecksReport{Repo: "StatPan/gira", Issue: 227, PRNumber: 228, Checks: []gira.DevPRCheck{{Name: "Test", State: "failing"}}},
+			want:    1,
+		},
+		{
+			name:    "pending state without blocker",
+			command: []string{"ticket", "wait", "227", "--repo", "StatPan/gira"},
+			report:  gira.TicketChecksReport{Repo: "StatPan/gira", Issue: 227, PRNumber: 228, Checks: []gira.DevPRCheck{{Name: "Build", State: "pending"}}},
+			want:    8,
+		},
 	}
 
 	for _, tt := range tests {

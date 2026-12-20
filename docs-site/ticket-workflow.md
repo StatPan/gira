@@ -71,7 +71,7 @@ handoff path.
 - Keep the PR body linked with `Closes #N`, `Fixes #N`, or `Resolves #N`.
 - Run `gira ticket review --diff-summary` before requesting review.
 - Run `gira ticket self-review --diff-summary --dry-run` before posting a self-review note.
-- Use `gira ticket checks` and `gira ticket wait` to distinguish pending from failed checks. Add `--detail` to see the Actions run, attempt, and current or failed step. Wait progress stays on stderr and does not change readiness. Skipped and neutral checks stay non-blocking and display as `skipped`/`neutral`. Both commands exit `1` when checks are failing or check evidence is unavailable, `8` when checks are still pending (including wait timeout), and `0` otherwise; `--json` keeps the same object shape on every exit code.
+- Use `gira ticket checks` and `gira ticket wait` to distinguish pending from failed checks. Add `--detail` to see the Actions run, attempt, and current or failed step. Wait progress stays on stderr and does not change readiness. Skipped and neutral checks stay non-blocking and display as `skipped`/`neutral`. Both commands exit `1` when checks are failing or check evidence is unavailable, `8` when checks are still pending (including wait timeout), and `0` otherwise; exit `0` does not imply a linked PR or merge readiness. Completed reports keep the same JSON object shape on every exit code (`--json`; argument and context errors exit `2` before output).
 - Run `gira ticket finish --dry-run` before `--apply`; finish validates the linked PR, checks, review, base, labels, closing reference, and acceptance evidence.
 
 Pass `--expect-head FULL_SHA` when finish must stay bound to a specific

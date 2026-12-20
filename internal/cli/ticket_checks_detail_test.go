@@ -83,6 +83,7 @@ func TestTicketChecksDetailFailingShowsBoundedLogTail(t *testing.T) {
 	failedJob := `{"id":200,"run_id":100,"run_attempt":1,"html_url":"https://github.com/StatPan/gira/actions/runs/100/job/200","status":"completed","conclusion":"failure","started_at":"2026-09-28T00:00:10Z","completed_at":"2026-09-28T00:00:20Z","steps":[{"name":"Checkout","number":1,"status":"completed","conclusion":"success","started_at":"2026-09-28T00:00:10Z","completed_at":"2026-09-28T00:00:11Z"},{"name":"Run tests","number":2,"status":"completed","conclusion":"failure","started_at":"2026-09-28T00:00:11Z","completed_at":"2026-09-28T00:00:20Z"}]}`
 	rawLog := "\ufeff2026-09-28T00:00:11.0000000Z ##[group]Run go test ./...\n" +
 		"2026-09-28T00:00:11.0000000Z go test ./...\n" +
+		"2026-09-28T00:00:11.0000000Z shell: /usr/bin/bash -e {0}\n" +
 		"2026-09-28T00:00:11.0000000Z ##[endgroup]\n" +
 		"2026-09-28T00:00:12.0000000Z \x1b[31mFAIL: phase order\x1b[0m\n" +
 		"2026-09-28T00:00:12.1000000Z ##[error]Process completed with exit code 1.\n" +

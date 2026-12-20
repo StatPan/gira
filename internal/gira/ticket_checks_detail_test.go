@@ -154,8 +154,7 @@ func TestBuildTicketChecksReportDetailStatesStayTruthful(t *testing.T) {
 	t.Run("failed step before cleanup", func(t *testing.T) {
 		job := `{"id":200,"run_id":100,"run_attempt":2,"html_url":"https://github.com/StatPan/gira/actions/runs/100/job/200","status":"completed","conclusion":"failure","started_at":"2026-09-28T00:00:00Z","completed_at":"2026-09-28T00:01:00Z","steps":[` +
 			`{"name":"Checkout","number":1,"status":"completed","conclusion":"success","started_at":"2026-09-28T00:00:00Z","completed_at":"2026-09-28T00:00:05Z"},` +
-			`{"name":"Run tests","number":2,"status":"completed","conclusion":"failure","started_at":"2026-09-28T00:00:05Z","completed_at":"2026-09-28T00:00:20Z"},` +
-			`{"name":"Cleanup","number":3,"status":"completed","conclusion":"success","started_at":"2026-09-28T00:00:20Z","completed_at":"2026-09-28T00:01:00Z"}]}`
+			`{"name":"Run tests","number":2,"status":"completed","conclusion":"failure","started_at":"2026-09-28T00:00:05Z","completed_at":"2026-09-28T00:00:20Z"}]}`
 		runner := detailRunner(1, detailPullJSON("unstable"), []string{detailCheckRuns(actionsCheckJSON("Build", "completed", "failure", 100, 200))}, []string{`{"jobs":[` + job + `]}`}, nil)
 		runner.outputs[detailJobLogKey(200)] = [][]byte{[]byte("\ufeff2026-09-28T00:00:05.0000000Z ##[group]Run sh -n install.sh\n" +
 			"2026-09-28T00:00:05.0000000Z sh -n install.sh\n" +
@@ -164,6 +163,7 @@ func TestBuildTicketChecksReportDetailStatesStayTruthful(t *testing.T) {
 			"2026-09-28T00:00:05.1000000Z earlier-step-output\n" +
 			"2026-09-28T00:00:05.2000000Z ##[group]Run go test ./...\n" +
 			"2026-09-28T00:00:05.2000000Z go test ./...\n" +
+			"2026-09-28T00:00:05.2000000Z shell: /usr/bin/bash -e {0}\n" +
 			"2026-09-28T00:00:05.2000000Z ##[endgroup]\n" +
 			"2026-09-28T00:00:05.5000000Z \x1b[31m--- FAIL: TestSomething\x1b[0m\n" +
 			"2026-09-28T00:00:05.6000000Z FAIL\n" +
@@ -178,12 +178,12 @@ func TestBuildTicketChecksReportDetailStatesStayTruthful(t *testing.T) {
 			t.Fatalf("failure readiness changed: %+v", report.Blockers)
 		}
 		text := FormatTicketChecks(report)
-		for _, want := range []string{"failure failed step 2/3: Run tests", "https://github.com/StatPan/gira/actions/runs/100/job/200", "log tail (last 3 lines):", "    --- FAIL: TestSomething", "    FAIL", "    ##[error]Process completed with exit code 1."} {
+		for _, want := range []string{"failure failed step 2/2: Run tests", "https://github.com/StatPan/gira/actions/runs/100/job/200", "log tail (last 3 lines):", "    --- FAIL: TestSomething", "    FAIL", "    ##[error]Process completed with exit code 1."} {
 			if !strings.Contains(text, want) {
 				t.Fatalf("failed step log tail missing %q:\n%s", want, text)
 			}
 		}
-		for _, banned := range []string{"Cleanup", "cleanup-noise", "earlier-step-output", "shell:", "\x1b"} {
+		for _, banned := range []string{"cleanup-noise", "earlier-step-output", "shell:", "\x1b"} {
 			if strings.Contains(text, banned) {
 				t.Fatalf("failed step log tail leaked %q:\n%s", banned, text)
 			}
@@ -495,17 +495,29 @@ func TestFailedStepLogTailCorrelatesSameSecondFailuresByStepOrder(t *testing.T) 
 	}
 }
 
-func TestFailedStepLogTailKeepsOutputAfterNestedDiagnosticGroup(t *testing.T) {
+func TestFailedStepLogTailKeepsOutputAfterClosedNestedDiagnosticGroup(t *testing.T) {
 	steps := []actionsStep{{Number: 1, Name: "Run tests", Conclusion: "failure", StartedAt: "2026-09-28T00:00:10Z", CompletedAt: "2026-09-28T00:00:20Z"}}
 	raw := workflowTestSection("2026-09-28T00:00:10.1000000Z", "go test ./...",
 		"assertion failed at file.go:42",
 		"##[group]Run diagnostics",
 		"diagnostic output",
+		"##[endgroup]",
 		"##[error]Process completed with exit code 1.")
 	lines, _, ok := extractFailedStepLogTail([]byte(raw), steps, &steps[0])
 	joined := strings.Join(lines, "\n")
 	if !ok || !strings.Contains(joined, "assertion failed at file.go:42") || !strings.Contains(joined, "diagnostic output") {
-		t.Fatalf("nested group truncated failure output: %#v", lines)
+		t.Fatalf("closed nested group truncated failure output: %#v", lines)
+	}
+}
+
+func TestFailedStepLogTailFallbackStaysInFailedStepCategory(t *testing.T) {
+	steps := []actionsStep{{Number: 1, Name: "Run tests", Conclusion: "failure", StartedAt: "2026-09-28T00:00:10Z", CompletedAt: "2026-09-28T00:00:10Z"}}
+	raw := workflowTestSection("2026-09-28T00:00:05.0000000Z", "go test ./...", "tests ok") +
+		"2026-09-28T00:00:10.1000000Z Post job cleanup.\n" +
+		"2026-09-28T00:00:10.2000000Z cleanup output\n"
+	lines, truncated, ok := extractFailedStepLogTail([]byte(raw), steps, &steps[0])
+	if ok || truncated || len(lines) != 0 {
+		t.Fatalf("fallback must not use cleanup section for a pre-step failure: ok=%t truncated=%t lines=%#v", ok, truncated, lines)
 	}
 }
 

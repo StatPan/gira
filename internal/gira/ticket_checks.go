@@ -987,10 +987,51 @@ func selectFailedActionsStep(steps []actionsStep) *actionsStep {
 	return failed
 }
 
-type workflowLogLine struct {
-	content []byte
-	at      time.Time
-	hasAt   bool
+type workflowLogCursor struct {
+	raw       []byte
+	offset    int
+	lineStart int
+	content   []byte
+	at        time.Time
+	hasAt     bool
+	done      bool
+}
+
+func newWorkflowLogCursor(raw []byte, offset int) *workflowLogCursor {
+	return &workflowLogCursor{raw: raw, offset: offset}
+}
+
+func (c *workflowLogCursor) next() bool {
+	if c.done || c.offset >= len(c.raw) {
+		c.done = true
+		return false
+	}
+	c.lineStart = c.offset
+	lineEnd := len(c.raw)
+	hasNewline := false
+	if index := bytes.IndexByte(c.raw[c.offset:], '\n'); index >= 0 {
+		lineEnd = c.offset + index
+		hasNewline = true
+	}
+	line := bytes.TrimSuffix(c.raw[c.offset:lineEnd], []byte("\r"))
+	if c.lineStart == 0 {
+		line = bytes.TrimPrefix(line, []byte{0xef, 0xbb, 0xbf})
+	}
+	c.content = line
+	c.hasAt = false
+	if token, rest, ok := splitLogTimestampBytes(line); ok {
+		if parsed, err := time.Parse(time.RFC3339Nano, string(token)); err == nil {
+			c.at = parsed
+			c.hasAt = true
+			c.content = rest
+		}
+	}
+	if hasNewline {
+		c.offset = lineEnd + 1
+	} else {
+		c.done = true
+	}
+	return true
 }
 
 type workflowLogSection struct {
@@ -1001,10 +1042,9 @@ type workflowLogSection struct {
 }
 
 func extractFailedStepLogTail(raw []byte, steps []actionsStep, failed *actionsStep) ([]string, bool, bool) {
-	entries := parseWorkflowLogLines(raw)
-	sections := workflowLogSections(entries)
-	if section, ok := selectFailedStepLogSection(entries, sections, steps, failed); ok {
-		return boundedSectionTail(entries, section)
+	sections := workflowLogSections(raw)
+	if section, ok := selectFailedStepLogSection(sections, steps, failed); ok {
+		return boundedSectionTail(raw, section)
 	}
 	if len(sections) != 0 {
 		return nil, false, false
@@ -1020,49 +1060,17 @@ func extractFailedStepLogTail(raw []byte, steps []actionsStep, failed *actionsSt
 		upper = end.Add(time.Second)
 	}
 	tail := &workflowLogTail{}
-	for _, entry := range entries {
-		if !entry.hasAt || entry.at.Before(start) || !entry.at.Before(upper) {
+	cursor := newWorkflowLogCursor(raw, 0)
+	for cursor.next() {
+		if !cursor.hasAt || cursor.at.Before(start) || !cursor.at.Before(upper) {
 			continue
 		}
-		if bytes.HasPrefix(entry.content, []byte("##[group]")) || bytes.HasPrefix(entry.content, []byte("##[endgroup]")) {
+		if bytes.HasPrefix(cursor.content, []byte("##[group]")) || bytes.HasPrefix(cursor.content, []byte("##[endgroup]")) {
 			continue
 		}
-		tail.add(entry.content)
+		tail.add(cursor.content)
 	}
 	return tail.result()
-}
-
-func parseWorkflowLogLines(raw []byte) []workflowLogLine {
-	entries := []workflowLogLine{}
-	position := 0
-	first := true
-	for position <= len(raw) {
-		lineEnd := len(raw)
-		hasNewline := false
-		if index := bytes.IndexByte(raw[position:], '\n'); index >= 0 {
-			lineEnd = position + index
-			hasNewline = true
-		}
-		line := bytes.TrimSuffix(raw[position:lineEnd], []byte("\r"))
-		if first {
-			line = bytes.TrimPrefix(line, []byte{0xef, 0xbb, 0xbf})
-			first = false
-		}
-		entry := workflowLogLine{content: line}
-		if token, rest, ok := splitLogTimestampBytes(line); ok {
-			if parsed, err := time.Parse(time.RFC3339Nano, string(token)); err == nil {
-				entry.at = parsed
-				entry.hasAt = true
-				entry.content = rest
-			}
-		}
-		entries = append(entries, entry)
-		if !hasNewline {
-			break
-		}
-		position = lineEnd + 1
-	}
-	return entries
 }
 
 func splitLogTimestampBytes(line []byte) ([]byte, []byte, bool) {
@@ -1077,62 +1085,97 @@ func splitLogTimestampBytes(line []byte) ([]byte, []byte, bool) {
 	return token, line[index+1:], true
 }
 
-func isWorkflowStepHeader(entries []workflowLogLine, index int) bool {
-	content := entries[index].content
+func isWorkflowStepHeaderAt(raw []byte, content []byte, afterOffset int) bool {
 	if !bytes.HasPrefix(content, []byte("##[group]Run ")) && !bytes.HasPrefix(content, []byte("##[group]Post ")) {
 		return false
 	}
-	limit := index + 128
-	if limit > len(entries) {
-		limit = len(entries)
-	}
-	for next := index + 1; next < limit; next++ {
-		line := entries[next].content
+	metadata := [][]byte{}
+	cursor := newWorkflowLogCursor(raw, afterOffset)
+	for count := 0; count < 128 && cursor.next(); count++ {
+		line := cursor.content
 		if bytes.HasPrefix(line, []byte("##[endgroup]")) {
-			return next > index
+			return isRunnerStepMetadata(metadata)
 		}
 		if bytes.HasPrefix(line, []byte("##[group]")) || bytes.HasPrefix(line, []byte("##[error]")) || bytes.HasPrefix(line, []byte("Post job cleanup.")) {
 			return false
 		}
+		metadata = append(metadata, line)
 	}
 	return false
 }
 
-func workflowLogSections(entries []workflowLogLine) []workflowLogSection {
-	sections := []workflowLogSection{}
-	firstPost := len(entries)
-	for index, entry := range entries {
-		if bytes.HasPrefix(entry.content, []byte("Post job cleanup.")) {
-			firstPost = index
+func isRunnerStepMetadata(lines [][]byte) bool {
+	if len(lines) == 0 {
+		return false
+	}
+	if bytes.Equal(bytes.TrimSpace(lines[0]), []byte("with:")) {
+		for _, line := range lines[1:] {
+			if len(line) > 0 && (line[0] == ' ' || line[0] == '\t') {
+				continue
+			}
+			if bytes.HasPrefix(line, []byte("env:")) || len(bytes.TrimSpace(line)) == 0 {
+				continue
+			}
+			return false
+		}
+		return true
+	}
+	shellAt := -1
+	for index, line := range lines {
+		if bytes.HasPrefix(line, []byte("shell:")) {
+			shellAt = index
 			break
 		}
 	}
-	for index := 0; index < firstPost; index++ {
-		if !isWorkflowStepHeader(entries, index) {
-			continue
-		}
-		end := firstPost
-		for next := index + 1; next < firstPost; next++ {
-			if isWorkflowStepHeader(entries, next) {
-				end = next
-				break
-			}
-		}
-		sections = append(sections, workflowLogSection{start: index, end: end, at: entries[index].at, hasAt: entries[index].hasAt})
-		index = end - 1
+	if shellAt <= 0 {
+		return false
 	}
-	for start := firstPost; start < len(entries); start++ {
-		if !bytes.HasPrefix(entries[start].content, []byte("Post job cleanup.")) {
+	for _, line := range lines[shellAt+1:] {
+		if bytes.HasPrefix(line, []byte("env:")) || len(bytes.TrimSpace(line)) == 0 {
 			continue
 		}
-		end := len(entries)
-		for next := start + 1; next < len(entries); next++ {
-			if bytes.HasPrefix(entries[next].content, []byte("Post job cleanup.")) || bytes.HasPrefix(entries[next].content, []byte("Cleaning up orphan processes")) {
-				end = next
+		if len(line) > 0 && (line[0] == ' ' || line[0] == '\t') {
+			continue
+		}
+		return false
+	}
+	return true
+}
+
+func workflowLogSections(raw []byte) []workflowLogSection {
+	sections := []workflowLogSection{}
+	cursor := newWorkflowLogCursor(raw, 0)
+	seenPost := false
+	for cursor.next() {
+		content := cursor.content
+		if bytes.HasPrefix(content, []byte("Post job cleanup.")) {
+			seenPost = true
+			end := len(raw)
+			probe := newWorkflowLogCursor(raw, cursor.offset)
+			for probe.next() {
+				if bytes.HasPrefix(probe.content, []byte("Post job cleanup.")) || bytes.HasPrefix(probe.content, []byte("Cleaning up orphan processes")) {
+					end = probe.lineStart
+					break
+				}
+			}
+			sections = append(sections, workflowLogSection{start: cursor.lineStart, end: end, at: cursor.at, hasAt: cursor.hasAt, post: true})
+			continue
+		}
+		if seenPost {
+			continue
+		}
+		if !isWorkflowStepHeaderAt(raw, content, cursor.offset) {
+			continue
+		}
+		end := len(raw)
+		probe := newWorkflowLogCursor(raw, cursor.offset)
+		for probe.next() {
+			if bytes.HasPrefix(probe.content, []byte("Post job cleanup.")) || isWorkflowStepHeaderAt(raw, probe.content, probe.offset) {
+				end = probe.lineStart
 				break
 			}
 		}
-		sections = append(sections, workflowLogSection{start: start, end: end, at: entries[start].at, hasAt: entries[start].hasAt, post: true})
+		sections = append(sections, workflowLogSection{start: cursor.lineStart, end: end, at: cursor.at, hasAt: cursor.hasAt})
 	}
 	return sections
 }
@@ -1166,7 +1209,8 @@ func executedPostStepIndexes(steps []actionsStep) []int {
 	return indexes
 }
 
-func selectFailedStepLogSection(entries []workflowLogLine, sections []workflowLogSection, steps []actionsStep, failed *actionsStep) (workflowLogSection, bool) {
+func selectFailedStepLogSection(sections []workflowLogSection, steps []actionsStep, failed *actionsStep) (workflowLogSection, bool) {
+	isPost := strings.HasPrefix(strings.TrimSpace(failed.Name), "Post ")
 	preSections := []workflowLogSection{}
 	postSections := []workflowLogSection{}
 	for _, section := range sections {
@@ -1176,7 +1220,7 @@ func selectFailedStepLogSection(entries []workflowLogLine, sections []workflowLo
 			preSections = append(preSections, section)
 		}
 	}
-	if strings.HasPrefix(strings.TrimSpace(failed.Name), "Post ") {
+	if isPost {
 		postSteps := executedPostStepIndexes(steps)
 		if ordinal, ok := stepOrdinal(steps, postSteps, failed.Number); ok && len(postSections) == len(postSteps) && ordinal < len(postSections) && sectionMatchesFailedStepTime(postSections[ordinal], failed) {
 			return postSections[ordinal], true
@@ -1198,26 +1242,15 @@ func selectFailedStepLogSection(entries []workflowLogLine, sections []workflowLo
 	}
 	window := []workflowLogSection{}
 	for _, section := range sections {
-		if !section.hasAt || section.at.Before(start) || !section.at.Before(upper) {
+		if section.post != isPost || !section.hasAt || section.at.Before(start) || !section.at.Before(upper) {
 			continue
 		}
 		window = append(window, section)
 	}
-	if len(window) == 1 {
-		return window[0], true
+	if len(window) != 1 {
+		return workflowLogSection{}, false
 	}
-	errorCount := 0
-	var errorSection workflowLogSection
-	for _, section := range window {
-		if workflowLogSectionHasError(entries, section) {
-			errorCount++
-			errorSection = section
-		}
-	}
-	if errorCount == 1 {
-		return errorSection, true
-	}
-	return workflowLogSection{}, false
+	return window[0], true
 }
 
 func sectionMatchesFailedStepTime(section workflowLogSection, failed *actionsStep) bool {
@@ -1246,28 +1279,28 @@ func stepOrdinal(steps []actionsStep, indexes []int, number int) (int, bool) {
 	return 0, false
 }
 
-func workflowLogSectionHasError(entries []workflowLogLine, section workflowLogSection) bool {
-	for index := section.start; index < section.end; index++ {
-		if bytes.HasPrefix(entries[index].content, []byte("##[error]")) {
-			return true
-		}
+func boundedSectionTail(raw []byte, section workflowLogSection) ([]string, bool, bool) {
+	if section.start >= len(raw) || section.start >= section.end {
+		return nil, false, false
 	}
-	return false
-}
-
-func boundedSectionTail(entries []workflowLogLine, section workflowLogSection) ([]string, bool, bool) {
-	outputStart := section.start + 1
+	cursor := newWorkflowLogCursor(raw, section.start)
+	if !cursor.next() {
+		return nil, false, false
+	}
+	outputFrom := cursor.offset
 	if !section.post {
-		for index := section.start + 1; index < section.end; index++ {
-			if bytes.HasPrefix(entries[index].content, []byte("##[endgroup]")) {
-				outputStart = index + 1
+		probe := newWorkflowLogCursor(raw, cursor.offset)
+		for probe.next() && probe.lineStart < section.end {
+			if bytes.HasPrefix(probe.content, []byte("##[endgroup]")) {
+				outputFrom = probe.offset
 				break
 			}
 		}
 	}
 	tail := &workflowLogTail{}
-	for index := outputStart; index < section.end; index++ {
-		content := entries[index].content
+	cursor = newWorkflowLogCursor(raw, outputFrom)
+	for cursor.next() && cursor.lineStart < section.end {
+		content := cursor.content
 		if bytes.HasPrefix(content, []byte("##[group]")) || bytes.HasPrefix(content, []byte("##[endgroup]")) {
 			continue
 		}

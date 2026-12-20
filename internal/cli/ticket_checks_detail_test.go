@@ -131,6 +131,70 @@ func TestTicketChecksDetailFailingShowsBoundedLogTail(t *testing.T) {
 	}
 }
 
+func TestTicketWaitFailureAutoDetailContract(t *testing.T) {
+	restoreRunner := devCommandRunner
+	restoreNow := ticketChecksNow
+	t.Cleanup(func() {
+		devCommandRunner = restoreRunner
+		ticketChecksNow = restoreNow
+	})
+	now := time.Date(2026, 9, 28, 0, 1, 0, 0, time.UTC)
+	ticketChecksNow = func() time.Time { return now }
+	failedJob := `{"id":200,"run_id":100,"run_attempt":1,"html_url":"https://github.com/StatPan/gira/actions/runs/100/job/200","status":"completed","conclusion":"failure","started_at":"2026-09-28T00:00:10Z","completed_at":"2026-09-28T00:00:20Z","steps":[{"name":"Run tests","number":1,"status":"completed","conclusion":"failure","started_at":"2026-09-28T00:00:10Z","completed_at":"2026-09-28T00:00:20Z"}]}`
+	rawLog := "2026-09-28T00:00:10.0000000Z ##[group]Run go test ./...\n" +
+		"2026-09-28T00:00:10.0000000Z go test ./...\n" +
+		"2026-09-28T00:00:10.0000000Z shell: /usr/bin/bash -e {0}\n" +
+		"2026-09-28T00:00:10.0000000Z ##[endgroup]\n" +
+		"2026-09-28T00:00:10.5000000Z FAIL: TestWaitFailure\n"
+	logKey := "gh api repos/StatPan/gira/actions/jobs/200/logs --allow-escape-sequences"
+	outputs := func() map[string][][]byte {
+		return map[string][][]byte{
+			"gh api repos/StatPan/gira/issues/227/timeline --paginate": {[]byte(cliDetailTimeline)},
+			"gh api repos/StatPan/gira/pulls/228":                      {[]byte(cliDetailPull("unstable"))},
+			"gh api repos/StatPan/gira/pulls/228/reviews --paginate":   {[]byte(cliDetailReviews)},
+			cliDetailChecksKey: {[]byte(`{"check_runs":[` + cliActionsCheck("Build", "completed", "failure", 100, 200) + `]}`)},
+			"gh api repos/StatPan/gira/commits/abc123/status": {[]byte(`{"statuses":[]}`)},
+			cliDetailRunKey:  {[]byte(cliDetailRunMeta), []byte(cliDetailRunMeta)},
+			cliDetailJobsKey: {[]byte(`{"jobs":[` + failedJob + `]}`)},
+			logKey:           {[]byte(rawLog)},
+		}
+	}
+	runner := &queueCLIRunner{outputs: outputs()}
+	devCommandRunner = runner
+
+	var stdout, stderr bytes.Buffer
+	code := Run([]string{"ticket", "wait", "227", "--repo", "StatPan/gira", "--timeout", "1s", "--interval", "1s"}, &stdout, &stderr)
+	if code != 1 {
+		t.Fatalf("wait exit code = %d, want 1; stderr: %s\nstdout: %s", code, stderr.String(), stdout.String())
+	}
+	if !strings.Contains(stdout.String(), "failed step 1/1: Run tests") || !strings.Contains(stdout.String(), "log tail (last 1 line):") || !strings.Contains(stdout.String(), "FAIL: TestWaitFailure") {
+		t.Fatalf("wait failure missing auto detail:\n%s", stdout.String())
+	}
+	if stderr.Len() != 0 {
+		t.Fatalf("wait without --detail wrote progress to stderr:\n%s", stderr.String())
+	}
+
+	stdout.Reset()
+	stderr.Reset()
+	runner.outputs = outputs()
+	code = Run([]string{"ticket", "wait", "227", "--repo", "StatPan/gira", "--timeout", "1s", "--interval", "1s", "--json"}, &stdout, &stderr)
+	if code != 1 {
+		t.Fatalf("wait json exit code = %d, want 1; stderr: %s", code, stderr.String())
+	}
+	var decoded map[string]any
+	if err := json.Unmarshal(stdout.Bytes(), &decoded); err != nil {
+		t.Fatalf("wait JSON is not one object: %v\n%s", err, stdout.String())
+	}
+	for _, key := range []string{"repo", "issue", "ready", "blockers", "checks", "next_step", "detail"} {
+		if _, ok := decoded[key]; !ok {
+			t.Fatalf("wait JSON missing %q:\n%s", key, stdout.String())
+		}
+	}
+	if !strings.Contains(stdout.String(), `"log_tail"`) || !strings.Contains(stdout.String(), "FAIL: TestWaitFailure") {
+		t.Fatalf("wait JSON missing log tail:\n%s", stdout.String())
+	}
+}
+
 func TestTicketWaitDetailProgressSeparatesStreams(t *testing.T) {
 	restoreRunner := devCommandRunner
 	restoreNow := ticketChecksNow

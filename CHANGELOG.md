@@ -8,9 +8,10 @@ Gira uses SemVer tags. The bump rule is in `docs/release-distribution.md` ("Vers
 
 Added:
 
-- `ticket checks --detail` and `ticket wait --detail` now show the job URL,
-  failed step name, and a bounded log tail (at most 12 lines / 2 KB, terminal
-  escapes stripped) for each failing check (#1027).
+- `ticket checks --detail` shows the job URL, failed step name, and a bounded
+  log tail (at most 12 lines / 2 KB, terminal escapes stripped) for each
+  failing check; `ticket wait` attaches the same detail automatically on
+  failure (#1027).
 - Record local ticket finish and transition gate outcomes, with an opt-out.
 
 Fixed:

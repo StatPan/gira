@@ -18,6 +18,10 @@ const (
 	detailChecksKey = "gh api repos/StatPan/gira/commits/abc123/check-runs -X GET -f per_page=100 -f filter=all --paginate --slurp"
 )
 
+func detailJobLogKey(jobID int64) string {
+	return fmt.Sprintf("gh api repos/StatPan/gira/actions/jobs/%d/logs --allow-escape-sequences", jobID)
+}
+
 func TestBuildTicketChecksReportDetailKeepsAttemptPerJob(t *testing.T) {
 	repo := RepoRef{Owner: "StatPan", Name: "gira"}
 	jobs := `{"jobs":[` + actionsJobJSON(200, 100, 1, "in_progress", "", "Run tests", "in_progress", "") + `,` + actionsJobJSON(201, 100, 2, "in_progress", "", "Upload", "in_progress", "") + `,` + actionsJobJSON(202, 100, 3, "queued", "", "", "queued", "") + `]}`
@@ -153,6 +157,19 @@ func TestBuildTicketChecksReportDetailStatesStayTruthful(t *testing.T) {
 			`{"name":"Run tests","number":2,"status":"completed","conclusion":"failure","started_at":"2026-09-28T00:00:05Z","completed_at":"2026-09-28T00:00:20Z"},` +
 			`{"name":"Cleanup","number":3,"status":"completed","conclusion":"success","started_at":"2026-09-28T00:00:20Z","completed_at":"2026-09-28T00:01:00Z"}]}`
 		runner := detailRunner(1, detailPullJSON("unstable"), []string{detailCheckRuns(actionsCheckJSON("Build", "completed", "failure", 100, 200))}, []string{`{"jobs":[` + job + `]}`}, nil)
+		runner.outputs[detailJobLogKey(200)] = [][]byte{[]byte("\ufeff2026-09-28T00:00:05.0000000Z ##[group]Run sh -n install.sh\n" +
+			"2026-09-28T00:00:05.0000000Z sh -n install.sh\n" +
+			"2026-09-28T00:00:05.0000000Z shell: /usr/bin/bash -e {0}\n" +
+			"2026-09-28T00:00:05.0000000Z ##[endgroup]\n" +
+			"2026-09-28T00:00:05.1000000Z earlier-step-output\n" +
+			"2026-09-28T00:00:05.2000000Z ##[group]Run go test ./...\n" +
+			"2026-09-28T00:00:05.2000000Z go test ./...\n" +
+			"2026-09-28T00:00:05.2000000Z ##[endgroup]\n" +
+			"2026-09-28T00:00:05.5000000Z \x1b[31m--- FAIL: TestSomething\x1b[0m\n" +
+			"2026-09-28T00:00:05.6000000Z FAIL\n" +
+			"2026-09-28T00:00:05.7000000Z ##[error]Process completed with exit code 1.\n" +
+			"2026-09-28T00:00:20.0000000Z Post job cleanup.\n" +
+			"2026-09-28T00:00:20.1000000Z cleanup-noise\n")}
 		report, err := BuildTicketChecksReport(repo, 227, options, runner)
 		if err != nil {
 			t.Fatal(err)
@@ -161,8 +178,15 @@ func TestBuildTicketChecksReportDetailStatesStayTruthful(t *testing.T) {
 			t.Fatalf("failure readiness changed: %+v", report.Blockers)
 		}
 		text := FormatTicketChecks(report)
-		if !strings.Contains(text, "failure failed step 2/3: Run tests") || strings.Contains(text, "Cleanup") {
-			t.Fatalf("failed step selection:\n%s", text)
+		for _, want := range []string{"failure failed step 2/3: Run tests", "https://github.com/StatPan/gira/actions/runs/100/job/200", "log tail (last 3 lines):", "    --- FAIL: TestSomething", "    FAIL", "    ##[error]Process completed with exit code 1."} {
+			if !strings.Contains(text, want) {
+				t.Fatalf("failed step log tail missing %q:\n%s", want, text)
+			}
+		}
+		for _, banned := range []string{"Cleanup", "cleanup-noise", "earlier-step-output", "shell:", "\x1b"} {
+			if strings.Contains(text, banned) {
+				t.Fatalf("failed step log tail leaked %q:\n%s", banned, text)
+			}
 		}
 	})
 
@@ -280,6 +304,111 @@ func TestBuildTicketChecksReportDetailStatesStayTruthful(t *testing.T) {
 			t.Fatalf("paginated jobs were fetched per page or per check: %v", runner.calls)
 		}
 	})
+}
+
+func TestFailedStepLogTailIsBoundedAndSanitized(t *testing.T) {
+	var raw strings.Builder
+	raw.WriteString("2026-09-28T00:00:10.0000000Z ##[group]Run go test ./...\n")
+	raw.WriteString("2026-09-28T00:00:10.0000000Z go test ./...\n")
+	raw.WriteString("2026-09-28T00:00:10.0000000Z ##[endgroup]\n")
+	for index := 0; index < 40; index++ {
+		line := fmt.Sprintf("line %02d", index)
+		if index == 39 {
+			line += " " + strings.Repeat("x", 500)
+		}
+		fmt.Fprintf(&raw, "2026-09-28T00:00:10.%07dZ %s\n", index, line)
+	}
+	raw.WriteString("2026-09-28T00:00:10.9990000Z \x1b[32mok\x1b[0m \x07 bell\x00end\n")
+	step := &actionsStep{Number: 1, Name: "Run tests", Conclusion: "failure", StartedAt: "2026-09-28T00:00:10Z", CompletedAt: "2026-09-28T00:00:20Z"}
+
+	lines, truncated, ok := extractFailedStepLogTail([]byte(raw.String()), step)
+	if !ok || !truncated {
+		t.Fatalf("extract ok=%t truncated=%t lines=%d", ok, truncated, len(lines))
+	}
+	if len(lines) == 0 || len(lines) > ticketCheckLogTailMaxLines {
+		t.Fatalf("bounded lines = %d, want 1..%d", len(lines), ticketCheckLogTailMaxLines)
+	}
+	if total := len(strings.Join(lines, "\n")); total > ticketCheckLogTailMaxBytes {
+		t.Fatalf("tail bytes = %d, want <= %d", total, ticketCheckLogTailMaxBytes)
+	}
+	if lines[len(lines)-1] != "ok  bellend" {
+		t.Fatalf("last line = %q, want sanitized final line", lines[len(lines)-1])
+	}
+	joined := strings.Join(lines, "\n")
+	for _, banned := range []string{"\x1b", "\x07", "\x00", "line 00"} {
+		if strings.Contains(joined, banned) {
+			t.Fatalf("tail leaked %q:\n%s", banned, joined)
+		}
+	}
+	if !strings.Contains(joined, "line 39") || strings.Count(joined, "line 39") != 1 {
+		t.Fatalf("tail missing last source line:\n%s", joined)
+	}
+	for _, line := range lines {
+		if len([]rune(line)) > ticketCheckLogLineMaxRunes+3 {
+			t.Fatalf("line not truncated to bound: %d runes", len([]rune(line)))
+		}
+	}
+}
+
+func TestFailedStepLogTailUnavailableAndOnlyFetchedForFailingChecks(t *testing.T) {
+	repo := RepoRef{Owner: "StatPan", Name: "gira"}
+	now := time.Date(2026, 9, 28, 0, 2, 0, 0, time.UTC)
+	options := TicketChecksOptions{Detail: true, Now: func() time.Time { return now }}
+
+	t.Run("unavailable", func(t *testing.T) {
+		job := `{"id":200,"run_id":100,"run_attempt":1,"html_url":"https://github.com/StatPan/gira/actions/runs/100/job/200","status":"completed","conclusion":"failure","steps":[` +
+			`{"name":"Run tests","number":1,"status":"completed","conclusion":"failure","started_at":"2026-09-28T00:00:10Z","completed_at":"2026-09-28T00:00:20Z"}]}`
+		runner := detailRunner(1, detailPullJSON("unstable"), []string{detailCheckRuns(actionsCheckJSON("Build", "completed", "failure", 100, 200))}, []string{`{"jobs":[` + job + `]}`}, map[string]error{detailJobLogKey(200): fmt.Errorf("HTTP 404")})
+		report, err := BuildTicketChecksReport(repo, 227, options, runner)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if report.Detail == nil || len(report.Detail.Checks) != 1 || report.Detail.Checks[0].LogTail == nil || report.Detail.Checks[0].LogTail.Unavailable != "log unavailable" {
+			t.Fatalf("unavailable log tail = %+v", report.Detail)
+		}
+		if text := FormatTicketChecks(report); !strings.Contains(text, "log tail unavailable: log unavailable") {
+			t.Fatalf("unavailable text:\n%s", text)
+		}
+	})
+
+	t.Run("passing does not fetch logs", func(t *testing.T) {
+		job := actionsJobJSON(200, 100, 1, "completed", "success", "", "completed", "success")
+		runner := detailRunner(1, detailPullJSON("clean"), []string{detailCheckRuns(actionsCheckJSON("Build", "completed", "success", 100, 200))}, []string{`{"jobs":[` + job + `]}`}, nil)
+		report, err := BuildTicketChecksReport(repo, 227, options, runner)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if report.Detail == nil || len(report.Detail.Checks) != 1 || report.Detail.Checks[0].LogTail != nil {
+			t.Fatalf("passing job should not attach log tail: %+v", report.Detail)
+		}
+		if calls := countCalls(runner.calls, detailJobLogKey(200)); calls != 0 {
+			t.Fatalf("passing check fetched job logs %d times: %v", calls, runner.calls)
+		}
+	})
+}
+
+func TestTicketWaitFailureAttachesDetailAndLogTail(t *testing.T) {
+	repo := RepoRef{Owner: "StatPan", Name: "gira"}
+	job := `{"id":200,"run_id":100,"run_attempt":1,"html_url":"https://github.com/StatPan/gira/actions/runs/100/job/200","status":"completed","conclusion":"failure","steps":[` +
+		`{"name":"Run tests","number":1,"status":"completed","conclusion":"failure","started_at":"2026-09-28T00:00:10Z","completed_at":"2026-09-28T00:00:20Z"}]}`
+	rawLog := "2026-09-28T00:00:10.0000000Z ##[group]Run go test ./...\n" +
+		"2026-09-28T00:00:10.0000000Z ##[endgroup]\n" +
+		"2026-09-28T00:00:10.5000000Z FAIL: TestSomething\n"
+	runner := detailRunner(1, detailPullJSON("unstable"), []string{detailCheckRuns(actionsCheckJSON("Build", "completed", "failure", 100, 200))}, []string{`{"jobs":[` + job + `]}`}, nil)
+	runner.outputs[detailJobLogKey(200)] = [][]byte{[]byte(rawLog)}
+	report, err := BuildTicketChecksReport(repo, 227, TicketChecksOptions{Wait: time.Second, PollInterval: time.Second, Sleep: func(time.Duration) {}}, runner)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if report.Detail == nil || len(report.Detail.Checks) != 1 || report.Detail.Checks[0].LogTail == nil {
+		t.Fatalf("wait failure did not attach detail/log tail: %+v", report.Detail)
+	}
+	text := FormatTicketChecks(report)
+	for _, want := range []string{"failed step 1/1: Run tests", "log tail (last 1 lines):", "    FAIL: TestSomething"} {
+		if !strings.Contains(text, want) {
+			t.Fatalf("wait failure text missing %q:\n%s", want, text)
+		}
+	}
 }
 
 func TestBuildTicketChecksReportOrdinaryOmitsDetail(t *testing.T) {

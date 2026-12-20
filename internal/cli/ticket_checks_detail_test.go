@@ -71,6 +71,66 @@ func TestTicketChecksDetailJSONAndText(t *testing.T) {
 	}
 }
 
+func TestTicketChecksDetailFailingShowsBoundedLogTail(t *testing.T) {
+	restoreRunner := devCommandRunner
+	restoreNow := ticketChecksNow
+	t.Cleanup(func() {
+		devCommandRunner = restoreRunner
+		ticketChecksNow = restoreNow
+	})
+	now := time.Date(2026, 9, 28, 0, 1, 0, 0, time.UTC)
+	ticketChecksNow = func() time.Time { return now }
+	failedJob := `{"id":200,"run_id":100,"run_attempt":1,"html_url":"https://github.com/StatPan/gira/actions/runs/100/job/200","status":"completed","conclusion":"failure","started_at":"2026-09-28T00:00:10Z","completed_at":"2026-09-28T00:00:20Z","steps":[{"name":"Checkout","number":1,"status":"completed","conclusion":"success","started_at":"2026-09-28T00:00:10Z","completed_at":"2026-09-28T00:00:11Z"},{"name":"Run tests","number":2,"status":"completed","conclusion":"failure","started_at":"2026-09-28T00:00:11Z","completed_at":"2026-09-28T00:00:20Z"}]}`
+	rawLog := "\ufeff2026-09-28T00:00:11.0000000Z ##[group]Run go test ./...\n" +
+		"2026-09-28T00:00:11.0000000Z go test ./...\n" +
+		"2026-09-28T00:00:11.0000000Z ##[endgroup]\n" +
+		"2026-09-28T00:00:12.0000000Z \x1b[31mFAIL: phase order\x1b[0m\n" +
+		"2026-09-28T00:00:12.1000000Z ##[error]Process completed with exit code 1.\n" +
+		"2026-09-28T00:00:20.5000000Z Post job cleanup.\n"
+	logKey := "gh api repos/StatPan/gira/actions/jobs/200/logs --allow-escape-sequences"
+	outputs := func() map[string][][]byte {
+		return map[string][][]byte{
+			"gh api repos/StatPan/gira/issues/227/timeline --paginate": {[]byte(cliDetailTimeline)},
+			"gh api repos/StatPan/gira/pulls/228":                      {[]byte(cliDetailPull("unstable"))},
+			"gh api repos/StatPan/gira/pulls/228/reviews --paginate":   {[]byte(cliDetailReviews)},
+			cliDetailChecksKey: {[]byte(`{"check_runs":[` + cliActionsCheck("Build", "completed", "failure", 100, 200) + `]}`)},
+			"gh api repos/StatPan/gira/commits/abc123/status": {[]byte(`{"statuses":[]}`)},
+			cliDetailRunKey:  {[]byte(cliDetailRunMeta), []byte(cliDetailRunMeta)},
+			cliDetailJobsKey: {[]byte(`{"jobs":[` + failedJob + `]}`)},
+			logKey:           {[]byte(rawLog)},
+		}
+	}
+	runner := &queueCLIRunner{outputs: outputs()}
+	devCommandRunner = runner
+
+	var stdout, stderr bytes.Buffer
+	code := Run([]string{"ticket", "checks", "227", "--repo", "StatPan/gira", "--detail"}, &stdout, &stderr)
+	if code != 1 {
+		t.Fatalf("exit code = %d, want 1 (failing); stderr: %s\nstdout: %s", code, stderr.String(), stdout.String())
+	}
+	for _, want := range []string{"failed step 2/2: Run tests", "https://github.com/StatPan/gira/actions/runs/100/job/200", "log tail (last 2 lines):", "    FAIL: phase order", "    ##[error]Process completed with exit code 1."} {
+		if !strings.Contains(stdout.String(), want) {
+			t.Fatalf("checks detail missing %q:\n%s", want, stdout.String())
+		}
+	}
+	for _, banned := range []string{"\x1b", "Post job cleanup", "go test ./..."} {
+		if strings.Contains(stdout.String(), banned) {
+			t.Fatalf("checks detail leaked %q:\n%s", banned, stdout.String())
+		}
+	}
+
+	stdout.Reset()
+	stderr.Reset()
+	runner.outputs = outputs()
+	code = Run([]string{"ticket", "checks", "227", "--repo", "StatPan/gira", "--detail", "--json"}, &stdout, &stderr)
+	if code != 1 {
+		t.Fatalf("json exit code = %d, want 1; stderr: %s", code, stderr.String())
+	}
+	if !strings.Contains(stdout.String(), `"log_tail"`) || !strings.Contains(stdout.String(), `"lines"`) {
+		t.Fatalf("detail JSON missing log_tail:\n%s", stdout.String())
+	}
+}
+
 func TestTicketWaitDetailProgressSeparatesStreams(t *testing.T) {
 	restoreRunner := devCommandRunner
 	restoreNow := ticketChecksNow

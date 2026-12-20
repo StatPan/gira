@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/url"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -12,8 +13,11 @@ import (
 )
 
 const (
-	ticketWaitHeartbeat     = 30 * time.Second
-	ticketChecksGlanceLimit = 3
+	ticketWaitHeartbeat        = 30 * time.Second
+	ticketChecksGlanceLimit    = 3
+	ticketCheckLogTailMaxLines = 12
+	ticketCheckLogTailMaxBytes = 2048
+	ticketCheckLogLineMaxRunes = 300
 )
 
 type TicketChecksOptions struct {
@@ -49,22 +53,29 @@ type TicketChecksDetail struct {
 }
 
 type TicketCheckDetail struct {
-	CheckIndex    int              `json:"check_index"`
-	Availability  string           `json:"availability"`
-	Reason        string           `json:"reason,omitempty"`
-	RunID         int64            `json:"run_id,omitempty"`
-	RunNumber     int64            `json:"run_number,omitempty"`
-	RunAttempt    int              `json:"run_attempt,omitempty"`
-	WorkflowName  string           `json:"workflow_name,omitempty"`
-	RunURL        string           `json:"run_url,omitempty"`
-	JobID         int64            `json:"job_id,omitempty"`
-	JobURL        string           `json:"job_url,omitempty"`
-	JobStatus     string           `json:"job_status,omitempty"`
-	JobConclusion string           `json:"job_conclusion,omitempty"`
-	StartedAt     string           `json:"started_at,omitempty"`
-	CompletedAt   string           `json:"completed_at,omitempty"`
-	Step          *TicketCheckStep `json:"step,omitempty"`
-	StepCount     int              `json:"step_count,omitempty"`
+	CheckIndex    int                 `json:"check_index"`
+	Availability  string              `json:"availability"`
+	Reason        string              `json:"reason,omitempty"`
+	RunID         int64               `json:"run_id,omitempty"`
+	RunNumber     int64               `json:"run_number,omitempty"`
+	RunAttempt    int                 `json:"run_attempt,omitempty"`
+	WorkflowName  string              `json:"workflow_name,omitempty"`
+	RunURL        string              `json:"run_url,omitempty"`
+	JobID         int64               `json:"job_id,omitempty"`
+	JobURL        string              `json:"job_url,omitempty"`
+	JobStatus     string              `json:"job_status,omitempty"`
+	JobConclusion string              `json:"job_conclusion,omitempty"`
+	StartedAt     string              `json:"started_at,omitempty"`
+	CompletedAt   string              `json:"completed_at,omitempty"`
+	Step          *TicketCheckStep    `json:"step,omitempty"`
+	StepCount     int                 `json:"step_count,omitempty"`
+	LogTail       *TicketCheckLogTail `json:"log_tail,omitempty"`
+}
+
+type TicketCheckLogTail struct {
+	Lines       []string `json:"lines"`
+	Truncated   bool     `json:"truncated,omitempty"`
+	Unavailable string   `json:"unavailable,omitempty"`
 }
 
 type TicketCheckStep struct {
@@ -149,7 +160,19 @@ func BuildTicketChecksReport(repo RepoRef, issueNumber int, options TicketChecks
 			}
 		}
 	}
+	if !options.Detail && options.Wait > 0 && ticketChecksReportHasFailingCheck(report) {
+		report.Detail = &TicketChecksDetail{Checks: attachTicketChecksDetail(repo, status, runner)}
+	}
 	return report, nil
+}
+
+func ticketChecksReportHasFailingCheck(report TicketChecksReport) bool {
+	for _, check := range report.Checks {
+		if strings.EqualFold(strings.TrimSpace(check.State), "failing") {
+			return true
+		}
+	}
+	return false
 }
 
 func ticketChecksClock(options TicketChecksOptions) (func() time.Time, func(time.Duration)) {
@@ -290,6 +313,30 @@ func writeTicketCheckDetail(b *strings.Builder, report TicketChecksReport, index
 		}
 	}
 	b.WriteString("\n")
+	writeTicketCheckLogTail(b, detail.LogTail)
+}
+
+func writeTicketCheckLogTail(b *strings.Builder, tail *TicketCheckLogTail) {
+	if tail == nil {
+		return
+	}
+	if reason := strings.TrimSpace(tail.Unavailable); reason != "" {
+		fmt.Fprintf(b, "  log tail unavailable: %s\n", reason)
+		return
+	}
+	if len(tail.Lines) == 0 {
+		return
+	}
+	suffix := ""
+	if tail.Truncated {
+		suffix = ", truncated"
+	}
+	fmt.Fprintf(b, "  log tail (last %d lines%s):\n", len(tail.Lines), suffix)
+	for _, line := range tail.Lines {
+		b.WriteString("    ")
+		b.WriteString(line)
+		b.WriteByte('\n')
+	}
 }
 
 func ticketCheckGlanceShowsLink(check DevPRCheck, detail TicketCheckDetail) bool {
@@ -616,6 +663,14 @@ func ticketCheckSemanticKey(report TicketChecksReport, index int) string {
 		stepStatus = detail.Step.Status
 		stepConclusion = detail.Step.Conclusion
 	}
+	logTailLines := ""
+	logTailTruncated := false
+	logTailUnavailable := ""
+	if detail.LogTail != nil {
+		logTailLines = strings.Join(detail.LogTail.Lines, "\n")
+		logTailTruncated = detail.LogTail.Truncated
+		logTailUnavailable = detail.LogTail.Unavailable
+	}
 	return strings.Join([]string{
 		strconv.Itoa(index),
 		check.Name,
@@ -636,6 +691,9 @@ func ticketCheckSemanticKey(report TicketChecksReport, index int) string {
 		stepName,
 		stepStatus,
 		stepConclusion,
+		logTailLines,
+		strconv.FormatBool(logTailTruncated),
+		logTailUnavailable,
 	}, "\x00")
 }
 
@@ -696,6 +754,7 @@ type actionsRunEvidence struct {
 func attachTicketChecksDetail(repo RepoRef, status DevPRStatusResult, runner CommandRunner) []TicketCheckDetail {
 	details := make([]TicketCheckDetail, len(status.Checks))
 	cache := map[int64]*actionsRunEvidence{}
+	logCache := map[int64]*TicketCheckLogTail{}
 	for index, check := range status.Checks {
 		details[index] = TicketCheckDetail{CheckIndex: index}
 		if !isGitHubActionsCheck(check) {
@@ -740,6 +799,9 @@ func attachTicketChecksDetail(repo RepoRef, status DevPRStatusResult, runner Com
 			continue
 		}
 		fillAvailableJobDetail(&details[index], job)
+		if strings.EqualFold(strings.TrimSpace(check.State), "failing") && !check.Superseded {
+			attachTicketCheckLogTail(&details[index], repo, job, runner, logCache)
+		}
 	}
 	return details
 }
@@ -843,6 +905,274 @@ func fillAvailableJobDetail(detail *TicketCheckDetail, job actionsJob) {
 	detail.CompletedAt = strings.TrimSpace(string(job.CompletedAt))
 	detail.StepCount = len(job.Steps)
 	detail.Step = selectTicketCheckStep(job.Steps)
+}
+
+func attachTicketCheckLogTail(detail *TicketCheckDetail, repo RepoRef, job actionsJob, runner CommandRunner, cache map[int64]*TicketCheckLogTail) {
+	failed := selectFailedActionsStep(job.Steps)
+	if failed == nil || job.ID <= 0 {
+		return
+	}
+	if cached, ok := cache[job.ID]; ok {
+		detail.LogTail = cached
+		return
+	}
+	tail := &TicketCheckLogTail{}
+	cache[job.ID] = tail
+	detail.LogTail = tail
+	out, err := runner.Run("gh", "api", fmt.Sprintf("repos/%s/actions/jobs/%d/logs", repo.FullName(), job.ID), "--allow-escape-sequences")
+	if err != nil {
+		tail.Unavailable = "log unavailable"
+		return
+	}
+	lines, truncated, ok := extractFailedStepLogTail(out, failed)
+	if !ok {
+		tail.Unavailable = "failed step log not found"
+		return
+	}
+	tail.Lines = lines
+	tail.Truncated = truncated
+}
+
+func selectFailedActionsStep(steps []actionsStep) *actionsStep {
+	var failed *actionsStep
+	for index := range steps {
+		step := &steps[index]
+		if isFailedStepConclusion(string(step.Conclusion)) && (failed == nil || step.Number < failed.Number) {
+			failed = step
+		}
+	}
+	return failed
+}
+
+type workflowLogLine struct {
+	at    time.Time
+	hasAt bool
+	text  string
+}
+
+type workflowLogSection struct {
+	start, end int
+	at         time.Time
+	hasAt      bool
+}
+
+var ansiEscapePattern = regexp.MustCompile(`\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b\][^\x07]*(?:\x07|\x1b\\)|\x1b[@-Z\\-_]`)
+
+func extractFailedStepLogTail(raw []byte, failed *actionsStep) ([]string, bool, bool) {
+	entries := parseWorkflowLogLines(raw)
+	start, startOK := parseTicketCheckTime(string(failed.StartedAt))
+	end, endOK := parseTicketCheckTime(string(failed.CompletedAt))
+	output := []string{}
+	if section, ok := selectFailedStepLogSection(entries, start, startOK, end, endOK); ok {
+		output = failedStepOutputLines(entries, section)
+	}
+	if len(output) == 0 && startOK {
+		output = linesInTimeWindow(entries, start, end, endOK)
+	}
+	if len(output) == 0 {
+		return nil, false, false
+	}
+	return boundTicketLogTail(output)
+}
+
+func parseWorkflowLogLines(raw []byte) []workflowLogLine {
+	text := strings.TrimPrefix(string(raw), "\ufeff")
+	rawLines := strings.Split(text, "\n")
+	entries := make([]workflowLogLine, 0, len(rawLines))
+	for index, rawLine := range rawLines {
+		rawLine = strings.TrimSuffix(rawLine, "\r")
+		if index == 0 {
+			rawLine = strings.TrimPrefix(rawLine, "\ufeff")
+		}
+		entry := workflowLogLine{}
+		if token, rest, found := splitLogTimestamp(rawLine); found {
+			if parsed, err := time.Parse(time.RFC3339Nano, token); err == nil {
+				entry.at = parsed
+				entry.hasAt = true
+				rawLine = rest
+			}
+		}
+		entry.text = strings.TrimRight(stripTerminalEscapes(rawLine), " \t")
+		entries = append(entries, entry)
+	}
+	return entries
+}
+
+func splitLogTimestamp(line string) (string, string, bool) {
+	index := strings.IndexByte(line, ' ')
+	if index < 20 {
+		return "", line, false
+	}
+	token := line[:index]
+	if token[4] != '-' || token[7] != '-' || token[10] != 'T' {
+		return "", line, false
+	}
+	return token, line[index+1:], true
+}
+
+func stripTerminalEscapes(raw string) string {
+	raw = ansiEscapePattern.ReplaceAllString(raw, "")
+	var b strings.Builder
+	for _, r := range raw {
+		switch {
+		case r == '\t':
+			b.WriteByte(' ')
+		case r < 0x20 || r == 0x7f:
+			// Drop terminal control characters so check output stays plain text.
+		default:
+			b.WriteRune(r)
+		}
+	}
+	return b.String()
+}
+
+func selectFailedStepLogSection(entries []workflowLogLine, start time.Time, startOK bool, end time.Time, endOK bool) (workflowLogSection, bool) {
+	sections := workflowLogSections(entries)
+	if len(sections) == 0 {
+		return workflowLogSection{}, false
+	}
+	if startOK {
+		upper := start.Add(time.Hour)
+		if endOK {
+			upper = end.Add(time.Second)
+		}
+		window := []workflowLogSection{}
+		for _, section := range sections {
+			if !section.hasAt || section.at.Before(start) || !section.at.Before(upper) {
+				continue
+			}
+			window = append(window, section)
+		}
+		for index := len(window) - 1; index >= 0; index-- {
+			if workflowLogSectionHasError(entries, window[index]) {
+				return window[index], true
+			}
+		}
+		if len(window) > 0 {
+			return window[len(window)-1], true
+		}
+	}
+	return sections[len(sections)-1], true
+}
+
+func workflowLogSections(entries []workflowLogLine) []workflowLogSection {
+	postIndex := len(entries)
+	for index, entry := range entries {
+		if strings.HasPrefix(entry.text, "Post job cleanup.") {
+			postIndex = index
+			break
+		}
+	}
+	sections := []workflowLogSection{}
+	for index, entry := range entries {
+		if index >= postIndex || !strings.HasPrefix(entry.text, "##[group]Run ") {
+			continue
+		}
+		section := workflowLogSection{start: index, end: postIndex, at: entry.at, hasAt: entry.hasAt}
+		for next := index + 1; next < postIndex; next++ {
+			text := entries[next].text
+			if strings.HasPrefix(text, "##[group]Run ") || strings.HasPrefix(text, "##[group]Post ") {
+				section.end = next
+				break
+			}
+		}
+		sections = append(sections, section)
+	}
+	return sections
+}
+
+func workflowLogSectionHasError(entries []workflowLogLine, section workflowLogSection) bool {
+	for index := section.start; index < section.end; index++ {
+		if strings.HasPrefix(entries[index].text, "##[error]") {
+			return true
+		}
+	}
+	return false
+}
+
+func failedStepOutputLines(entries []workflowLogLine, section workflowLogSection) []string {
+	output := []string{}
+	started := false
+	for index := section.start; index < section.end; index++ {
+		text := entries[index].text
+		if !started {
+			if strings.HasPrefix(text, "##[endgroup]") {
+				started = true
+			}
+			continue
+		}
+		if strings.HasPrefix(text, "##[group]") || strings.HasPrefix(text, "##[endgroup]") || strings.TrimSpace(text) == "" {
+			continue
+		}
+		output = append(output, text)
+	}
+	if !started {
+		for index := section.start + 1; index < section.end; index++ {
+			text := entries[index].text
+			if strings.HasPrefix(text, "##[group]") || strings.HasPrefix(text, "##[endgroup]") || strings.TrimSpace(text) == "" {
+				continue
+			}
+			output = append(output, text)
+		}
+	}
+	return output
+}
+
+func linesInTimeWindow(entries []workflowLogLine, start, end time.Time, endOK bool) []string {
+	upper := start.Add(time.Second)
+	if endOK {
+		upper = end.Add(time.Second)
+	}
+	output := []string{}
+	for _, entry := range entries {
+		if !entry.hasAt || entry.at.Before(start) || !entry.at.Before(upper) {
+			continue
+		}
+		if strings.HasPrefix(entry.text, "##[group]") || strings.HasPrefix(entry.text, "##[endgroup]") || strings.TrimSpace(entry.text) == "" {
+			continue
+		}
+		output = append(output, entry.text)
+	}
+	return output
+}
+
+func boundTicketLogTail(lines []string) ([]string, bool, bool) {
+	cleaned := make([]string, 0, len(lines))
+	truncated := false
+	for _, line := range lines {
+		line = strings.TrimRight(line, " \t")
+		if strings.TrimSpace(line) == "" {
+			continue
+		}
+		runes := []rune(line)
+		if len(runes) > ticketCheckLogLineMaxRunes {
+			line = string(runes[:ticketCheckLogLineMaxRunes]) + "..."
+			truncated = true
+		}
+		cleaned = append(cleaned, line)
+	}
+	if len(cleaned) == 0 {
+		return nil, false, false
+	}
+	selected := []string{}
+	size := 0
+	for index := len(cleaned) - 1; index >= 0; index-- {
+		line := cleaned[index]
+		if len(selected) >= ticketCheckLogTailMaxLines {
+			truncated = true
+			break
+		}
+		if len(selected) > 0 && size+len(line)+1 > ticketCheckLogTailMaxBytes {
+			truncated = true
+			break
+		}
+		selected = append(selected, line)
+		size += len(line) + 1
+	}
+	for left, right := 0, len(selected)-1; left < right; left, right = left+1, right-1 {
+		selected[left], selected[right] = selected[right], selected[left]
+	}
+	return selected, truncated, true
 }
 
 func selectTicketCheckStep(steps []actionsStep) *TicketCheckStep {

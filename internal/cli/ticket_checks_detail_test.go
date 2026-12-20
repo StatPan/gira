@@ -31,8 +31,8 @@ func TestTicketChecksDetailJSONAndText(t *testing.T) {
 
 	var stdout, stderr bytes.Buffer
 	code := Run([]string{"ticket", "checks", "227", "--repo", "StatPan/gira", "--detail"}, &stdout, &stderr)
-	if code != 0 {
-		t.Fatalf("exit code = %d, want 0; stderr: %s", code, stderr.String())
+	if code != 8 {
+		t.Fatalf("exit code = %d, want 8 (pending); stderr: %s", code, stderr.String())
 	}
 	for _, want := range []string{"run #128", "attempt 2", "step 3/8: Run tests", "https://github.com/StatPan/gira/actions/runs/100/job/200"} {
 		if !strings.Contains(stdout.String(), want) {
@@ -54,8 +54,8 @@ func TestTicketChecksDetailJSONAndText(t *testing.T) {
 		cliDetailJobsKey: {[]byte(`{"jobs":[` + cliActionsJob(200, 100, 2, "in_progress", "Run tests") + `]}`)},
 	}
 	code = Run([]string{"ticket", "checks", "227", "--repo", "StatPan/gira", "--detail", "--json"}, &stdout, &stderr)
-	if code != 0 {
-		t.Fatalf("json exit code = %d, want 0; stderr: %s", code, stderr.String())
+	if code != 8 {
+		t.Fatalf("json exit code = %d, want 8 (pending); stderr: %s", code, stderr.String())
 	}
 	var decoded map[string]any
 	if err := json.Unmarshal(stdout.Bytes(), &decoded); err != nil {

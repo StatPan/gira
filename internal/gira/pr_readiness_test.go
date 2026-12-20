@@ -35,6 +35,9 @@ func TestPRReadinessChecksFailClosedForUnknownOrEmptyState(t *testing.T) {
 	if got := prReadinessChecksStatus([]DevPRCheck{{State: "passing", Conclusion: "SKIPPED"}}); got != "passed" {
 		t.Fatalf("explicitly skipped check status=%q, want passed", got)
 	}
+	if got := prReadinessChecksStatus([]DevPRCheck{{State: "skipped", Conclusion: "SKIPPED"}, {State: "neutral", Conclusion: "NEUTRAL"}}); got != "passed" {
+		t.Fatalf("skipped/neutral check status=%q, want passed", got)
+	}
 }
 
 func TestEvaluatePRReadinessReportsUnavailableChecksAsError(t *testing.T) {

@@ -560,6 +560,8 @@ func TestDevPRCheckBlockersFailClosedForUnknownAndEmptyChecks(t *testing.T) {
 		{name: "unknown", checks: []DevPRCheck{{Name: "required", State: "unknown"}}, blocked: true},
 		{name: "empty state", checks: []DevPRCheck{{Name: "required"}}, blocked: true},
 		{name: "explicitly skipped", checks: []DevPRCheck{{Name: "release", State: "passing", Conclusion: "SKIPPED"}}, blocked: false},
+		{name: "skipped state", checks: []DevPRCheck{{Name: "release", State: "skipped", Conclusion: "SKIPPED"}}, blocked: false},
+		{name: "neutral state", checks: []DevPRCheck{{Name: "docs", State: "neutral", Conclusion: "NEUTRAL"}}, blocked: false},
 		{name: "passing", checks: []DevPRCheck{{Name: "required", State: "passing", Conclusion: "SUCCESS"}}, blocked: false},
 	}
 	for _, tt := range tests {
@@ -575,6 +577,23 @@ func TestDevPRCheckBlockersFailClosedForUnknownAndEmptyChecks(t *testing.T) {
 func TestClassifyDevPRCheckCompletedWithoutConclusionIsUnknown(t *testing.T) {
 	if got := classifyDevPRCheck("completed", ""); got != "unknown" {
 		t.Fatalf("completed check without conclusion=%q, want unknown", got)
+	}
+}
+
+func TestClassifyDevPRCheckKeepsSkippedAndNeutralDistinct(t *testing.T) {
+	tests := []struct {
+		status, conclusion, want string
+	}{
+		{status: "completed", conclusion: "skipped", want: "skipped"},
+		{status: "completed", conclusion: "neutral", want: "neutral"},
+		{status: "completed", conclusion: "success", want: "passing"},
+		{status: "completed", conclusion: "failure", want: "failing"},
+		{status: "queued", conclusion: "", want: "pending"},
+	}
+	for _, tt := range tests {
+		if got := classifyDevPRCheck(tt.status, tt.conclusion); got != tt.want {
+			t.Fatalf("classifyDevPRCheck(%q, %q) = %q, want %q", tt.status, tt.conclusion, got, tt.want)
+		}
 	}
 }
 
@@ -608,7 +627,7 @@ func TestDevPRStatusAllowsExplicitlySkippedChecks(t *testing.T) {
 		]`),
 		"gh api repos/StatPan/gira/pulls/99":                                                                          []byte(`{"number":99,"body":"Closes #60","state":"open","html_url":"u","mergeable_state":"clean","head":{"ref":"issue-60-checks","sha":"abc123"},"base":{"ref":"main"}}`),
 		"gh api repos/StatPan/gira/pulls/99/reviews --paginate":                                                       []byte(`[]`),
-		"gh api repos/StatPan/gira/commits/abc123/check-runs -X GET -f per_page=100 -f filter=all --paginate --slurp": []byte(`{"check_runs":[{"name":"release","status":"completed","conclusion":"skipped"}]}`),
+		"gh api repos/StatPan/gira/commits/abc123/check-runs -X GET -f per_page=100 -f filter=all --paginate --slurp": []byte(`{"check_runs":[{"name":"release","status":"completed","conclusion":"skipped"},{"name":"docs","status":"completed","conclusion":"neutral"}]}`),
 		"gh api repos/StatPan/gira/commits/abc123/status":                                                             []byte(`{"statuses":[]}`),
 	}}
 
@@ -617,7 +636,14 @@ func TestDevPRStatusAllowsExplicitlySkippedChecks(t *testing.T) {
 		t.Fatalf("DevPRStatus error: %v", err)
 	}
 	if !result.Ready || result.ChecksUnavailable || containsString(result.Blockers, "checks") {
-		t.Fatalf("explicitly skipped check should remain non-blocking: %+v", result)
+		t.Fatalf("explicitly skipped and neutral checks should remain non-blocking: %+v", result)
+	}
+	states := map[string]string{}
+	for _, check := range result.Checks {
+		states[check.Name] = check.State
+	}
+	if states["release"] != "skipped" || states["docs"] != "neutral" {
+		t.Fatalf("skipped/neutral check states = %+v, want skipped and neutral", states)
 	}
 }
 

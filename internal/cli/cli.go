@@ -7101,9 +7101,41 @@ func runTicketChecksLike(args []string, stdout io.Writer, stderr io.Writer, wait
 	if *jsonOutput {
 		out, _ := json.MarshalIndent(result, "", "  ")
 		fmt.Fprintf(stdout, "%s\n", out)
-		return 0
+		return ticketChecksExitCode(result)
 	}
 	fmt.Fprint(stdout, gira.FormatTicketChecks(result))
+	return ticketChecksExitCode(result)
+}
+
+const (
+	ticketChecksExitFailed  = 1
+	ticketChecksExitPending = 8
+)
+
+// ticketChecksExitCode lets scripts gate on checks: failing or unavailable
+// checks exit 1, pending checks exit 8 (matching gh pr checks), and a passing
+// or non-check-blocked report exits 0.
+func ticketChecksExitCode(result gira.TicketChecksReport) int {
+	for _, blocker := range result.Blockers {
+		if blocker == "checks" {
+			return ticketChecksExitFailed
+		}
+	}
+	for _, check := range result.Checks {
+		if strings.EqualFold(strings.TrimSpace(check.State), "failing") {
+			return ticketChecksExitFailed
+		}
+	}
+	for _, blocker := range result.Blockers {
+		if blocker == "checks_pending" {
+			return ticketChecksExitPending
+		}
+	}
+	for _, check := range result.Checks {
+		if strings.EqualFold(strings.TrimSpace(check.State), "pending") {
+			return ticketChecksExitPending
+		}
+	}
 	return 0
 }
 

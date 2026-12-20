@@ -23,6 +23,27 @@ func TestOperationalContractAcceptsValidTicketStatus(t *testing.T) {
 	}
 }
 
+func TestOperationalContractAcceptsNonBlockingCheckStates(t *testing.T) {
+	status := WorkStatusResult{
+		SchemaVersion: TicketStatusSchemaVersion,
+		Repo:          "StatPan/gira",
+		Issue:         767,
+		State:         "open",
+		Status:        "In review",
+		PRNumber:      768,
+		PullRequest:   &TicketStatusPullRequest{Available: true, Number: 768, State: "open"},
+		ChecksStatus:  "passed",
+		Checks:        []DevPRCheck{{Name: "release", State: "skipped"}, {Name: "docs", State: "neutral"}},
+		ReviewStatus:  "approved",
+		NextAction:    "finish_ticket",
+		Evidence:      &TicketStatusEvidence{ClosingReference: true, FinishReady: true},
+		PRReadiness:   &PRReadinessReport{SchemaVersion: PRReadinessSchemaVersion, PullRequest: 768, Readiness: "ready_for_finish", NextAction: "finish_ticket"},
+	}
+	if findings := ValidateWorkStatusContract(status); len(findings) > 0 {
+		t.Fatalf("unexpected findings for skipped/neutral checks: %+v", findings)
+	}
+}
+
 func TestOperationalContractRejectsImpossibleTicketStatus(t *testing.T) {
 	tests := []struct {
 		name string

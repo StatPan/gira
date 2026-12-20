@@ -5025,11 +5025,117 @@ func TestTicketChecksJSON(t *testing.T) {
 
 	var stdout, stderr bytes.Buffer
 	code := Run([]string{"ticket", "checks", "--json"}, &stdout, &stderr)
-	if code != 0 {
-		t.Fatalf("exit code = %d, want 0; stderr: %s", code, stderr.String())
+	if code != 8 {
+		t.Fatalf("exit code = %d, want 8 (pending); stderr: %s", code, stderr.String())
 	}
 	if !strings.Contains(stdout.String(), `"checks_pending"`) || strings.Contains(stdout.String(), "--repo StatPan/gira") {
 		t.Fatalf("ticket checks JSON did not normalize output:\n%s", stdout.String())
+	}
+}
+
+func TestTicketChecksAndWaitExitCodes(t *testing.T) {
+	restoreChecks := newTicketChecksReport
+	t.Cleanup(func() { newTicketChecksReport = restoreChecks })
+
+	tests := []struct {
+		name    string
+		command []string
+		report  gira.TicketChecksReport
+		want    int
+	}{
+		{
+			name:    "checks passing",
+			command: []string{"ticket", "checks", "227", "--repo", "StatPan/gira"},
+			report:  gira.TicketChecksReport{Repo: "StatPan/gira", Issue: 227, PRNumber: 228, Ready: true, Checks: []gira.DevPRCheck{{Name: "Build", State: "passing"}}},
+			want:    0,
+		},
+		{
+			name:    "checks failing",
+			command: []string{"ticket", "checks", "227", "--repo", "StatPan/gira"},
+			report:  gira.TicketChecksReport{Repo: "StatPan/gira", Issue: 227, PRNumber: 228, Blockers: []string{"checks"}, Checks: []gira.DevPRCheck{{Name: "Build", State: "failing"}}},
+			want:    1,
+		},
+		{
+			name:    "checks failing json",
+			command: []string{"ticket", "checks", "227", "--repo", "StatPan/gira", "--json"},
+			report:  gira.TicketChecksReport{Repo: "StatPan/gira", Issue: 227, PRNumber: 228, Blockers: []string{"checks"}, Checks: []gira.DevPRCheck{{Name: "Build", State: "failing"}}},
+			want:    1,
+		},
+		{
+			name:    "checks pending snapshot",
+			command: []string{"ticket", "checks", "227", "--repo", "StatPan/gira"},
+			report:  gira.TicketChecksReport{Repo: "StatPan/gira", Issue: 227, PRNumber: 228, Blockers: []string{"checks_pending"}, Checks: []gira.DevPRCheck{{Name: "Build", State: "pending"}}},
+			want:    8,
+		},
+		{
+			name:    "wait failing",
+			command: []string{"ticket", "wait", "227", "--repo", "StatPan/gira"},
+			report:  gira.TicketChecksReport{Repo: "StatPan/gira", Issue: 227, PRNumber: 228, Blockers: []string{"checks"}, Checks: []gira.DevPRCheck{{Name: "Build", State: "failing"}}},
+			want:    1,
+		},
+		{
+			name:    "wait pending at timeout",
+			command: []string{"ticket", "wait", "227", "--repo", "StatPan/gira", "--timeout", "1s"},
+			report:  gira.TicketChecksReport{Repo: "StatPan/gira", Issue: 227, PRNumber: 228, Wait: "1s", Blockers: []string{"checks_pending"}, Checks: []gira.DevPRCheck{{Name: "Build", State: "pending"}}},
+			want:    8,
+		},
+		{
+			name:    "checks unavailable blocker",
+			command: []string{"ticket", "checks", "227", "--repo", "StatPan/gira"},
+			report:  gira.TicketChecksReport{Repo: "StatPan/gira", Issue: 227, PRNumber: 228, Blockers: []string{"checks"}},
+			want:    1,
+		},
+		{
+			name:    "non-check blocker only",
+			command: []string{"ticket", "checks", "227", "--repo", "StatPan/gira"},
+			report:  gira.TicketChecksReport{Repo: "StatPan/gira", Issue: 227, PRNumber: 228, Blockers: []string{"review"}, Checks: []gira.DevPRCheck{{Name: "Build", State: "passing"}}},
+			want:    0,
+		},
+		{
+			name:    "failing takes precedence over pending",
+			command: []string{"ticket", "checks", "227", "--repo", "StatPan/gira"},
+			report:  gira.TicketChecksReport{Repo: "StatPan/gira", Issue: 227, PRNumber: 228, Blockers: []string{"checks", "checks_pending"}, Checks: []gira.DevPRCheck{{Name: "Build", State: "pending"}, {Name: "Test", State: "failing"}}},
+			want:    1,
+		},
+		{
+			name:    "failing state without blocker",
+			command: []string{"ticket", "checks", "227", "--repo", "StatPan/gira"},
+			report:  gira.TicketChecksReport{Repo: "StatPan/gira", Issue: 227, PRNumber: 228, Checks: []gira.DevPRCheck{{Name: "Test", State: "failing"}}},
+			want:    1,
+		},
+		{
+			name:    "pending state without blocker",
+			command: []string{"ticket", "wait", "227", "--repo", "StatPan/gira"},
+			report:  gira.TicketChecksReport{Repo: "StatPan/gira", Issue: 227, PRNumber: 228, Checks: []gira.DevPRCheck{{Name: "Build", State: "pending"}}},
+			want:    8,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			newTicketChecksReport = func(repo gira.RepoRef, issue int, options gira.TicketChecksOptions) (gira.TicketChecksReport, error) {
+				if repo.FullName() != "StatPan/gira" || issue != 227 {
+					t.Fatalf("unexpected args repo=%s issue=%d", repo.FullName(), issue)
+				}
+				return tt.report, nil
+			}
+			var stdout, stderr bytes.Buffer
+			code := Run(tt.command, &stdout, &stderr)
+			if code != tt.want {
+				t.Fatalf("exit code = %d, want %d; stdout: %s stderr: %s", code, tt.want, stdout.String(), stderr.String())
+			}
+			if len(tt.command) > 0 && tt.command[len(tt.command)-1] == "--json" {
+				var decoded map[string]any
+				if err := json.Unmarshal(stdout.Bytes(), &decoded); err != nil {
+					t.Fatalf("JSON output is not one object: %v\n%s", err, stdout.String())
+				}
+				for _, key := range []string{"repo", "issue", "ready", "blockers", "checks", "next_step"} {
+					if _, ok := decoded[key]; !ok {
+						t.Fatalf("JSON output missing %q:\n%s", key, stdout.String())
+					}
+				}
+			}
+		})
 	}
 }
 

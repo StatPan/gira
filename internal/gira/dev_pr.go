@@ -738,7 +738,7 @@ func markSupersededSeparateRuns(checks []DevPRCheck, headSHA string) []DevPRChec
 		for number, index := range byRunNumber {
 			if number < latestNumber {
 				checks[index].Superseded = true
-				checks[index].State = "passing"
+				checks[index].State = supersededCheckState(checks[index])
 			}
 		}
 	}
@@ -916,7 +916,7 @@ func devPRCheckBlockers(checks []DevPRCheck) []string {
 		return []string{"checks"}
 	}
 	for _, check := range checks {
-		if strings.EqualFold(strings.TrimSpace(check.Conclusion), "skipped") {
+		if isNonBlockingCheckConclusion(check) {
 			continue
 		}
 		if strings.EqualFold(strings.TrimSpace(check.State), "failing") {
@@ -924,7 +924,7 @@ func devPRCheckBlockers(checks []DevPRCheck) []string {
 		}
 	}
 	for _, check := range checks {
-		if strings.EqualFold(strings.TrimSpace(check.Conclusion), "skipped") {
+		if isNonBlockingCheckConclusion(check) {
 			continue
 		}
 		if strings.TrimSpace(check.State) == "" || strings.EqualFold(strings.TrimSpace(check.State), "unknown") {
@@ -932,7 +932,7 @@ func devPRCheckBlockers(checks []DevPRCheck) []string {
 		}
 	}
 	for _, check := range checks {
-		if strings.EqualFold(strings.TrimSpace(check.Conclusion), "skipped") {
+		if isNonBlockingCheckConclusion(check) {
 			continue
 		}
 		if strings.EqualFold(strings.TrimSpace(check.State), "pending") {
@@ -940,6 +940,11 @@ func devPRCheckBlockers(checks []DevPRCheck) []string {
 		}
 	}
 	return nil
+}
+
+func isNonBlockingCheckConclusion(check DevPRCheck) bool {
+	conclusion := strings.ToLower(strings.TrimSpace(check.Conclusion))
+	return conclusion == "skipped" || conclusion == "neutral"
 }
 
 func appendUniqueInts(values []int, next int) []int {
@@ -1099,10 +1104,29 @@ func classifyDevPRCheck(status string, conclusion string) string {
 	if strings.EqualFold(status, "in_progress") || strings.EqualFold(status, "queued") || strings.EqualFold(status, "pending") {
 		return "pending"
 	}
-	if strings.EqualFold(conclusion, "success") || strings.EqualFold(conclusion, "neutral") || strings.EqualFold(conclusion, "skipped") {
+	if strings.EqualFold(conclusion, "success") {
 		return "passing"
 	}
+	if strings.EqualFold(conclusion, "neutral") {
+		return "neutral"
+	}
+	if strings.EqualFold(conclusion, "skipped") {
+		return "skipped"
+	}
 	return "unknown"
+}
+
+func supersededCheckState(check DevPRCheck) string {
+	switch strings.ToLower(strings.TrimSpace(check.Conclusion)) {
+	case "skipped":
+		return "skipped"
+	case "neutral":
+		return "neutral"
+	}
+	if isSkippedOrNeutralCheckState(check.State) {
+		return strings.ToLower(strings.TrimSpace(check.State))
+	}
+	return "passing"
 }
 
 var closingReferencePattern = regexp.MustCompile(`(?i)(?:^|[^\pL\pM\pN_])(?:close|closes|closed|fix|fixes|fixed|resolve|resolves|resolved)[[:space:]]+#([0-9]+)`)

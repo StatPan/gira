@@ -192,6 +192,25 @@ func newestRunNumber(runs []separateRun) int {
 	return newest
 }
 
+func TestSupersededSkippedAndNeutralChecksKeepTheirState(t *testing.T) {
+	checks := []DevPRCheck{
+		{Name: "release", AppID: 15368, AppSlug: "github-actions", WorkflowID: 42, HeadSHA: "head123", Conclusion: "SKIPPED", State: "skipped", runID: 100, runNumber: 5, runEvent: "pull_request"},
+		{Name: "release", AppID: 15368, AppSlug: "github-actions", WorkflowID: 42, HeadSHA: "head123", Conclusion: "SUCCESS", State: "passing", runID: 101, runNumber: 6, runEvent: "pull_request"},
+		{Name: "docs", AppID: 15368, AppSlug: "github-actions", WorkflowID: 42, HeadSHA: "head123", Conclusion: "NEUTRAL", State: "neutral", runID: 102, runNumber: 7, runEvent: "pull_request"},
+		{Name: "docs", AppID: 15368, AppSlug: "github-actions", WorkflowID: 42, HeadSHA: "head123", Conclusion: "SUCCESS", State: "passing", runID: 103, runNumber: 8, runEvent: "pull_request"},
+	}
+	marked := markSupersededSeparateRuns(checks, "head123")
+	if !marked[0].Superseded || marked[0].State != "skipped" {
+		t.Fatalf("superseded skipped state = %+v, want superseded/skipped", marked[0])
+	}
+	if !marked[2].Superseded || marked[2].State != "neutral" {
+		t.Fatalf("superseded neutral state = %+v, want superseded/neutral", marked[2])
+	}
+	if blockers := devPRCheckBlockers(marked); len(blockers) != 0 {
+		t.Fatalf("superseded skipped/neutral checks must stay non-blocking: %+v", blockers)
+	}
+}
+
 func TestMarkSupersededSeparateRunsKeepsAmbiguousSameRunDuplicates(t *testing.T) {
 	check := func(runID, runNumber int, conclusion, state string) DevPRCheck {
 		return DevPRCheck{Name: "test", AppID: 15368, AppSlug: "github-actions", WorkflowID: 42, HeadSHA: "head123",

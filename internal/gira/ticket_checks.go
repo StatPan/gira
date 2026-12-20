@@ -293,7 +293,25 @@ func writeTicketCheckDetail(b *strings.Builder, report TicketChecksReport, index
 }
 
 func ticketCheckGlanceShowsLink(check DevPRCheck, detail TicketCheckDetail) bool {
-	return check.State != "passing" || check.Superseded || detail.Availability != "available"
+	return !isPassingLikeCheckState(check.State) || check.Superseded || detail.Availability != "available"
+}
+
+func isPassingLikeCheckState(state string) bool {
+	switch strings.ToLower(strings.TrimSpace(state)) {
+	case "passing", "skipped", "neutral":
+		return true
+	default:
+		return false
+	}
+}
+
+func isSkippedOrNeutralCheckState(state string) bool {
+	switch strings.ToLower(strings.TrimSpace(state)) {
+	case "skipped", "neutral":
+		return true
+	default:
+		return false
+	}
 }
 
 func ticketCheckGlanceIndexes(report TicketChecksReport) []int {
@@ -323,7 +341,7 @@ func ticketCheckGlanceRank(report TicketChecksReport, index int) (int, time.Time
 	check := report.Checks[index]
 	detail := ticketCheckDetailAt(report, index)
 	rank := 1
-	if check.State != "passing" || detail.Availability != "available" {
+	if !isPassingLikeCheckState(check.State) || detail.Availability != "available" {
 		rank = 0
 	}
 	return rank, ticketCheckActivityTime(check, detail)

@@ -45,7 +45,7 @@ func ValidateWorkStatusContract(status WorkStatusResult) []OperationalContractFi
 	}
 
 	for _, check := range status.Checks {
-		if state := normalizeContractValue(check.State); state != "" && !allowedContractValue(state, "passing", "pending", "failing", "unknown") {
+		if state := normalizeContractValue(check.State); state != "" && !allowedContractValue(state, "passing", "pending", "failing", "unknown", "skipped", "neutral") {
 			add("unsupported_check_state", "ticket status checks contain an unknown check state")
 		}
 	}

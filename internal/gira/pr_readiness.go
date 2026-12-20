@@ -339,7 +339,7 @@ func prReadinessChecksStatus(checks []DevPRCheck) string {
 		return "unknown"
 	}
 	for _, check := range checks {
-		if strings.EqualFold(strings.TrimSpace(check.Conclusion), "skipped") {
+		if isNonBlockingCheckConclusion(check) || isSkippedOrNeutralCheckState(check.State) {
 			continue
 		}
 		if strings.EqualFold(strings.TrimSpace(check.State), "failing") {

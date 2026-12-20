@@ -12,6 +12,10 @@ Added:
 
 Fixed:
 
+- `ticket checks` and `ticket wait` now exit `1` on failing or unavailable
+  checks and `8` on pending checks (including wait timeout), so they can gate
+  scripts; skipped and neutral checks display as `skipped`/`neutral` without
+  blocking readiness (#1025).
 - `ticket finish --apply` pins the evaluated PR head without requiring an
   explicit SHA, and stops instead of merging a changed or unverifiable head (#1020).
 - npm publishing of `@statpan/gira` now uses npm trusted publishing (GitHub

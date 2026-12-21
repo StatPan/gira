@@ -37,7 +37,7 @@ func ValidateWorkStatusContract(status WorkStatusResult) []OperationalContractFi
 	if nextAction := normalizeContractValue(status.NextAction); nextAction != "" && !knownWorkStatusNextAction(nextAction) {
 		add("unsupported_next_action", "ticket status next_action is not a known lifecycle action")
 	}
-	if checksStatus := normalizeContractValue(status.ChecksStatus); checksStatus != "" && !allowedContractValue(checksStatus, "passed", "failed", "failing", "pending", "missing", "unknown") {
+	if checksStatus := normalizeContractValue(status.ChecksStatus); checksStatus != "" && !allowedContractValue(checksStatus, "passed", "failed", "failing", "pending", "missing", "unknown", "not_required") {
 		add("unsupported_checks_status", "ticket status checks_status is not a known check summary")
 	}
 	if reviewStatus := normalizeContractValue(status.ReviewStatus); reviewStatus != "" && !allowedContractValue(reviewStatus, "approved", "blocked", "missing", "unknown", "review_required", "changes_requested", "commented") {
@@ -93,6 +93,13 @@ func ValidateWorkStatusContract(status WorkStatusResult) []OperationalContractFi
 	case "pending":
 		if len(status.Checks) > 0 && !hasWorkStatusCheckState(status.Checks, "pending") && !hasWorkStatusBlocker(status.Blockers, "checks_pending") {
 			add("pending_checks_require_pending_evidence", "checks_status=pending requires pending check evidence or a pending-check blocker")
+		}
+	case "not_required":
+		if !devPRChecksPolicyAllowsNoChecks(status.ChecksPolicy) {
+			add("not_required_checks_require_policy_evidence", "checks_status=not_required requires confirmed no-required-checks evidence")
+		}
+		if len(status.Checks) > 0 {
+			add("not_required_checks_conflict_with_check_evidence", "checks_status=not_required conflicts with reported checks")
 		}
 	}
 

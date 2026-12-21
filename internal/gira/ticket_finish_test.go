@@ -580,7 +580,7 @@ func TestFinishWorkAlreadyMergedSelectsReplacementAndVerifiesReceipt(t *testing.
 		"gh api repos/StatPan/gira/commits/head634/check-runs -X GET -f per_page=100 -f filter=all --paginate --slurp": {
 			[]byte(`{"check_runs":[{"status":"completed","conclusion":"success"}]}`),
 		},
-		"gh api repos/StatPan/gira/commits/head634/status": {[]byte(`{"statuses":[]}`)},
+		"gh api repos/StatPan/gira/commits/head634/status -X GET -f per_page=100 --paginate --slurp": {[]byte(`{"statuses":[]}`)},
 		"gh api repos/StatPan/gira/issues/597": {
 			[]byte(`{"number":597,"title":"Replacement delivery","state":"closed","labels":[]}`),
 			[]byte(`{"number":597,"title":"Replacement delivery","state":"closed","labels":[]}`),

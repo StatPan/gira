@@ -297,7 +297,7 @@ func workspaceFinishReadyReasons(status WorkStatusResult) []string {
 	if len(reasons) == 0 {
 		return nil
 	}
-	if status.ChecksStatus != "" && status.ChecksStatus != "passed" {
+	if status.ChecksStatus != "" && !checksStatusSatisfiesFinish(status.ChecksStatus) {
 		return nil
 	}
 	if status.ReviewStatus != "" && status.ReviewStatus != "approved" && status.ReviewStatus != "not_required" && status.ReviewStatus != "independent_recorded" {

@@ -23,7 +23,7 @@ func TestTicketChecksDetailJSONAndText(t *testing.T) {
 		"gh api repos/StatPan/gira/pulls/228":                      {[]byte(cliDetailPull("unstable"))},
 		"gh api repos/StatPan/gira/pulls/228/reviews --paginate":   {[]byte(cliDetailReviews)},
 		cliDetailChecksKey: {[]byte(`{"check_runs":[` + cliActionsCheck("Build", "in_progress", "", 100, 200) + `]}`)},
-		"gh api repos/StatPan/gira/commits/abc123/status": {[]byte(`{"statuses":[]}`)},
+		"gh api repos/StatPan/gira/commits/abc123/status -X GET -f per_page=100 --paginate --slurp": {[]byte(`{"statuses":[]}`)},
 		cliDetailRunKey:  {[]byte(cliDetailRunMeta), []byte(cliDetailRunMeta)},
 		cliDetailJobsKey: {[]byte(`{"jobs":[` + cliActionsJob(200, 100, 2, "in_progress", "Run tests") + `]}`)},
 	}}
@@ -49,7 +49,7 @@ func TestTicketChecksDetailJSONAndText(t *testing.T) {
 		"gh api repos/StatPan/gira/pulls/228":                      {[]byte(cliDetailPull("unstable"))},
 		"gh api repos/StatPan/gira/pulls/228/reviews --paginate":   {[]byte(cliDetailReviews)},
 		cliDetailChecksKey: {[]byte(`{"check_runs":[` + cliActionsCheck("Build", "in_progress", "", 100, 200) + `]}`)},
-		"gh api repos/StatPan/gira/commits/abc123/status": {[]byte(`{"statuses":[]}`)},
+		"gh api repos/StatPan/gira/commits/abc123/status -X GET -f per_page=100 --paginate --slurp": {[]byte(`{"statuses":[]}`)},
 		cliDetailRunKey:  {[]byte(cliDetailRunMeta), []byte(cliDetailRunMeta)},
 		cliDetailJobsKey: {[]byte(`{"jobs":[` + cliActionsJob(200, 100, 2, "in_progress", "Run tests") + `]}`)},
 	}
@@ -95,7 +95,7 @@ func TestTicketChecksDetailFailingShowsBoundedLogTail(t *testing.T) {
 			"gh api repos/StatPan/gira/pulls/228":                      {[]byte(cliDetailPull("unstable"))},
 			"gh api repos/StatPan/gira/pulls/228/reviews --paginate":   {[]byte(cliDetailReviews)},
 			cliDetailChecksKey: {[]byte(`{"check_runs":[` + cliActionsCheck("Build", "completed", "failure", 100, 200) + `]}`)},
-			"gh api repos/StatPan/gira/commits/abc123/status": {[]byte(`{"statuses":[]}`)},
+			"gh api repos/StatPan/gira/commits/abc123/status -X GET -f per_page=100 --paginate --slurp": {[]byte(`{"statuses":[]}`)},
 			cliDetailRunKey:  {[]byte(cliDetailRunMeta), []byte(cliDetailRunMeta)},
 			cliDetailJobsKey: {[]byte(`{"jobs":[` + failedJob + `]}`)},
 			logKey:           {[]byte(rawLog)},
@@ -154,7 +154,7 @@ func TestTicketWaitFailureAutoDetailContract(t *testing.T) {
 			"gh api repos/StatPan/gira/pulls/228":                      {[]byte(cliDetailPull("unstable"))},
 			"gh api repos/StatPan/gira/pulls/228/reviews --paginate":   {[]byte(cliDetailReviews)},
 			cliDetailChecksKey: {[]byte(`{"check_runs":[` + cliActionsCheck("Build", "completed", "failure", 100, 200) + `]}`)},
-			"gh api repos/StatPan/gira/commits/abc123/status": {[]byte(`{"statuses":[]}`)},
+			"gh api repos/StatPan/gira/commits/abc123/status -X GET -f per_page=100 --paginate --slurp": {[]byte(`{"statuses":[]}`)},
 			cliDetailRunKey:  {[]byte(cliDetailRunMeta), []byte(cliDetailRunMeta)},
 			cliDetailJobsKey: {[]byte(`{"jobs":[` + failedJob + `]}`)},
 			logKey:           {[]byte(rawLog)},
@@ -209,10 +209,10 @@ func TestTicketWaitDetailProgressSeparatesStreams(t *testing.T) {
 	ticketChecksNow = func() time.Time { return now }
 	ticketChecksSleep = func(d time.Duration) { now = now.Add(d) }
 	runner := &queueCLIRunner{outputs: map[string][][]byte{
-		"gh api repos/StatPan/gira/issues/227/timeline --paginate": repeatCLI(6, cliDetailTimeline),
-		"gh api repos/StatPan/gira/pulls/228":                      append(repeatCLI(5, cliDetailPull("unstable")), []byte(cliDetailPull("clean"))),
-		"gh api repos/StatPan/gira/pulls/228/reviews --paginate":   repeatCLI(6, cliDetailReviews),
-		"gh api repos/StatPan/gira/commits/abc123/status":          repeatCLI(6, `{"statuses":[]}`),
+		"gh api repos/StatPan/gira/issues/227/timeline --paginate":                                  repeatCLI(6, cliDetailTimeline),
+		"gh api repos/StatPan/gira/pulls/228":                                                       append(repeatCLI(5, cliDetailPull("unstable")), []byte(cliDetailPull("clean"))),
+		"gh api repos/StatPan/gira/pulls/228/reviews --paginate":                                    repeatCLI(6, cliDetailReviews),
+		"gh api repos/StatPan/gira/commits/abc123/status -X GET -f per_page=100 --paginate --slurp": repeatCLI(6, `{"statuses":[]}`),
 		cliDetailRunKey: repeatCLI(12, cliDetailRunMeta),
 		cliDetailChecksKey: {
 			[]byte(`{"check_runs":[` + cliActionsCheck("Build", "in_progress", "", 100, 200) + `]}`),

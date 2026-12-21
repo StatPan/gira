@@ -29,6 +29,25 @@ gira ticket finish TICKET --repo OWNER/REPO --expect-head FULL_SHA --dry-run --j
 gira ticket finish TICKET --repo OWNER/REPO --expect-head FULL_SHA --apply --json
 ```
 
+When the PR base branch has no required checks (or the repository plan does not
+offer branch protection), zero reported checks is normal and finish proceeds
+without a flag. If the required-check policy itself cannot be verified, finish
+fails closed unless the operator explicitly attests the zero-check state:
+
+```bash
+gira ticket finish TICKET --repo OWNER/REPO --allow-no-checks --dry-run --json
+gira ticket finish TICKET --repo OWNER/REPO --allow-no-checks --apply --json
+```
+
+`--allow-no-checks` only applies to zero reported checks under an unverified
+policy. It is ignored with a warning when checks are reported, and it never
+bypasses configured required checks, failing checks, pending checks, or
+unavailable check evidence. Attestation is effective only when the initial
+finish intake has zero reported checks and an unknown policy; it is not carried
+forward if refreshed evidence changes, and approval commands and next steps
+include the flag only when it was effective. The attestation is recorded in
+`checks.policy` and the finish receipt.
+
 The expected head is immutable for that invocation. Gira checks it at intake,
 after a checks refresh or Draft ready transition, immediately before merge,
 and in native merged-state readback. The merge request and rate-limit REST
@@ -64,7 +83,7 @@ Finish readiness is recomputed from GitHub evidence and Gira configuration.
 | Branch binding and branch trust | Gira lifecycle block plus Git/PR evidence |
 | Pull request state, draft state, base/head refs, mergeability | GitHub PR |
 | Closing reference | Linked PR body or GitHub closing reference evidence |
-| Checks | GitHub check runs/status rollups |
+| Checks | GitHub check runs/status rollups; for zero reported checks, classic branch protection and branch rulesets for the PR base branch |
 | Review state and policy | GitHub review decision/reviews plus finish-review policy read from the exact current PR base commit |
 | Acceptance criteria and telemetry | Ticket body/status report |
 | Finish receipt | GitHub issue comment after accepted apply |
@@ -126,12 +145,17 @@ Important nested fields:
 | `pull_request.base_sha` | Exact current base commit used to resolve finish-review policy and recorded-review bindings. |
 | `pull_request.merge_commit_sha` | Exact merge commit for a verified merged PR. |
 | `pull_request.closing_reference` | Whether the selected PR closes the ticket. |
-| `checks.status` | `passed`, `pending`, `failed`, `missing`, or equivalent normalized status. |
+| `checks.status` | `passed`, `pending`, `failed`, `not_required`, `missing`, or equivalent normalized status. `not_required` means zero checks were reported and the base branch's required-check policy confirms none are required (or zero checks was explicitly attested with `--allow-no-checks`). |
 | `checks.total` | Total check count. |
 | `checks.passing` | Passing check count. |
 | `checks.pending` | Pending check count. |
 | `checks.failing` | Failing check count. |
-| `checks.missing` | True when no check evidence is available. |
+| `checks.missing` | True when no check evidence is available and checks are not `not_required`. |
+| `checks.policy.state` | `no_required_checks`, `required_checks`, or `unknown` when zero checks triggered a base-branch policy lookup. |
+| `checks.policy.source` | `branch_protection`, `ruleset`, `branch_protection+ruleset` (both sources impose requirements or both confirm none), or `unavailable`. |
+| `checks.policy.required_checks` | Required check names found in branch protection or rulesets. |
+| `checks.policy.attested` | True when `--allow-no-checks` accepted zero checks under an unknown policy. |
+| `checks.policy.reason` | Stable lookup failure reason when state is `unknown`. |
 | `review.status` | Normalized review status. |
 | `review.decision` | Raw or normalized review decision. |
 | `review.policy.value` | Policy committed at the PR base SHA; local candidate configuration is never authoritative. |
@@ -150,7 +174,7 @@ The blocker list is intentionally compact and stable.
 | Blocker | Meaning |
 | --- | --- |
 | `missing_linked_pr` | No linked PR was found. |
-| `checks` | One or more checks failed. |
+| `checks` | One or more checks failed, check evidence is unavailable, zero checks were reported with required checks configured, or zero checks could not be verified. |
 | `checks_pending` | One or more checks are still running or queued. |
 | `draft` | The linked PR is still a draft. |
 | `review` | Review state blocks finish. |
@@ -183,6 +207,37 @@ taxonomy.
 
 Already-finished tickets may be reported ready when GitHub evidence already
 proves convergence.
+
+## Zero Reported Checks
+
+Checks are judged from the PR head. When zero checks are reported, finish reads
+both the PR base branch's classic branch protection (`required_status_checks`)
+and all pages of applicable repository rulesets (`required_status_checks` rules).
+Both sources are always consulted; a requirement found in either source wins
+over an error or malformed response from the other:
+
+- Confirmed none (both sources validly report no required status checks: an
+  unprotected branch with the explicit "Branch not protected" 404, a plan
+  without branch protection 403 upgrade response, or valid empty protection and
+  ruleset required-check lists): remove the `checks` blocker, report
+  `checks.status=not_required`, and record
+  `checks.policy.state=no_required_checks`.
+- Required checks configured but none reported: keep the `checks` blocker and
+  report `checks.policy.state=required_checks` with the combined required names
+  from both sources; next step says to push a commit or fix workflow triggers.
+  `--allow-no-checks` cannot bypass this.
+- Lookup uncertain when neither source reports a requirement (network/5xx/other
+  permission error including a generic 404, invalid or null/missing structural
+  fields, invalid rule parameters, or a missing base ref): fail closed with
+  `checks.policy.state=unknown` and a stable reason. A malformed or failed
+  response is never treated as "none required". `--allow-no-checks` may attest
+  the zero-check state in this case only, for that finish intake.
+
+Failing, pending, or unavailable check evidence always blocks, regardless of
+`--allow-no-checks`. Incomplete check-run or combined-status payloads and a
+missing `statusCheckRollup` field are treated as unavailable check evidence,
+not as zero checks. The finished receipt records the resolved policy and
+`attested=true` when an unknown policy was explicitly attested.
 
 When several PRs contain a closing reference, Gira resolves them conservatively:
 
@@ -252,6 +307,7 @@ The approval does not authorize:
 - additional flags not present in the approved argv;
 - raw `gh` merge or issue-close commands;
 - bypassing failed checks, pending checks, draft state, or review blockers.
+- `--allow-no-checks` when any check is reported, when required checks are configured, or when check evidence is unavailable.
 - actions that appear only after an intermediate mutation; Draft-to-ready and
   ready-to-merge require separate preview/apply cycles.
 

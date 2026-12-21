@@ -129,6 +129,7 @@ type WorkStatusResult struct {
 	PullRequest      *TicketStatusPullRequest  `json:"pull_request,omitempty"`
 	ChecksStatus     string                    `json:"checks_status,omitempty"`
 	Checks           []DevPRCheck              `json:"checks,omitempty"`
+	ChecksPolicy     *DevPRChecksPolicy        `json:"checks_policy,omitempty"`
 	ReviewStatus     string                    `json:"review_status,omitempty"`
 	ReviewPolicy     *FinishReviewPolicy       `json:"review_policy,omitempty"`
 	ReviewEvidence   *FinishReviewEvidence     `json:"review_evidence,omitempty"`
@@ -1247,6 +1248,7 @@ func workStatusFromIssueAndPRWithPreparedReview(repo RepoRef, issueNumber int, i
 		PullRequest:      ticketStatusPullRequest(prStatus),
 		ChecksStatus:     ticketStatusChecksStatus(prStatus),
 		Checks:           append([]DevPRCheck(nil), prStatus.Checks...),
+		ChecksPolicy:     cloneDevPRChecksPolicy(prStatus.ChecksPolicy),
 		ReviewStatus:     ticketStatusReviewStatusWithEvidence(prStatus, review),
 		ReviewPolicy:     reviewPolicyPtr(reviewPolicy),
 		ReviewEvidence:   review,
@@ -1350,6 +1352,9 @@ func ticketStatusPullRequest(pr DevPRStatusResult) *TicketStatusPullRequest {
 }
 
 func ticketStatusChecksStatus(pr DevPRStatusResult) string {
+	if len(pr.Checks) == 0 && devPRChecksPolicyAllowsNoChecks(pr.ChecksPolicy) {
+		return "not_required"
+	}
 	if len(pr.Checks) == 0 {
 		return "unknown"
 	}
@@ -1872,7 +1877,7 @@ func workStatusNextStep(result WorkStatusResult) string {
 		}
 		return "correct the linked PR base to the recorded ticket base, then rerun ticket status"
 	case "wait_for_checks":
-		return "wait for required checks to finish or fix failing checks"
+		return WorkStatusWaitForChecksNextStep(result)
 	case "merge_when_policy_allows":
 		return "merge when policy checks pass"
 	case "done":
@@ -1884,6 +1889,20 @@ func workStatusNextStep(result WorkStatusResult) string {
 	default:
 		return fmt.Sprintf("gira status --repo %s", result.Repo)
 	}
+}
+
+func WorkStatusWaitForChecksNextStep(status WorkStatusResult) string {
+	if len(status.Checks) == 0 && status.ChecksPolicy != nil {
+		switch status.ChecksPolicy.State {
+		case DevPRChecksPolicyRequired:
+			return "required checks are configured but none reported; push a commit or fix workflow triggers, then rerun ticket status"
+		case DevPRChecksPolicyUnknown:
+			if !status.ChecksPolicy.Attested {
+				return "verify whether the base branch requires checks; if none are required, rerun ticket finish with --allow-no-checks"
+			}
+		}
+	}
+	return "wait for required checks to finish or fix failing checks"
 }
 
 func correctPRBaseNextStep(repo RepoRef, prNumber int, base string) string {

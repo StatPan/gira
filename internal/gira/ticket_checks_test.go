@@ -15,7 +15,7 @@ func TestBuildTicketChecksReportShowsPendingChecks(t *testing.T) {
 		"gh api repos/StatPan/gira/commits/abc123/check-runs -X GET -f per_page=100 -f filter=all --paginate --slurp": {
 			[]byte(`{"check_runs":[{"name":"Build linux","status":"in_progress","conclusion":"","html_url":"https://example.test/check","app":{"name":"Go release"}}]}`),
 		},
-		"gh api repos/StatPan/gira/commits/abc123/status": {[]byte(`{"statuses":[]}`)},
+		"gh api repos/StatPan/gira/commits/abc123/status -X GET -f per_page=100 --paginate --slurp": {[]byte(`{"statuses":[]}`)},
 	}}
 
 	report, err := BuildTicketChecksReport(repo, 227, TicketChecksOptions{}, runner)
@@ -39,7 +39,7 @@ func TestBuildTicketChecksReportShowsSkippedAndNeutralStates(t *testing.T) {
 		"gh api repos/StatPan/gira/commits/abc123/check-runs -X GET -f per_page=100 -f filter=all --paginate --slurp": {
 			[]byte(`{"check_runs":[{"name":"Publish npm wrapper","status":"completed","conclusion":"skipped","html_url":"https://example.test/skipped","app":{"name":"Release"}},{"name":"Docs preview","status":"completed","conclusion":"neutral","html_url":"https://example.test/neutral","app":{"name":"Release"}}]}`),
 		},
-		"gh api repos/StatPan/gira/commits/abc123/status": {[]byte(`{"statuses":[]}`)},
+		"gh api repos/StatPan/gira/commits/abc123/status -X GET -f per_page=100 --paginate --slurp": {[]byte(`{"statuses":[]}`)},
 	}}
 
 	report, err := BuildTicketChecksReport(repo, 227, TicketChecksOptions{}, runner)
@@ -84,7 +84,7 @@ func TestBuildTicketChecksReportWaitsUntilChecksPass(t *testing.T) {
 			[]byte(`{"check_runs":[{"name":"Build linux","status":"in_progress","conclusion":"","app":{"name":"Go release"}}]}`),
 			[]byte(`{"check_runs":[{"name":"Build linux","status":"completed","conclusion":"success","app":{"name":"Go release"}}]}`),
 		},
-		"gh api repos/StatPan/gira/commits/abc123/status": {
+		"gh api repos/StatPan/gira/commits/abc123/status -X GET -f per_page=100 --paginate --slurp": {
 			[]byte(`{"statuses":[]}`),
 			[]byte(`{"statuses":[]}`),
 		},

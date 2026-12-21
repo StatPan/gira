@@ -23,6 +23,11 @@ type recordedFinishLifecycleSnapshot struct {
 	CheckRunStatus    string
 	CheckConclusion   string
 	ChecksUnavailable bool
+	ZeroChecks        bool
+	ProtectionBody    string
+	ProtectionError   string
+	RulesBody         string
+	RulesError        string
 	Reviews           []finishReview
 }
 
@@ -30,20 +35,21 @@ type recordedFinishLifecycleSnapshot struct {
 // keeping GitHub responses deterministic. Tests may change revalidation to
 // model evidence changing between the initial read and the guarded merge.
 type recordedFinishLifecycleRunner struct {
-	root           string
-	initial        recordedFinishLifecycleSnapshot
-	revalidation   recordedFinishLifecycleSnapshot
-	issueState     string
-	issueLabels    []string
-	merged         bool
-	pullReads      int
-	policyReads    int
-	rawReviewReads int
-	receiptReads   int
-	calls          []string
-	mergeCalls     []string
-	mutations      []string
-	mu             sync.Mutex
+	root                string
+	initial             recordedFinishLifecycleSnapshot
+	revalidation        recordedFinishLifecycleSnapshot
+	issueState          string
+	issueLabels         []string
+	merged              bool
+	mergeTransportError error
+	pullReads           int
+	policyReads         int
+	rawReviewReads      int
+	receiptReads        int
+	calls               []string
+	mergeCalls          []string
+	mutations           []string
+	mu                  sync.Mutex
 }
 
 func newRecordedFinishLifecycleRunner(t *testing.T) *recordedFinishLifecycleRunner {
@@ -131,9 +137,27 @@ func (r *recordedFinishLifecycleRunner) Run(name string, args ...string) ([]byte
 		return r.reviewsResponse(true)
 	case strings.HasPrefix(key, "gh api repos/StatPan/gira/branches/") && strings.HasSuffix(key, "/protection/required_pull_request_reviews"):
 		return []byte(`{}`), nil
+	case key == "gh api repos/StatPan/gira/branches/"+r.initial.BaseRef+"/protection":
+		snapshot := r.activeSnapshot()
+		if snapshot.ProtectionError != "" {
+			return nil, fmt.Errorf("%s", snapshot.ProtectionError)
+		}
+		if snapshot.ProtectionBody != "" {
+			return []byte(snapshot.ProtectionBody), nil
+		}
+		return nil, fmt.Errorf("gh: Branch not protected (HTTP 404)")
+	case key == "gh api repos/StatPan/gira/rules/branches/"+r.initial.BaseRef+" -X GET -f per_page=100 --paginate --slurp":
+		snapshot := r.activeSnapshot()
+		if snapshot.RulesError != "" {
+			return nil, fmt.Errorf("%s", snapshot.RulesError)
+		}
+		if snapshot.RulesBody != "" {
+			return []byte(snapshot.RulesBody), nil
+		}
+		return []byte(`[[]]`), nil
 	case strings.Contains(key, "/check-runs -X GET "):
 		return r.checkRunsResponse()
-	case strings.HasPrefix(key, "gh api repos/StatPan/gira/commits/") && strings.HasSuffix(key, "/status"):
+	case strings.HasPrefix(key, "gh api repos/StatPan/gira/commits/") && strings.Contains(key, "/status "):
 		return []byte(`{"statuses":[]}`), nil
 	case strings.HasPrefix(key, "gh api repos/StatPan/gira/contents/.gira/config.yaml --method GET -f ref="):
 		r.policyReads++
@@ -146,6 +170,9 @@ func (r *recordedFinishLifecycleRunner) Run(name string, args ...string) ([]byte
 		r.mergeCalls = append(r.mergeCalls, key)
 		r.mutations = append(r.mutations, key)
 		r.merged = true
+		if r.mergeTransportError != nil {
+			return nil, r.mergeTransportError
+		}
 		return nil, nil
 	case key == "gh pr ready 220 --repo StatPan/gira":
 		r.mutations = append(r.mutations, key)
@@ -207,6 +234,9 @@ func (r *recordedFinishLifecycleRunner) checkRunsResponse() ([]byte, error) {
 	snapshot := r.activeSnapshot()
 	if snapshot.ChecksUnavailable {
 		return nil, fmt.Errorf("check-runs API unavailable")
+	}
+	if snapshot.ZeroChecks {
+		return []byte(`[{"check_runs":[]}]`), nil
 	}
 	check := map[string]string{"name": "CI", "status": snapshot.CheckRunStatus, "conclusion": snapshot.CheckConclusion}
 	return json.Marshal([]map[string]any{{"check_runs": []map[string]string{check}}})
@@ -286,4 +316,106 @@ func TestFinishWorkWithOptionsNormalizesVerifiedReviewBlocker(t *testing.T) {
 			t.Fatalf("native approval did not reach the guarded full finish: result=%+v mergeCalls=%v", result, runner.mergeCalls)
 		}
 	})
+}
+
+func TestFinishRecordedIndependentRevalidatesZeroChecksAttestation(t *testing.T) {
+	repo := RepoRef{Owner: "StatPan", Name: "gira"}
+
+	t.Run("attested zero checks remain authorized on merge revalidation", func(t *testing.T) {
+		runner := newRecordedFinishLifecycleRunner(t)
+		for _, snapshot := range []*recordedFinishLifecycleSnapshot{&runner.initial, &runner.revalidation} {
+			snapshot.ZeroChecks = true
+			snapshot.ProtectionError = "gh: Server Error (HTTP 503)"
+			snapshot.RulesBody = `[[]]`
+		}
+		result, err := FinishWorkWithOptions(repo, 219, false, 0, WorkFinishOptions{AllowNoChecks: true}, runner)
+		if err != nil {
+			t.Fatalf("FinishWorkWithOptions error: %v; result=%+v calls=%v", err, result, runner.calls)
+		}
+		if !result.Merged || result.MergeRequestStatus != "accepted_native_verified" || len(runner.mergeCalls) != 1 {
+			t.Fatalf("attested recorded-review finish did not merge once: result=%+v mergeCalls=%v", result, runner.mergeCalls)
+		}
+		if !result.AllowNoChecks || result.ChecksPolicy == nil || result.ChecksPolicy.State != DevPRChecksPolicyUnknown || !result.ChecksPolicy.Attested {
+			t.Fatalf("effective attestation missing from result: allow=%t policy=%+v", result.AllowNoChecks, result.ChecksPolicy)
+		}
+		if !strings.Contains(result.Receipt.RenderedBody, "policy=unknown attested=true") {
+			t.Fatalf("receipt missing attestation evidence: %s", result.Receipt.RenderedBody)
+		}
+		if !finishActionStatus(result.Actions, "checks:attest_no_checks", "observed") {
+			t.Fatalf("missing attestation action: %+v", result.Actions)
+		}
+	})
+
+	t.Run("newly discovered required checks block revalidation despite requested flag", func(t *testing.T) {
+		runner := newRecordedFinishLifecycleRunner(t)
+		runner.initial.ZeroChecks = true
+		runner.initial.ProtectionError = "gh: Server Error (HTTP 503)"
+		runner.initial.RulesBody = `[[]]`
+		runner.revalidation.ZeroChecks = true
+		runner.revalidation.ProtectionBody = `{"required_status_checks":{"contexts":["ci"],"checks":[{"context":"ci"}]}}`
+		runner.revalidation.RulesBody = `[[]]`
+		result, err := FinishWorkWithOptions(repo, 219, false, 0, WorkFinishOptions{AllowNoChecks: true}, runner)
+		if err == nil || !strings.Contains(err.Error(), "checks") {
+			t.Fatalf("expected revalidation error for required checks, got %v; result=%+v", err, result)
+		}
+		if result.Merged || len(runner.mergeCalls) != 0 {
+			t.Fatalf("required checks must not merge: merged=%t mergeCalls=%v", result.Merged, runner.mergeCalls)
+		}
+		if result.HeadConstraint == nil || result.HeadConstraint.State != "review_revalidation_failed" {
+			t.Fatalf("head constraint state = %+v", result.HeadConstraint)
+		}
+		if result.ChecksPolicy == nil || result.ChecksPolicy.State != DevPRChecksPolicyRequired || result.ChecksPolicy.Attested || result.AllowNoChecks {
+			t.Fatalf("required checks must remain unattested: allow=%t policy=%+v", result.AllowNoChecks, result.ChecksPolicy)
+		}
+	})
+
+	t.Run("refreshed reported checks clear intake attestation and receipt state", func(t *testing.T) {
+		runner := newRecordedFinishLifecycleRunner(t)
+		runner.initial.ZeroChecks = true
+		runner.initial.ProtectionError = "gh: Server Error (HTTP 503)"
+		runner.initial.RulesBody = `[[]]`
+		runner.revalidation.ZeroChecks = false
+		runner.revalidation.CheckRunStatus = "completed"
+		runner.revalidation.CheckConclusion = "success"
+		result, err := FinishWorkWithOptions(repo, 219, false, 0, WorkFinishOptions{AllowNoChecks: true}, runner)
+		if err != nil {
+			t.Fatalf("FinishWorkWithOptions error: %v; result=%+v calls=%v", err, result, runner.calls)
+		}
+		if !result.Merged || len(runner.mergeCalls) != 1 {
+			t.Fatalf("fresh passing checks should still merge once: result=%+v mergeCalls=%v", result, runner.mergeCalls)
+		}
+		if result.AllowNoChecks || result.ChecksPolicy != nil {
+			t.Fatalf("refreshed reported checks must clear attestation: allow=%t policy=%+v", result.AllowNoChecks, result.ChecksPolicy)
+		}
+		if result.Readiness.Checks.Status != "passed" || result.Readiness.Checks.Total != 1 || result.Readiness.Checks.Policy != nil {
+			t.Fatalf("readiness checks must reflect refreshed evidence: %+v", result.Readiness.Checks)
+		}
+		if strings.Contains(result.Receipt.RenderedBody, "attested=true") || !strings.Contains(result.Receipt.RenderedBody, "- Checks: passed total=1 passing=1 pending=0 failing=0\n") {
+			t.Fatalf("receipt must reflect fresh checks without attestation:\n%s", result.Receipt.RenderedBody)
+		}
+	})
+	t.Run("transport failure after refreshed merge reconciles with fresh evidence", func(t *testing.T) {
+		runner := newRecordedFinishLifecycleRunner(t)
+		runner.initial.ZeroChecks = true
+		runner.initial.ProtectionError = "gh: Server Error (HTTP 503)"
+		runner.initial.RulesBody = `[[]]`
+		runner.revalidation.ZeroChecks = false
+		runner.revalidation.CheckRunStatus = "completed"
+		runner.revalidation.CheckConclusion = "success"
+		runner.mergeTransportError = fmt.Errorf("read tcp: connection reset by peer")
+		result, err := FinishWorkWithOptions(repo, 219, false, 0, WorkFinishOptions{AllowNoChecks: true}, runner)
+		if err != nil {
+			t.Fatalf("FinishWorkWithOptions error: %v; result=%+v calls=%v", err, result, runner.calls)
+		}
+		if !result.Merged || result.MergeRequestStatus != "ambiguous_native_verified" || len(runner.mergeCalls) != 1 {
+			t.Fatalf("transport failure after remote merge should reconcile: result=%+v mergeCalls=%v", result, runner.mergeCalls)
+		}
+		if result.AllowNoChecks || result.ChecksPolicy != nil {
+			t.Fatalf("reconciled fresh checks must clear attestation: allow=%t policy=%+v", result.AllowNoChecks, result.ChecksPolicy)
+		}
+		if !strings.Contains(result.Receipt.RenderedBody, "- Checks: passed total=1 passing=1 pending=0 failing=0\n") || strings.Contains(result.Receipt.RenderedBody, "attested=true") {
+			t.Fatalf("reconciled receipt must reflect fresh passing checks:\n%s", result.Receipt.RenderedBody)
+		}
+	})
+
 }

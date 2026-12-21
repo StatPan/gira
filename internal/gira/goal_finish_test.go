@@ -362,3 +362,74 @@ func goalFinishActionDetail(actions []GoalFinishAction, action string) string {
 	}
 	return ""
 }
+
+func TestBuildGoalFinishReportAcceptsZeroCheckFinishReceiptForMergedChild(t *testing.T) {
+	repo := RepoRef{Owner: "StatPan", Name: "gira"}
+	head := "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	mergedZeroChecks := `[{"number":202,"title":"Child PR","body":"Closes #101","state":"MERGED","url":"https://github.com/StatPan/gira/pull/202","reviewDecision":"APPROVED","isDraft":false,"mergeStateStatus":"CLEAN","headRefName":"issue-101-child","baseRefName":"main","headRefOid":"` + head + `","statusCheckRollup":[]}]`
+	receiptComment := func(prNumber string, receiptHead string, checksLine string) string {
+		return `{"comments":[{"body":"## Finish Receipt\n\n- Schema: finish-receipt/v1\n- Linked PR: #` + prNumber + ` state=MERGED merged=true head=` + receiptHead + ` merge_commit=cccccccccccccccccccccccccccccccccccccccc closing_reference=true\n- Checks: ` + checksLine + `"}]}`
+	}
+	tests := []struct {
+		name            string
+		childComments   string
+		wantChecksKnown bool
+	}{
+		{
+			name:            "confirmed no required checks",
+			childComments:   receiptComment("202", head, "not_required total=0 passing=0 pending=0 failing=0 policy=no_required_checks"),
+			wantChecksKnown: true,
+		},
+		{
+			name:            "attested unknown policy",
+			childComments:   receiptComment("202", head, "not_required total=0 passing=0 pending=0 failing=0 policy=unknown attested=true"),
+			wantChecksKnown: true,
+		},
+		{
+			name:            "stale receipt for another head does not bind",
+			childComments:   receiptComment("202", "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "not_required total=0 passing=0 pending=0 failing=0 policy=no_required_checks"),
+			wantChecksKnown: false,
+		},
+		{
+			name:            "stale receipt for another PR does not bind",
+			childComments:   receiptComment("201", head, "not_required total=0 passing=0 pending=0 failing=0 policy=no_required_checks"),
+			wantChecksKnown: false,
+		},
+		{
+			name:            "receipt without verified policy does not suppress unknown checks",
+			childComments:   receiptComment("202", head, "not_required total=0 passing=0 pending=0 failing=0"),
+			wantChecksKnown: false,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			runner := goalFinishRunner(tt.childComments, mergedZeroChecks, goalFinishChildIssue("closed", "status:done"))
+			report, err := BuildGoalFinishReport(GoalFinishInput{Repo: repo, Goal: 100, DryRun: true}, runner)
+			if err != nil {
+				t.Fatalf("BuildGoalFinishReport error: %v", err)
+			}
+			if len(report.Readiness.Children) != 1 {
+				t.Fatalf("expected one child evidence item: %+v", report.Readiness.Children)
+			}
+			child := report.Readiness.Children[0]
+			if tt.wantChecksKnown {
+				if !report.Readiness.Ready || report.Readiness.TerminalRecommendation != "done" {
+					t.Fatalf("bound zero-check finish receipt should satisfy parent goal finish: %+v", report.Readiness)
+				}
+				if containsString(report.Readiness.Blockers, "child_101_checks_unknown") {
+					t.Fatalf("verified checks not_required receipt should suppress checks_unknown: %+v", report.Readiness.Blockers)
+				}
+				if !child.ReceiptPresent || !child.ChecksNotRequired || child.PlanningOnly || !containsString(child.Evidence, "checks_not_required") {
+					t.Fatalf("normal finish receipt should carry verified checks_not_required evidence: %+v", child)
+				}
+			} else {
+				if report.Readiness.Ready || !containsString(report.Readiness.Blockers, "child_101_checks_unknown") {
+					t.Fatalf("unbound receipt must not suppress checks_unknown: %+v", report.Readiness)
+				}
+				if child.ChecksNotRequired || containsString(child.Evidence, "checks_not_required") {
+					t.Fatalf("unbound receipt must not expose checks_not_required: %+v", child)
+				}
+			}
+		})
+	}
+}

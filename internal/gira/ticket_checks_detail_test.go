@@ -689,7 +689,7 @@ func detailRunner(snapshots int, pull string, checkRuns []string, jobs []string,
 		"gh api repos/StatPan/gira/pulls/228":                      repeatPayload(snapshots, pull),
 		"gh api repos/StatPan/gira/pulls/228/reviews --paginate":   repeatPayload(snapshots, detailReviews),
 		detailChecksKey: repeatPayload(snapshots, checkRuns[0]),
-		"gh api repos/StatPan/gira/commits/abc123/status": repeatPayload(snapshots, detailStatus),
+		"gh api repos/StatPan/gira/commits/abc123/status -X GET -f per_page=100 --paginate --slurp": repeatPayload(snapshots, detailStatus),
 		detailRunKey: repeatPayload(snapshots*2, detailRunMeta),
 	}
 	if len(checkRuns) > 0 {

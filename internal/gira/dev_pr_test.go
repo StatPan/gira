@@ -90,7 +90,7 @@ func TestDevPRStatusClosingReferenceBoundaries(t *testing.T) {
 		"gh api repos/StatPan/gira/pulls/1464/reviews --paginate":                                                       []byte(`[]`),
 		"gh api repos/StatPan/gira/branches/main/protection/required_pull_request_reviews":                              []byte(`{"required_approving_review_count":1}`),
 		"gh api repos/StatPan/gira/commits/head1464/check-runs -X GET -f per_page=100 -f filter=all --paginate --slurp": []byte(`{"check_runs":[{"name":"test","status":"queued","conclusion":""}]}`),
-		"gh api repos/StatPan/gira/commits/head1464/status":                                                             []byte(`{"statuses":[]}`),
+		"gh api repos/StatPan/gira/commits/head1464/status -X GET -f per_page=100 --paginate --slurp":                   []byte(`{"statuses":[]}`),
 	}}
 	status, err := DevPRStatus(repo, 1462, runner)
 	if err != nil {
@@ -151,7 +151,7 @@ func TestDevPRStatusBlocked(t *testing.T) {
 		"gh api repos/StatPan/gira/pulls/99/reviews --paginate":                                                       []byte(`[]`),
 		"gh api repos/StatPan/gira/branches/main/protection/required_pull_request_reviews":                            []byte(`{"required_approving_review_count":1}`),
 		"gh api repos/StatPan/gira/commits/abc123/check-runs -X GET -f per_page=100 -f filter=all --paginate --slurp": []byte(`{"check_runs":[{"conclusion":"success","status":"completed"}]}`),
-		"gh api repos/StatPan/gira/commits/abc123/status":                                                             []byte(`{"statuses":[]}`),
+		"gh api repos/StatPan/gira/commits/abc123/status -X GET -f per_page=100 --paginate --slurp":                   []byte(`{"statuses":[]}`),
 	}}
 	result, err := DevPRStatus(repo, 60, runner)
 	if err != nil {
@@ -185,7 +185,7 @@ func TestDevPRStatusUsesRESTFirstLinkedPRSnapshot(t *testing.T) {
 		}`),
 		"gh api repos/StatPan/gira/pulls/99/reviews --paginate":                                                       []byte(`[{"state":"APPROVED","submitted_at":"2026-06-18T09:00:00Z"}]`),
 		"gh api repos/StatPan/gira/commits/abc123/check-runs -X GET -f per_page=100 -f filter=all --paginate --slurp": []byte(`{"check_runs":[{"name":"test","status":"completed","conclusion":"success","html_url":"https://ci.example","app":{"name":"GitHub Actions"}}]}`),
-		"gh api repos/StatPan/gira/commits/abc123/status":                                                             []byte(`{"statuses":[]}`),
+		"gh api repos/StatPan/gira/commits/abc123/status -X GET -f per_page=100 --paginate --slurp":                   []byte(`{"statuses":[]}`),
 	}, calls: &calls}
 	result, err := DevPRStatus(repo, 60, runner)
 	if err != nil {
@@ -240,14 +240,14 @@ func TestTicketStatusAndFinishUseCurrentRerunChecks(t *testing.T) {
 	repo := RepoRef{Owner: "StatPan", Name: "gira"}
 	const baseSHA = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
 	outputs := map[string][]byte{
-		"gh api repos/StatPan/gira/issues/219":                                                []byte(`{"number":219,"title":"Finish","state":"open","labels":[{"name":"status:in-review"}]}`),
-		"gh api repos/StatPan/gira/issues/219/timeline --paginate":                            []byte(`[{"source":{"issue":{"number":220,"pull_request":{"url":"https://api.github.com/repos/StatPan/gira/pulls/220"}}}}]`),
-		"gh api repos/StatPan/gira/pulls/220":                                                 []byte(`{"number":220,"body":"Closes #219","state":"open","html_url":"https://github.com/StatPan/gira/pull/220","mergeable_state":"clean","head":{"ref":"issue-219-finish","sha":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},"base":{"ref":"main","sha":"` + baseSHA + `"}}`),
-		"gh api repos/StatPan/gira/contents/.gira/config.yaml --method GET -f ref=" + baseSHA: githubContentsFile(".gira/config.yaml", "repo: StatPan/gira\nfinish_review_policy: required\nprofiles:\n  default:\n    labels: []\n"),
-		"gh api repos/StatPan/gira/pulls/220/reviews --paginate":                              []byte(`[{"state":"APPROVED","submitted_at":"2026-09-26T09:00:00Z"}]`),
-		"gh api repos/StatPan/gira/pulls/220/reviews --paginate --slurp":                      []byte(`[[{"state":"APPROVED","commit_id":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}]]`),
-		"gh api repos/StatPan/gira/actions/runs/100":                                          []byte(`{"workflow_id":42,"head_sha":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}`),
-		"gh api repos/StatPan/gira/commits/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/status":   []byte(`{"statuses":[]}`),
+		"gh api repos/StatPan/gira/issues/219":                                                                                        []byte(`{"number":219,"title":"Finish","state":"open","labels":[{"name":"status:in-review"}]}`),
+		"gh api repos/StatPan/gira/issues/219/timeline --paginate":                                                                    []byte(`[{"source":{"issue":{"number":220,"pull_request":{"url":"https://api.github.com/repos/StatPan/gira/pulls/220"}}}}]`),
+		"gh api repos/StatPan/gira/pulls/220":                                                                                         []byte(`{"number":220,"body":"Closes #219","state":"open","html_url":"https://github.com/StatPan/gira/pull/220","mergeable_state":"clean","head":{"ref":"issue-219-finish","sha":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},"base":{"ref":"main","sha":"` + baseSHA + `"}}`),
+		"gh api repos/StatPan/gira/contents/.gira/config.yaml --method GET -f ref=" + baseSHA:                                         githubContentsFile(".gira/config.yaml", "repo: StatPan/gira\nfinish_review_policy: required\nprofiles:\n  default:\n    labels: []\n"),
+		"gh api repos/StatPan/gira/pulls/220/reviews --paginate":                                                                      []byte(`[{"state":"APPROVED","submitted_at":"2026-09-26T09:00:00Z"}]`),
+		"gh api repos/StatPan/gira/pulls/220/reviews --paginate --slurp":                                                              []byte(`[[{"state":"APPROVED","commit_id":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}]]`),
+		"gh api repos/StatPan/gira/actions/runs/100":                                                                                  []byte(`{"workflow_id":42,"head_sha":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}`),
+		"gh api repos/StatPan/gira/commits/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/status -X GET -f per_page=100 --paginate --slurp": []byte(`{"statuses":[]}`),
 	}
 	var runs strings.Builder
 	runs.WriteString(`{"check_runs":[`)
@@ -421,7 +421,7 @@ func TestDevPRStatusTrustsExactRecordedWorkBranch(t *testing.T) {
 		"gh api repos/StatPan/gira/pulls/99":                                                                          []byte(`{"number":99,"body":"Closes #60","state":"open","html_url":"u","mergeable_state":"clean","head":{"ref":"feat/i60-a2a-unary-adapter","sha":"abc123"},"base":{"ref":"dev"}}`),
 		"gh api repos/StatPan/gira/pulls/99/reviews --paginate":                                                       []byte(`[]`),
 		"gh api repos/StatPan/gira/commits/abc123/check-runs -X GET -f per_page=100 -f filter=all --paginate --slurp": []byte(`{"check_runs":[]}`),
-		"gh api repos/StatPan/gira/commits/abc123/status":                                                             []byte(`{"statuses":[]}`),
+		"gh api repos/StatPan/gira/commits/abc123/status -X GET -f per_page=100 --paginate --slurp":                   []byte(`{"statuses":[]}`),
 	}}
 
 	result, err := DevPRStatus(repo, 60, runner)
@@ -458,7 +458,7 @@ func TestDevPRStatusPreservesReplacementPRBeforeAndAfterMerge(t *testing.T) {
 			]`),
 			"gh api repos/StatPan/gira/pulls/634/reviews --paginate":                                                       []byte(`[{"state":"APPROVED","submitted_at":"2026-07-18T09:00:00Z"}]`),
 			"gh api repos/StatPan/gira/commits/head634/check-runs -X GET -f per_page=100 -f filter=all --paginate --slurp": []byte(`{"check_runs":[{"status":"completed","conclusion":"success"}]}`),
-			"gh api repos/StatPan/gira/commits/head634/status":                                                             []byte(`{"statuses":[]}`),
+			"gh api repos/StatPan/gira/commits/head634/status -X GET -f per_page=100 --paginate --slurp":                   []byte(`{"statuses":[]}`),
 		},
 		queues: map[string][]devPRRunResult{
 			"gh api repos/StatPan/gira/pulls/599": {
@@ -539,7 +539,7 @@ func TestDevPRStatusRESTFirstMapsPendingChecks(t *testing.T) {
 		}`),
 		"gh api repos/StatPan/gira/pulls/99/reviews --paginate":                                                       []byte(`[]`),
 		"gh api repos/StatPan/gira/commits/abc123/check-runs -X GET -f per_page=100 -f filter=all --paginate --slurp": []byte(`{"check_runs":[{"name":"test","status":"queued","conclusion":""}]}`),
-		"gh api repos/StatPan/gira/commits/abc123/status":                                                             []byte(`{"statuses":[]}`),
+		"gh api repos/StatPan/gira/commits/abc123/status -X GET -f per_page=100 --paginate --slurp":                   []byte(`{"statuses":[]}`),
 	}}
 	result, err := DevPRStatus(repo, 60, runner)
 	if err != nil {
@@ -603,9 +603,9 @@ func TestDevPRStatusFailsClosedWhenChecksAreUnavailable(t *testing.T) {
 		"gh api repos/StatPan/gira/issues/60/timeline --paginate": []byte(`[
 			{"event":"cross-referenced","source":{"issue":{"number":99,"body":"Closes #60","pull_request":{"url":"https://api.github.com/repos/StatPan/gira/pulls/99"}}}}
 		]`),
-		"gh api repos/StatPan/gira/pulls/99":                    []byte(`{"number":99,"body":"Closes #60","state":"open","html_url":"u","mergeable_state":"clean","head":{"ref":"issue-60-checks","sha":"abc123"},"base":{"ref":"main"}}`),
-		"gh api repos/StatPan/gira/pulls/99/reviews --paginate": []byte(`[]`),
-		"gh api repos/StatPan/gira/commits/abc123/status":       []byte(`{"statuses":[{"context":"commit-status","state":"success"}]}`),
+		"gh api repos/StatPan/gira/pulls/99":                                                        []byte(`{"number":99,"body":"Closes #60","state":"open","html_url":"u","mergeable_state":"clean","head":{"ref":"issue-60-checks","sha":"abc123"},"base":{"ref":"main"}}`),
+		"gh api repos/StatPan/gira/pulls/99/reviews --paginate":                                     []byte(`[]`),
+		"gh api repos/StatPan/gira/commits/abc123/status -X GET -f per_page=100 --paginate --slurp": []byte(`{"statuses":[{"context":"commit-status","state":"success"}]}`),
 	}, errs: map[string]error{
 		"gh api repos/StatPan/gira/commits/abc123/check-runs -X GET -f per_page=100 -f filter=all --paginate --slurp": fmt.Errorf("check-runs unavailable"),
 	}}
@@ -628,7 +628,7 @@ func TestDevPRStatusAllowsExplicitlySkippedChecks(t *testing.T) {
 		"gh api repos/StatPan/gira/pulls/99":                                                                          []byte(`{"number":99,"body":"Closes #60","state":"open","html_url":"u","mergeable_state":"clean","head":{"ref":"issue-60-checks","sha":"abc123"},"base":{"ref":"main"}}`),
 		"gh api repos/StatPan/gira/pulls/99/reviews --paginate":                                                       []byte(`[]`),
 		"gh api repos/StatPan/gira/commits/abc123/check-runs -X GET -f per_page=100 -f filter=all --paginate --slurp": []byte(`{"check_runs":[{"name":"release","status":"completed","conclusion":"skipped"},{"name":"docs","status":"completed","conclusion":"neutral"}]}`),
-		"gh api repos/StatPan/gira/commits/abc123/status":                                                             []byte(`{"statuses":[]}`),
+		"gh api repos/StatPan/gira/commits/abc123/status -X GET -f per_page=100 --paginate --slurp":                   []byte(`{"statuses":[]}`),
 	}}
 
 	result, err := DevPRStatus(repo, 60, runner)
@@ -684,7 +684,7 @@ func TestDevPRStatusUsesRESTSearchFallbackWhenTimelineUnavailable(t *testing.T) 
 		}`),
 		"gh api repos/StatPan/gira/pulls/99/reviews --paginate":                                                       []byte(`[{"state":"APPROVED","submitted_at":"2026-06-18T09:00:00Z"}]`),
 		"gh api repos/StatPan/gira/commits/abc123/check-runs -X GET -f per_page=100 -f filter=all --paginate --slurp": []byte(`{"check_runs":[{"name":"test","status":"completed","conclusion":"success"}]}`),
-		"gh api repos/StatPan/gira/commits/abc123/status":                                                             []byte(`{"statuses":[]}`),
+		"gh api repos/StatPan/gira/commits/abc123/status -X GET -f per_page=100 --paginate --slurp":                   []byte(`{"statuses":[]}`),
 	}, errs: map[string]error{
 		"gh api repos/StatPan/gira/issues/60/timeline --paginate": fmt.Errorf("timeline unavailable"),
 	}, calls: &calls}

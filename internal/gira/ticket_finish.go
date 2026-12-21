@@ -612,6 +612,9 @@ func FinishWorkWithOptions(repo RepoRef, issueNumber int, dryRun bool, wait time
 			result.PRState = status.State
 			result.AllowNoChecks = devPRChecksPolicyAttested(status.ChecksPolicy)
 		} else if err := mergeErr; err != nil {
+			status = freshStatus
+			result.PRState = status.State
+			result.AllowNoChecks = devPRChecksPolicyAttested(status.ChecksPolicy)
 			var requestErr *finishMergeRequestError
 			if errors.As(err, &requestErr) {
 				current, verified, reconcileErr := reconcileFinishMergeRequestFailure(repo, issueNumber, initialStatus, result.HeadConstraint.ExpectedHeadSHA, status, runner, &result, err)

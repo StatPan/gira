@@ -230,7 +230,7 @@ func (r *recordedReviewLifecycleRunner) Run(name string, args ...string) ([]byte
 		return nil, fmt.Errorf("HTTP 404: branch protection is not configured")
 	case strings.HasPrefix(key, "gh api repos/StatPan/gira/commits/") && strings.Contains(key, "/check-runs "):
 		return []byte(`{"check_runs":[{"status":"completed","conclusion":"success"}]}`), nil
-	case strings.HasPrefix(key, "gh api repos/StatPan/gira/commits/") && strings.HasSuffix(key, "/status"):
+	case strings.HasPrefix(key, "gh api repos/StatPan/gira/commits/") && strings.Contains(key, "/status "):
 		return []byte(`{"statuses":[{"state":"success"}]}`), nil
 	case strings.HasPrefix(key, "gh api repos/StatPan/gira/contents/.gira/config.yaml --method GET -f ref="):
 		return githubContentsFile(".gira/config.yaml", recordedPolicyYAML()), nil

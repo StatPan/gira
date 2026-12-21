@@ -1035,11 +1035,11 @@ func restStatusesForCommit(repo RepoRef, headSHA string, runner CommandRunner) [
 }
 
 func restStatusesForCommitWithAvailability(repo RepoRef, headSHA string, runner CommandRunner) ([]DevPRCheck, bool) {
-	out, err := runner.Run("gh", "api", fmt.Sprintf("repos/%s/commits/%s/status", repo.FullName(), headSHA))
+	out, err := runner.Run("gh", "api", fmt.Sprintf("repos/%s/commits/%s/status", repo.FullName(), headSHA), "-X", "GET", "-f", "per_page=100", "--paginate", "--slurp")
 	if err != nil {
 		return nil, false
 	}
-	payload, ok := parseCombinedStatusPayload(out)
+	payload, ok := parseCombinedStatusPages(out)
 	if !ok {
 		return nil, false
 	}
@@ -1057,64 +1057,140 @@ func restStatusesForCommitWithAvailability(repo RepoRef, headSHA string, runner 
 	return checks, true
 }
 
-func parseCombinedStatusPayload(out []byte) (restCombinedStatus, bool) {
+func parseCombinedStatusPages(out []byte) (restCombinedStatus, bool) {
 	trimmed := bytes.TrimSpace(out)
-	if len(trimmed) == 0 || trimmed[0] != '{' {
+	if len(trimmed) == 0 {
 		return restCombinedStatus{}, false
 	}
-	var root map[string]json.RawMessage
-	if json.Unmarshal(trimmed, &root) != nil {
-		return restCombinedStatus{}, false
-	}
-	statusesRaw, ok := root["statuses"]
-	if !ok {
-		return restCombinedStatus{}, false
-	}
-	statusesTrim := bytes.TrimSpace(statusesRaw)
-	if len(statusesTrim) == 0 || statusesTrim[0] != '[' {
-		return restCombinedStatus{}, false
-	}
-	var items []json.RawMessage
-	if json.Unmarshal(statusesTrim, &items) != nil {
-		return restCombinedStatus{}, false
-	}
-	for _, item := range items {
-		t := bytes.TrimSpace(item)
-		if len(t) == 0 || t[0] != '{' {
+	var pageRaws []json.RawMessage
+	switch trimmed[0] {
+	case '{':
+		pageRaws = []json.RawMessage{trimmed}
+	case '[':
+		var pages []json.RawMessage
+		if json.Unmarshal(trimmed, &pages) != nil || len(pages) == 0 {
 			return restCombinedStatus{}, false
 		}
+		pageRaws = pages
+	default:
+		return restCombinedStatus{}, false
 	}
-	if rawTotal, ok := root["total_count"]; ok {
-		totalTrim := bytes.TrimSpace(rawTotal)
-		if bytes.Equal(totalTrim, []byte("null")) {
+	combined := restCombinedStatus{}
+	var totalCount *int
+	pageStates := []string{}
+	for _, pageRaw := range pageRaws {
+		pageTrim := bytes.TrimSpace(pageRaw)
+		if len(pageTrim) == 0 || pageTrim[0] != '{' {
 			return restCombinedStatus{}, false
 		}
-		var total int
-		if json.Unmarshal(totalTrim, &total) != nil || total < 0 || total != len(items) {
+		var root map[string]json.RawMessage
+		if json.Unmarshal(pageTrim, &root) != nil {
 			return restCombinedStatus{}, false
 		}
-	}
-	if rawState, ok := root["state"]; ok {
-		var state string
-		if json.Unmarshal(rawState, &state) != nil {
+		statusesRaw, ok := root["statuses"]
+		if !ok {
 			return restCombinedStatus{}, false
 		}
-		state = strings.ToLower(strings.TrimSpace(state))
-		switch state {
-		case "pending":
-		case "success", "failure", "error":
-			if len(items) == 0 {
+		statusesTrim := bytes.TrimSpace(statusesRaw)
+		if len(statusesTrim) == 0 || statusesTrim[0] != '[' {
+			return restCombinedStatus{}, false
+		}
+		var items []json.RawMessage
+		if json.Unmarshal(statusesTrim, &items) != nil {
+			return restCombinedStatus{}, false
+		}
+		for _, item := range items {
+			t := bytes.TrimSpace(item)
+			if len(t) == 0 || t[0] != '{' {
 				return restCombinedStatus{}, false
 			}
+			var itemState struct {
+				State string `json:"state"`
+			}
+			if json.Unmarshal(t, &itemState) != nil {
+				return restCombinedStatus{}, false
+			}
+			switch strings.ToLower(strings.TrimSpace(itemState.State)) {
+			case "pending", "success", "failure", "error":
+			default:
+				return restCombinedStatus{}, false
+			}
+		}
+		if rawTotal, ok := root["total_count"]; ok {
+			totalTrim := bytes.TrimSpace(rawTotal)
+			if bytes.Equal(totalTrim, []byte("null")) {
+				return restCombinedStatus{}, false
+			}
+			var total int
+			if json.Unmarshal(totalTrim, &total) != nil || total < 0 {
+				return restCombinedStatus{}, false
+			}
+			if totalCount != nil && *totalCount != total {
+				return restCombinedStatus{}, false
+			}
+			totalCount = &total
+		}
+		if rawState, ok := root["state"]; ok {
+			stateTrim := bytes.TrimSpace(rawState)
+			if bytes.Equal(stateTrim, []byte("null")) {
+				return restCombinedStatus{}, false
+			}
+			var state string
+			if json.Unmarshal(stateTrim, &state) != nil {
+				return restCombinedStatus{}, false
+			}
+			state = strings.ToLower(strings.TrimSpace(state))
+			switch state {
+			case "pending", "success", "failure", "error":
+			default:
+				return restCombinedStatus{}, false
+			}
+			pageStates = append(pageStates, state)
+		}
+		var page restCombinedStatus
+		if json.Unmarshal(pageTrim, &page) != nil {
+			return restCombinedStatus{}, false
+		}
+		combined.Statuses = append(combined.Statuses, page.Statuses...)
+	}
+	if totalCount != nil && *totalCount != len(combined.Statuses) {
+		return restCombinedStatus{}, false
+	}
+	hasFailure := false
+	hasPending := false
+	allSuccess := len(combined.Statuses) > 0
+	for _, status := range combined.Statuses {
+		switch strings.ToLower(strings.TrimSpace(status.State)) {
+		case "failure", "error":
+			hasFailure = true
+			allSuccess = false
+		case "pending":
+			hasPending = true
+			allSuccess = false
+		case "success":
 		default:
+			allSuccess = false
+		}
+	}
+	if len(pageStates) > 0 {
+		matched := false
+		for _, state := range pageStates {
+			switch {
+			case len(combined.Statuses) == 0:
+				matched = matched || state == "pending"
+			case hasFailure:
+				matched = matched || state == "failure" || state == "error"
+			case hasPending:
+				matched = matched || state == "pending"
+			case allSuccess:
+				matched = matched || state == "success"
+			}
+		}
+		if !matched {
 			return restCombinedStatus{}, false
 		}
 	}
-	var payload restCombinedStatus
-	if json.Unmarshal(trimmed, &payload) != nil {
-		return restCombinedStatus{}, false
-	}
-	return payload, true
+	return combined, true
 }
 
 func restCommitStatusState(state string) (string, string) {

@@ -35,20 +35,21 @@ type recordedFinishLifecycleSnapshot struct {
 // keeping GitHub responses deterministic. Tests may change revalidation to
 // model evidence changing between the initial read and the guarded merge.
 type recordedFinishLifecycleRunner struct {
-	root           string
-	initial        recordedFinishLifecycleSnapshot
-	revalidation   recordedFinishLifecycleSnapshot
-	issueState     string
-	issueLabels    []string
-	merged         bool
-	pullReads      int
-	policyReads    int
-	rawReviewReads int
-	receiptReads   int
-	calls          []string
-	mergeCalls     []string
-	mutations      []string
-	mu             sync.Mutex
+	root                string
+	initial             recordedFinishLifecycleSnapshot
+	revalidation        recordedFinishLifecycleSnapshot
+	issueState          string
+	issueLabels         []string
+	merged              bool
+	mergeTransportError error
+	pullReads           int
+	policyReads         int
+	rawReviewReads      int
+	receiptReads        int
+	calls               []string
+	mergeCalls          []string
+	mutations           []string
+	mu                  sync.Mutex
 }
 
 func newRecordedFinishLifecycleRunner(t *testing.T) *recordedFinishLifecycleRunner {
@@ -156,7 +157,7 @@ func (r *recordedFinishLifecycleRunner) Run(name string, args ...string) ([]byte
 		return []byte(`[[]]`), nil
 	case strings.Contains(key, "/check-runs -X GET "):
 		return r.checkRunsResponse()
-	case strings.HasPrefix(key, "gh api repos/StatPan/gira/commits/") && strings.HasSuffix(key, "/status"):
+	case strings.HasPrefix(key, "gh api repos/StatPan/gira/commits/") && strings.Contains(key, "/status "):
 		return []byte(`{"statuses":[]}`), nil
 	case strings.HasPrefix(key, "gh api repos/StatPan/gira/contents/.gira/config.yaml --method GET -f ref="):
 		r.policyReads++
@@ -169,6 +170,9 @@ func (r *recordedFinishLifecycleRunner) Run(name string, args ...string) ([]byte
 		r.mergeCalls = append(r.mergeCalls, key)
 		r.mutations = append(r.mutations, key)
 		r.merged = true
+		if r.mergeTransportError != nil {
+			return nil, r.mergeTransportError
+		}
 		return nil, nil
 	case key == "gh pr ready 220 --repo StatPan/gira":
 		r.mutations = append(r.mutations, key)
@@ -390,4 +394,28 @@ func TestFinishRecordedIndependentRevalidatesZeroChecksAttestation(t *testing.T)
 			t.Fatalf("receipt must reflect fresh checks without attestation:\n%s", result.Receipt.RenderedBody)
 		}
 	})
+	t.Run("transport failure after refreshed merge reconciles with fresh evidence", func(t *testing.T) {
+		runner := newRecordedFinishLifecycleRunner(t)
+		runner.initial.ZeroChecks = true
+		runner.initial.ProtectionError = "gh: Server Error (HTTP 503)"
+		runner.initial.RulesBody = `[[]]`
+		runner.revalidation.ZeroChecks = false
+		runner.revalidation.CheckRunStatus = "completed"
+		runner.revalidation.CheckConclusion = "success"
+		runner.mergeTransportError = fmt.Errorf("read tcp: connection reset by peer")
+		result, err := FinishWorkWithOptions(repo, 219, false, 0, WorkFinishOptions{AllowNoChecks: true}, runner)
+		if err != nil {
+			t.Fatalf("FinishWorkWithOptions error: %v; result=%+v calls=%v", err, result, runner.calls)
+		}
+		if !result.Merged || result.MergeRequestStatus != "ambiguous_native_verified" || len(runner.mergeCalls) != 1 {
+			t.Fatalf("transport failure after remote merge should reconcile: result=%+v mergeCalls=%v", result, runner.mergeCalls)
+		}
+		if result.AllowNoChecks || result.ChecksPolicy != nil {
+			t.Fatalf("reconciled fresh checks must clear attestation: allow=%t policy=%+v", result.AllowNoChecks, result.ChecksPolicy)
+		}
+		if !strings.Contains(result.Receipt.RenderedBody, "- Checks: passed total=1 passing=1 pending=0 failing=0\n") || strings.Contains(result.Receipt.RenderedBody, "attested=true") {
+			t.Fatalf("reconciled receipt must reflect fresh passing checks:\n%s", result.Receipt.RenderedBody)
+		}
+	})
+
 }

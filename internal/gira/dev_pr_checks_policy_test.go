@@ -8,7 +8,7 @@ import (
 
 const (
 	policyChecksKey   = "gh api repos/StatPan/gira/commits/abc123/check-runs -X GET -f per_page=100 -f filter=all --paginate --slurp"
-	policyStatusKey   = "gh api repos/StatPan/gira/commits/abc123/status"
+	policyStatusKey   = "gh api repos/StatPan/gira/commits/abc123/status -X GET -f per_page=100 --paginate --slurp"
 	policyProtectKey  = "gh api repos/StatPan/gira/branches/main/protection"
 	policyRulesKey    = "gh api repos/StatPan/gira/rules/branches/main -X GET -f per_page=100 --paginate --slurp"
 	policyTimelineKey = "gh api repos/StatPan/gira/issues/227/timeline --paginate"
@@ -643,7 +643,7 @@ func TestDevPRStatusRejectsIncompleteRestCheckEvidence(t *testing.T) {
 			}
 		})
 	}
-	invalidStatuses := []string{`null`, `{}`, `{"statuses":null}`, `{"statuses":{}}`, `{"statuses":[null]}`, `{"statuses":[1]}`, `{"state":"failure","total_count":1,"statuses":[]}`, `{"state":"failure","statuses":[]}`, `{"state":"success","statuses":[]}`, `{"state":"bogus","statuses":[]}`, `{"state":"pending","total_count":1,"statuses":[]}`, `{"total_count":null,"statuses":[]}`, `{"state":null,"statuses":[]}`}
+	invalidStatuses := []string{`null`, `{}`, `{"statuses":null}`, `{"statuses":{}}`, `{"statuses":[null]}`, `{"statuses":[1]}`, `{"state":"failure","total_count":1,"statuses":[]}`, `{"state":"failure","statuses":[]}`, `{"state":"success","statuses":[]}`, `{"state":"bogus","statuses":[]}`, `{"state":"pending","total_count":1,"statuses":[]}`, `{"total_count":null,"statuses":[]}`, `{"state":null,"statuses":[]}`, `{"state":"failure","total_count":1,"statuses":[{"state":"success","context":"ci"}]}`, `{"state":"success","statuses":[{"state":"failure"}]}`, `{"state":"pending","statuses":[{"state":"success"}]}`, `{"state":"success","statuses":[{"state":"pending"}]}`, `{"state":"failure","statuses":[{"state":"success"}]}`, `{"statuses":[{"state":"bogus"}]}`, `{"statuses":[{"context":"missing-state"}]}`, `{"state":"failure","total_count":2,"statuses":[{"state":"success","context":"ci"}]}`, `[{"state":"success","total_count":2,"statuses":[{"state":"success","context":"ci"}]},{"state":"success","total_count":2,"statuses":[{"state":"failure","context":"docs"}]}]`}
 	for _, payload := range invalidStatuses {
 		t.Run("statuses "+payload, func(t *testing.T) {
 			runner := policyStatusRunner(`{"check_runs":[]}`, map[string][][]byte{
@@ -789,6 +789,64 @@ func TestDevPRStatusConsistentZeroCheckPayloadsRemainAvailable(t *testing.T) {
 			}
 			if status.ChecksUnavailable || status.ChecksPolicy == nil || status.ChecksPolicy.State != DevPRChecksPolicyNoRequired || !status.Ready {
 				t.Fatalf("consistent zero-check payload must allow policy resolution: %+v", status)
+			}
+		})
+	}
+}
+
+func TestDevPRStatusPaginatesCombinedStatusPages(t *testing.T) {
+	repo := RepoRef{Owner: "StatPan", Name: "gira"}
+	tests := []struct {
+		name          string
+		statusPayload string
+		wantReady     bool
+		wantFailing   int
+		wantBlockers  bool
+	}{
+		{
+			name:          "multi-page all green",
+			statusPayload: `[{"state":"success","total_count":2,"statuses":[{"context":"ci","state":"success"}]},{"state":"success","total_count":2,"statuses":[{"context":"docs","state":"success"}]}]`,
+			wantReady:     true,
+		},
+		{
+			name:          "multi-page later failure with per-page states",
+			statusPayload: `[{"state":"success","total_count":2,"statuses":[{"context":"ci","state":"success"}]},{"state":"failure","total_count":2,"statuses":[{"context":"docs","state":"failure"}]}]`,
+			wantFailing:   1,
+			wantBlockers:  true,
+		},
+		{
+			name:          "multi-page later failure with global failure state",
+			statusPayload: `[{"state":"failure","total_count":2,"statuses":[{"context":"ci","state":"success"}]},{"state":"failure","total_count":2,"statuses":[{"context":"docs","state":"failure"}]}]`,
+			wantFailing:   1,
+			wantBlockers:  true,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			runner := policyStatusRunner(`{"check_runs":[]}`, map[string][][]byte{
+				policyStatusKey: {[]byte(tt.statusPayload)},
+			}, nil)
+			status, err := DevPRStatus(repo, 227, runner)
+			if err != nil {
+				t.Fatalf("DevPRStatus error: %v", err)
+			}
+			if status.ChecksUnavailable || len(status.Checks) != 2 {
+				t.Fatalf("multi-page combined status should yield both checks: %+v", status)
+			}
+			if status.Ready != tt.wantReady || containsString(status.Blockers, "checks") != tt.wantBlockers {
+				t.Fatalf("ready=%t blockers=%v want ready=%t blockers=%t", status.Ready, status.Blockers, tt.wantReady, tt.wantBlockers)
+			}
+			failing := 0
+			for _, check := range status.Checks {
+				if check.State == "failing" {
+					failing++
+				}
+			}
+			if failing != tt.wantFailing {
+				t.Fatalf("failing checks = %d, want %d: %+v", failing, tt.wantFailing, status.Checks)
+			}
+			if !containsCall(runner.calls, policyStatusKey) {
+				t.Fatalf("combined status must be requested with pagination/slurp: %v", runner.calls)
 			}
 		})
 	}

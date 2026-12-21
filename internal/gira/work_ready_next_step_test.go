@@ -56,6 +56,23 @@ func TestWorkStatusNextStepStartsReadyIssue(t *testing.T) {
 	}
 }
 
+func TestWorkStatusNextStepDoesNotAdoptBareBlockedIssue(t *testing.T) {
+	result := WorkStatusResult{
+		Repo:       "StatPan/statpan-infra",
+		Issue:      33,
+		State:      "open",
+		Status:     "null",
+		NextAction: "start_work",
+		Labels:     []string{"type:task", "blocked"},
+	}
+
+	got := workStatusNextStep(result)
+	want := "resolve blockers, then set status:ready before starting work"
+	if got != want {
+		t.Fatalf("next step = %q, want %q", got, want)
+	}
+}
+
 func TestWorkStatusNextStepDoesNotAdoptExplicitBlockedStatus(t *testing.T) {
 	result := WorkStatusResult{
 		Repo:       "StatPan/statpan-infra",

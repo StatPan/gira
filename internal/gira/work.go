@@ -496,7 +496,7 @@ func StartWorkWithOptions(repo RepoRef, issueNumber int, options WorkStartOption
 	}
 	explicitBlocked := hasTicketReadinessBlockedLabel(issue.Labels)
 	if explicitBlocked || (!alreadyStarted && (!strings.EqualFold(issue.State, "open") || ((!hasReadyLabel(issue.Labels) && !statuslessReady) && operationPolicy.RequiresManagedDelivery()))) {
-		start, err := StartDevBranchWithOptions(repo, issueNumber, DevStartOptions{Pattern: DefaultDevBranchPattern, DryRun: options.DryRun}, runner)
+		start, startErr := StartDevBranchWithOptions(repo, issueNumber, DevStartOptions{Pattern: DefaultDevBranchPattern, DryRun: true}, runner)
 		result := WorkStartResult{
 			SchemaVersion:   WorkStartResultSchemaVersion,
 			Repo:            repo.FullName(),
@@ -513,13 +513,22 @@ func StartWorkWithOptions(repo RepoRef, issueNumber int, options WorkStartOption
 			Policy:          &operationPolicy,
 			TicketReadiness: &ticketReadiness,
 		}
-		if options.DryRun && err == nil {
-			result.ExecutionState = WorkStartExecutionPlanned
+		if startErr != nil {
+			err = startErr
+		} else {
+			switch {
+			case explicitBlocked:
+				err = fmt.Errorf("issue #%d is not ready for start: blocked; missing label status:ready; resolve blockers and set its status to status:ready before retrying", issueNumber)
+			case !strings.EqualFold(issue.State, "open"):
+				err = fmt.Errorf("issue #%d is not open", issue.Number)
+			default:
+				err = fmt.Errorf("issue #%d is not ready for start: missing label status:ready; resolve blockers and set its status to status:ready before retrying", issueNumber)
+			}
 		}
-		if err != nil && !strings.HasPrefix(strings.TrimSpace(result.NextStep), "gira adopt issues ") {
+		if err != nil {
 			if explicitBlocked {
 				result.NextStep = fmt.Sprintf("resolve blockers and set status:ready, then gira work start --repo %s --issue %d --dry-run", repo.FullName(), issueNumber)
-			} else {
+			} else if !strings.HasPrefix(strings.TrimSpace(result.NextStep), "gira adopt issues ") {
 				result.NextStep = retryWorkStartNextStep(repo.FullName(), issueNumber)
 			}
 		}
@@ -1954,6 +1963,9 @@ func workStartNextStep(repo string, issue int, issueState string, status string,
 func workStatusNextStep(result WorkStatusResult) string {
 	switch result.NextAction {
 	case "start_work":
+		if hasTicketReadinessBlockedLabel(result.Labels) {
+			return "resolve blockers, then set status:ready before starting work"
+		}
 		if isMissingWorkStatus(result.Status) && !isStatuslessOpenIssue(result.State, result.Labels) {
 			return readyStatusNextStep(result.Repo, result.Issue)
 		}

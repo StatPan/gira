@@ -108,7 +108,7 @@ func StartDevBranchWithOptions(repo RepoRef, issueNumber int, options DevStartOp
 		result.Failures["issue_open"] = "not_open"
 		return result, fmt.Errorf("issue #%d is not open", issue.Number)
 	}
-	if hasTicketReadinessBlockedLabel(issue.Labels) && !options.Force {
+	if hasTicketReadinessBlockedLabel(issue.Labels) {
 		result.Failures["ready_label"] = "blocked"
 		return result, fmt.Errorf("issue #%d is not ready for start: blocked; missing label status:ready; resolve blockers and set its status to status:ready before retrying", issue.Number)
 	}
@@ -312,6 +312,11 @@ func isStatuslessOpenIssue(issueState string, labels []string) bool {
 // label and may therefore use the normal ready-to-start path.
 func IsStatuslessOpenIssue(issueState string, labels []string) bool {
 	return isStatuslessOpenIssue(issueState, labels)
+}
+
+// HasTicketBlockerLabel reports whether labels include legacy or managed blocker labels.
+func HasTicketBlockerLabel(labels []string) bool {
+	return hasTicketReadinessBlockedLabel(labels)
 }
 
 var nonAlnum = regexp.MustCompile(`[^a-z0-9]+`)

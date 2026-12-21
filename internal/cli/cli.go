@@ -8479,8 +8479,14 @@ func formatTicketFinish(result gira.WorkFinishResult) string {
 func ticketStatusNextStep(result gira.WorkStatusResult) string {
 	switch result.NextAction {
 	case "start_work":
+		if gira.HasTicketBlockerLabel(result.Labels) {
+			return "resolve blockers, then set status:ready before starting work"
+		}
 		if isMissingTicketStatus(result.Status) && !gira.IsStatuslessOpenIssue(result.State, result.Labels) {
 			return readyTicketStatusNextStep(result.Repo, result.Issue)
+		}
+		if gira.IsStatuslessOpenIssue(result.State, result.Labels) && strings.TrimSpace(result.Repo) != "" {
+			return fmt.Sprintf("gira ticket start %d --repo %s --dry-run", result.Issue, result.Repo)
 		}
 		return fmt.Sprintf("gira ticket start %d --dry-run", result.Issue)
 	case "open_pr":
@@ -8517,10 +8523,20 @@ func ticketWorkStartNextStep(result gira.WorkStartResult) string {
 	next = strings.ReplaceAll(next, "gira work start", "gira ticket start")
 	next = strings.ReplaceAll(next, "--issue", "--ticket")
 	next = shortenTicketNextStep(next, result.Repo, result.Issue)
-	if strings.HasPrefix(next, "gira ticket start ") && result.Issue > 0 && !strings.Contains(next, strconv.Itoa(result.Issue)) {
-		next = strings.Replace(next, "gira ticket start ", fmt.Sprintf("gira ticket start %d ", result.Issue), 1)
+	if strings.HasPrefix(next, "gira ticket start ") && result.Issue > 0 {
+		rest := strings.TrimSpace(strings.TrimPrefix(next, "gira ticket start "))
+		if rest == "" {
+			next = fmt.Sprintf("gira ticket start %d", result.Issue)
+		} else if token, _, _ := strings.Cut(rest, " "); !isPositiveIntegerToken(token) {
+			next = fmt.Sprintf("gira ticket start %d %s", result.Issue, rest)
+		}
 	}
 	return next
+}
+
+func isPositiveIntegerToken(token string) bool {
+	value, err := strconv.Atoi(token)
+	return err == nil && value > 0
 }
 
 func readyTicketStatusNextStep(repo string, issue int) string {

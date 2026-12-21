@@ -6081,11 +6081,50 @@ func TestTicketStatusJSONShowsStartForStatuslessOpenIssue(t *testing.T) {
 	if code != 0 {
 		t.Fatalf("exit code = %d, want 0; stderr: %s", code, stderr.String())
 	}
-	if !strings.Contains(stdout.String(), `"next_step": "gira ticket start 33 --dry-run"`) {
+	if !strings.Contains(stdout.String(), `"next_step": "gira ticket start 33 --repo StatPan/gira --dry-run"`) {
 		t.Fatalf("statusless ticket status JSON missing start next step:\n%s", stdout.String())
 	}
 	if strings.Contains(stdout.String(), "gira adopt issues") {
 		t.Fatalf("statusless ticket status JSON should not require adopt:\n%s", stdout.String())
+	}
+}
+
+func TestTicketStatusJSONDoesNotAdoptBareBlockedIssue(t *testing.T) {
+	restore := newWorkStatusResult
+	t.Cleanup(func() { newWorkStatusResult = restore })
+	newWorkStatusResult = func(repo gira.RepoRef, issue int) (gira.WorkStatusResult, error) {
+		return gira.WorkStatusResult{
+			Repo:       repo.FullName(),
+			Issue:      issue,
+			State:      "open",
+			Status:     "null",
+			Labels:     []string{"type:task", "blocked"},
+			NextAction: "start_work",
+		}, nil
+	}
+
+	var stdout, stderr bytes.Buffer
+	code := Run([]string{"ticket", "status", "--repo", "StatPan/gira", "--ticket", "33", "--json"}, &stdout, &stderr)
+	if code != 0 {
+		t.Fatalf("exit code = %d, want 0; stderr: %s", code, stderr.String())
+	}
+	if !strings.Contains(stdout.String(), `"next_step": "resolve blockers, then set status:ready before starting work"`) {
+		t.Fatalf("bare blocked ticket status JSON missing blocker guidance:\n%s", stdout.String())
+	}
+	if strings.Contains(stdout.String(), "gira adopt issues") {
+		t.Fatalf("bare blocked ticket status JSON should not suggest adopt:\n%s", stdout.String())
+	}
+}
+
+func TestTicketWorkStartNextStepKeepsIssueWhenBranchContainsDigits(t *testing.T) {
+	got := ticketWorkStartNextStep(gira.WorkStartResult{
+		Repo:     "StatPan/gira",
+		Issue:    33,
+		NextStep: "gira work start --repo StatPan/gira --issue 33 --base release --branch issue-33-fix --apply",
+	})
+	want := "gira ticket start 33 --base release --branch issue-33-fix --apply"
+	if got != want {
+		t.Fatalf("next step = %q, want %q", got, want)
 	}
 }
 

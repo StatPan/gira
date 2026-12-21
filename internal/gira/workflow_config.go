@@ -246,13 +246,35 @@ func currentWorkflowStatusForIssue(w Workflow, labels []string, issueState strin
 }
 
 func workflowDefaultReadyStatus(w Workflow) string {
+	if transition := workflowTransitionNamed(w, "start"); transition != nil {
+		return workflowPreferredToDoStatus(w, func(name string) bool {
+			for _, source := range transition.From {
+				if source == "any" || source == "global" || source == name {
+					return true
+				}
+			}
+			return false
+		})
+	}
+	return workflowPreferredToDoStatus(w, func(name string) bool {
+		move := resolveDeclaredStatusMoveWithFrom(w, "start", name)
+		return move.blocker == "" && move.label != ""
+	})
+}
+
+func workflowTransitionNamed(w Workflow, name string) *WorkflowTransition {
+	for i := range w.Transitions {
+		if w.Transitions[i].Name == name {
+			return &w.Transitions[i]
+		}
+	}
+	return nil
+}
+
+func workflowPreferredToDoStatus(w Workflow, allowed func(string) bool) string {
 	fallback := ""
 	for _, status := range w.Statuses {
-		if status.Category != statusCategoryToDo {
-			continue
-		}
-		move := resolveDeclaredStatusMoveWithFrom(w, "start", status.Name)
-		if move.blocker != "" || move.label == "" {
+		if status.Category != statusCategoryToDo || !allowed(status.Name) {
 			continue
 		}
 		if strings.EqualFold(strings.TrimSpace(status.Name), "ready") {

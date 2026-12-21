@@ -520,9 +520,12 @@ func TestStartWorkBlockedIssueStillRejected(t *testing.T) {
 		runner := &workRunner{outputs: map[string][]byte{
 			"gh api repos/StatPan/gira/issues/126": []byte(`{"number":126,"title":"Work command","state":"open","labels":` + labels + `}`),
 		}}
-		_, err := StartWork(repo, 126, true, runner)
+		result, err := StartWork(repo, 126, true, runner)
 		if err == nil || !strings.Contains(err.Error(), "missing label status:ready") || strings.Contains(err.Error(), "gira adopt issues") {
 			t.Fatalf("labels=%s expected blocked start rejection without conflicting adopt command, got %v", labels, err)
+		}
+		if result.NextStep == "" || strings.Contains(result.NextStep, "gira adopt issues") || !strings.Contains(result.NextStep, "resolve blockers") {
+			t.Fatalf("labels=%s expected blocker next step without adopt, got %q", labels, result.NextStep)
 		}
 		for _, call := range runner.calls {
 			if strings.HasPrefix(call, "git checkout") || strings.Contains(call, "/labels") {
@@ -532,7 +535,8 @@ func TestStartWorkBlockedIssueStillRejected(t *testing.T) {
 	}
 }
 
-func TestStartWorkBlockedIssueRejectedUnderObservationPolicy(t *testing.T) {
+func configureObservationPolicyTest(t *testing.T) {
+	t.Helper()
 	root := t.TempDir()
 	if err := os.MkdirAll(filepath.Join(root, ".gira"), 0o755); err != nil {
 		t.Fatal(err)
@@ -542,6 +546,66 @@ func TestStartWorkBlockedIssueRejectedUnderObservationPolicy(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Chdir(root)
+}
+
+func TestStartWorkRejectionPathDoesNotMutateOnSecondReadRace(t *testing.T) {
+	configureManagedRequiredPolicyTest(t)
+	repo := RepoRef{Owner: "StatPan", Name: "gira"}
+	issueKey := "gh api repos/StatPan/gira/issues/126"
+	runner := &workRunner{
+		queues: map[string][][]byte{
+			issueKey: {
+				[]byte(`{"number":126,"title":"Work command","state":"open","labels":[{"name":"status:blocked"}]}`),
+				[]byte(`{"number":126,"title":"Work command","state":"open","labels":[{"name":"type:task"}]}`),
+			},
+		},
+		errs: map[string]error{
+			"git show-ref --verify --quiet refs/heads/issue-126-work-command": fmt.Errorf("exit status 1"),
+			"git ls-remote --exit-code --heads origin issue-126-work-command": fmt.Errorf("exit status 2"),
+		},
+	}
+	result, err := StartWork(repo, 126, false, runner)
+	if err == nil || !strings.Contains(err.Error(), "blocked") {
+		t.Fatalf("expected initial blocked snapshot to reject, got result=%+v err=%v", result, err)
+	}
+	if result.ExecutionState != WorkStartExecutionBlockedBeforeMutation {
+		t.Fatalf("rejection path execution state = %q", result.ExecutionState)
+	}
+	for _, call := range runner.calls {
+		if strings.HasPrefix(call, "git checkout") || strings.Contains(call, "/labels") {
+			t.Fatalf("rejection path mutated after second read race: %v", runner.calls)
+		}
+	}
+}
+
+func TestStartWorkObservationDoesNotForcePastBlockerOnSecondRead(t *testing.T) {
+	configureObservationPolicyTest(t)
+	repo := RepoRef{Owner: "StatPan", Name: "gira"}
+	issueKey := "gh api repos/StatPan/gira/issues/126"
+	runner := &workRunner{
+		queues: map[string][][]byte{
+			issueKey: {
+				[]byte(`{"number":126,"title":"Work command","state":"open","labels":[{"name":"type:task"}]}`),
+				[]byte(`{"number":126,"title":"Work command","state":"open","labels":[{"name":"status:blocked"}]}`),
+			},
+		},
+		outputs: map[string][]byte{
+			"git branch --show-current": []byte("main\n"),
+		},
+	}
+	_, err := StartWork(repo, 126, false, runner)
+	if err == nil || !strings.Contains(err.Error(), "blocked") {
+		t.Fatalf("expected second-read blocker rejection, got %v", err)
+	}
+	for _, call := range runner.calls {
+		if strings.HasPrefix(call, "git checkout") || strings.Contains(call, "/labels") {
+			t.Fatalf("observation force bypassed blocker: %v", runner.calls)
+		}
+	}
+}
+
+func TestStartWorkBlockedIssueRejectedUnderObservationPolicy(t *testing.T) {
+	configureObservationPolicyTest(t)
 	for _, labels := range []string{
 		`[{"name":"type:task"},{"name":"status:blocked"}]`,
 		`[{"name":"type:task"},{"name":"status:ready"},{"name":"status:blocked"}]`,

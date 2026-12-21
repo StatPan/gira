@@ -125,15 +125,39 @@ func TestStartWorkDeclaredWorkflowStatuslessMissingTransitionDoesNotSuggestAdopt
 	assertNoStatusMutation(t, runner.calls)
 }
 
+func TestWorkflowDefaultReadyStatusUsesNamedStartSource(t *testing.T) {
+	w := mustDeclaredWorkflow(t, `  statuses:
+    - { name: backup, category: to_do }
+    - { name: ready, category: to_do }
+    - { name: triage, category: to_do }
+    - { name: doing, category: in_progress }
+    - { name: done, category: done }
+  transitions:
+    - { name: prepare, from: backup, to: triage }
+    - { name: start, from: triage, to: doing }
+    - { name: expedite, from: ready, to: doing }
+    - { name: finish, from: doing, to: done }
+  finish_target: done
+`)
+	if got := workflowDefaultReadyStatus(w); got != "triage" {
+		t.Fatalf("workflowDefaultReadyStatus = %q, want triage (named start source)", got)
+	}
+	if got := currentWorkflowStatusForIssue(w, []string{"type:task"}, "open"); got != "triage" {
+		t.Fatalf("currentWorkflowStatusForIssue = %q, want triage", got)
+	}
+}
+
 func TestStartWorkDeclaredWorkflowStatuslessOpenIssueUsesValidStartSource(t *testing.T) {
 	chdirDeclaredWorkflow(t, `  statuses:
     - { name: backlog, category: to_do }
+    - { name: ready, category: to_do }
     - { name: triage, category: to_do }
     - { name: doing, category: in_progress }
     - { name: done, category: done }
   transitions:
     - { name: prepare, from: backlog, to: triage }
     - { name: start, from: triage, to: doing }
+    - { name: expedite, from: ready, to: doing }
     - { name: finish, from: doing, to: done }
   finish_target: done
 `)

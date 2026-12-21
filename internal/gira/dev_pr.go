@@ -235,6 +235,9 @@ func OpenDevPRWithCreateOptions(repo RepoRef, issueNumber int, options DevPRCrea
 	if strings.TrimSpace(body) == "" {
 		body = releaseImpactPRBody(issueNumber, issue.Body)
 	}
+	if !hasClosingKeyword(body, issueNumber) {
+		return DevPROpenResult{}, fmt.Errorf("PR body must include a closing reference for issue #%d, such as `Closes #%d`", issueNumber, issueNumber)
+	}
 	args := []string{"pr", "create", "--repo", repo.FullName(), "--title", title, "--body", body}
 	base := strings.TrimSpace(options.Base)
 	if base != "" {

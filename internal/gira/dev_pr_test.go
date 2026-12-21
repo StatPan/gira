@@ -73,6 +73,23 @@ func TestOpenDevPRWithCustomTitleAndBody(t *testing.T) {
 	}
 }
 
+func TestOpenDevPRRejectsCustomBodyWithoutClosingReference(t *testing.T) {
+	repo := RepoRef{Owner: "StatPan", Name: "gira"}
+	calls := []string{}
+	runner := devPRRunner{calls: &calls, outputs: map[string][]byte{
+		"gh api repos/StatPan/gira/issues/60": []byte(`{"number":60,"title":"Add PR loop","state":"open","labels":[{"name":"status:ready"}]}`),
+	}}
+	_, err := OpenDevPRWithCreateOptions(repo, 60, DevPRCreateOptions{Title: "ABC-123: final title", Body: "## Summary\n\nMissing closing reference"}, runner)
+	if err == nil || !strings.Contains(err.Error(), "closing reference") || !strings.Contains(err.Error(), "Closes #60") {
+		t.Fatalf("expected missing closing reference error, got %v", err)
+	}
+	for _, call := range calls {
+		if strings.HasPrefix(call, "gh pr create ") {
+			t.Fatalf("invalid body must not create PR: %v", calls)
+		}
+	}
+}
+
 func TestHasClosingKeywordBoundaries(t *testing.T) {
 	for _, tt := range []struct {
 		body string

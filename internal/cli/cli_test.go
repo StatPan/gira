@@ -4784,7 +4784,7 @@ func TestTicketPRPassesFinalTitleAndBodyFile(t *testing.T) {
 		newWorkPRResultWithOptions = restoreOptions
 	})
 	path := filepath.Join(t.TempDir(), "pr-body.md")
-	body := "## Summary\n\nFinal body from file\n\nCloses #126\n"
+	body := "\n## Summary\n\nFinal body from file\n\nCloses #126\n\n"
 	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -4796,7 +4796,7 @@ func TestTicketPRPassesFinalTitleAndBodyFile(t *testing.T) {
 		if repo.FullName() != "StatPan/gira" || issue != 126 || !options.DryRun || options.Draft {
 			t.Fatalf("unexpected args repo=%s issue=%d options=%+v", repo.FullName(), issue, options)
 		}
-		if options.Title != "ABC-123: final title" || options.Body != strings.TrimSpace(body) {
+		if options.Title != "ABC-123: final title" || options.Body != body {
 			t.Fatalf("custom metadata not passed: %+v", options)
 		}
 		return gira.WorkPRResult{Repo: repo.FullName(), Issue: issue, DryRun: true, Title: options.Title, Body: options.Body, ClosingBody: options.Body, NextStatus: "In review", Blockers: []string{}}, nil
@@ -4811,7 +4811,7 @@ func TestTicketPRPassesFinalTitleAndBodyFile(t *testing.T) {
 	if err := json.Unmarshal(stdout.Bytes(), &report); err != nil {
 		t.Fatalf("decode ticket PR JSON: %v\n%s", err, stdout.String())
 	}
-	if report.Title != "ABC-123: final title" || report.Body != strings.TrimSpace(body) {
+	if report.Title != "ABC-123: final title" || report.Body != body {
 		t.Fatalf("JSON missing custom title/body: %+v", report)
 	}
 }
@@ -4854,13 +4854,15 @@ func TestTicketPRDryRunJSONIncludesApprovalEvidence(t *testing.T) {
 	}
 }
 
-func TestFormatTicketPRDryRunShowsTitleAndBody(t *testing.T) {
+func TestFormatTicketPRDryRunShowsTitleAndBodyAndCopyableNextStep(t *testing.T) {
+	applyCommand := "gira ticket pr 126 --repo StatPan/gira --title 'ABC-123: final title' --body-file pr-body.md --apply"
 	output := formatTicketPR(gira.WorkPRResult{
 		Issue: 126, DryRun: true, NextStatus: "In review",
-		Title: "ABC-123: final title",
-		Body:  "## Summary\n\nFull body\n\nCloses #126\n",
+		Title:    "ABC-123: final title",
+		Body:     "## Summary\n\nFull body\n\nCloses #126\n",
+		Approval: &gira.ApprovalEvidence{ApplyCommand: applyCommand},
 	})
-	for _, want := range []string{"title: ABC-123: final title", "body:\n## Summary\n\nFull body\n\nCloses #126"} {
+	for _, want := range []string{"title: ABC-123: final title", "body:\n## Summary\n\nFull body\n\nCloses #126", "next step: " + applyCommand} {
 		if !strings.Contains(output, want) {
 			t.Fatalf("formatTicketPR missing %q:\n%s", want, output)
 		}

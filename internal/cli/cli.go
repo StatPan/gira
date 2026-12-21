@@ -6762,7 +6762,7 @@ func runTicketPR(args []string, stdout io.Writer, stderr io.Writer) int {
 		_, _ = io.WriteString(stdout, ticketHelp)
 		return 0
 	}
-	resolvedBody, err := readTicketNewBody(*body, *bodyFile, os.Stdin)
+	resolvedBody, err := readPRBody(*body, *bodyFile, os.Stdin)
 	if err != nil {
 		fmt.Fprintf(stderr, "%v\n", err)
 		return 2
@@ -6791,10 +6791,10 @@ func runTicketPR(args []string, stdout io.Writer, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "%v\n", err)
 		return 1
 	}
+	if *dryRun {
+		result.Approval = gira.WorkPRApprovalEvidence(result, "gira ticket pr")
+	}
 	if *jsonOutput {
-		if *dryRun {
-			result.Approval = gira.WorkPRApprovalEvidence(result, "gira ticket pr")
-		}
 		out, _ := json.MarshalIndent(result, "", "  ")
 		fmt.Fprintf(stdout, "%s\n", out)
 		return 0
@@ -7441,7 +7441,7 @@ func runWorkPR(args []string, stdout io.Writer, stderr io.Writer) int {
 		_, _ = io.WriteString(stdout, workHelp)
 		return 0
 	}
-	resolvedBody, err := readTicketNewBody(*body, *bodyFile, os.Stdin)
+	resolvedBody, err := readPRBody(*body, *bodyFile, os.Stdin)
 	if err != nil {
 		fmt.Fprintf(stderr, "%v\n", err)
 		return 2
@@ -7465,10 +7465,10 @@ func runWorkPR(args []string, stdout io.Writer, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "%v\n", err)
 		return 1
 	}
+	if *dryRun {
+		result.Approval = gira.WorkPRApprovalEvidence(result, "gira work pr")
+	}
 	if *jsonOutput {
-		if *dryRun {
-			result.Approval = gira.WorkPRApprovalEvidence(result, "gira work pr")
-		}
 		out, _ := json.MarshalIndent(result, "", "  ")
 		fmt.Fprintf(stdout, "%s\n", out)
 		return 0
@@ -7856,6 +7856,33 @@ func boolCount(values ...bool) int {
 		}
 	}
 	return count
+}
+
+func readPRBody(body string, bodyFile string, stdin io.Reader) (string, error) {
+	bodyFile = strings.TrimSpace(bodyFile)
+	if strings.TrimSpace(body) != "" && bodyFile != "" {
+		return "", fmt.Errorf("use either --body or --body-file, not both")
+	}
+	if strings.TrimSpace(body) != "" {
+		return body, nil
+	}
+	if bodyFile == "" {
+		return "", nil
+	}
+	var content []byte
+	var err error
+	if bodyFile == "-" {
+		content, err = io.ReadAll(stdin)
+	} else {
+		content, err = os.ReadFile(bodyFile)
+	}
+	if err != nil {
+		return "", fmt.Errorf("read --body-file: %w", err)
+	}
+	if strings.TrimSpace(string(content)) == "" {
+		return "", fmt.Errorf("--body-file is empty")
+	}
+	return string(content), nil
 }
 
 func readTicketNewBody(body string, bodyFile string, stdin io.Reader) (string, error) {
@@ -8296,9 +8323,13 @@ func formatTicketPR(result gira.WorkPRResult) string {
 	}
 	next := "gira ticket status"
 	if result.DryRun {
-		next = "gira ticket pr --apply"
-		if result.Draft {
-			next += " --draft"
+		if result.Approval != nil && (result.HasCustomPRMetadata() || strings.Contains(result.Approval.ApplyCommand, " --title ") || strings.Contains(result.Approval.ApplyCommand, " --body ")) && strings.TrimSpace(result.Approval.ApplyCommand) != "" {
+			next = result.Approval.ApplyCommand
+		} else {
+			next = "gira ticket pr --apply"
+			if result.Draft {
+				next += " --draft"
+			}
 		}
 	}
 	if result.Draft && !result.DryRun {

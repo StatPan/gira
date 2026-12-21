@@ -646,8 +646,53 @@ func TestOpenWorkPRWithOptionsDryRunShowsTitleBodyAndApprovalFlags(t *testing.T)
 	if result.Approval == nil || !strings.Contains(result.Approval.ApplyCommand, "--title 'ABC-123: dry-run title'") || !strings.Contains(result.Approval.ApplyCommand, "--body '## Summary") {
 		t.Fatalf("approval command missing custom PR flags: %+v", result.Approval)
 	}
+	if !strings.Contains(formatted, "next step: "+result.Approval.ApplyCommand) {
+		t.Fatalf("dry-run next step dropped custom PR metadata:\n%s\napply=%s", formatted, result.Approval.ApplyCommand)
+	}
 	if containsCall(runner.calls, "gh pr create --repo StatPan/gira --title "+title+" --body "+body+" --base main") {
 		t.Fatalf("dry-run must not create PR: %v", runner.calls)
+	}
+}
+
+func TestOpenWorkPRWithOptionsRejectsCustomBodyWithoutClosingReferenceBeforePush(t *testing.T) {
+	repo := RepoRef{Owner: "StatPan", Name: "gira"}
+	runner := &workRunner{outputs: map[string][]byte{
+		"gh api repos/StatPan/gira/issues/126": []byte(`{"number":126,"title":"Work command","state":"open","labels":[{"name":"status:in-progress"}]}`),
+		"gh pr list --repo StatPan/gira --state all --search repo:StatPan/gira is:pr 126 --json number,title,body,state,url,reviewDecision,isDraft,mergeStateStatus,statusCheckRollup,headRefName,baseRefName,headRefOid,baseRefOid --limit 20": []byte(`[]`),
+	}}
+	_, err := OpenWorkPRWithOptions(repo, 126, WorkPROptions{Title: "ABC-123: final title", Body: "## Summary\n\nMissing closing reference"}, runner)
+	if err == nil || !strings.Contains(err.Error(), "closing reference") || !strings.Contains(err.Error(), "Closes #126") {
+		t.Fatalf("expected missing closing reference error, got %v", err)
+	}
+	for _, call := range runner.calls {
+		if strings.HasPrefix(call, "git push") || strings.HasPrefix(call, "gh pr create ") || strings.Contains(call, "/labels") {
+			t.Fatalf("invalid body must fail before mutation: %v", runner.calls)
+		}
+	}
+}
+
+func TestOpenWorkPRWithOptionsExistingPRDryRunDoesNotPreviewUnappliedMetadata(t *testing.T) {
+	repo := RepoRef{Owner: "StatPan", Name: "gira"}
+	runner := &workRunner{outputs: map[string][]byte{
+		"gh api repos/StatPan/gira/issues/126": []byte(`{"number":126,"title":"Work command","state":"open","labels":[{"name":"status:in-progress"}]}`),
+		"gh pr list --repo StatPan/gira --state all --search repo:StatPan/gira is:pr 126 --json number,title,body,state,url,reviewDecision,isDraft,mergeStateStatus,statusCheckRollup,headRefName,baseRefName,headRefOid,baseRefOid --limit 20": []byte(`[{"number":202,"title":"old title","body":"Closes #126","state":"OPEN","url":"https://github.com/StatPan/gira/pull/202","reviewDecision":"","isDraft":false,"mergeStateStatus":"CLEAN","headRefName":"issue-126-work-command","baseRefName":"main","headRefOid":"head220","statusCheckRollup":[]}]`),
+	}}
+	result, err := OpenWorkPRWithOptions(repo, 126, WorkPROptions{DryRun: true, Title: "ABC-123: final title", Body: "## Summary\n\nNew body\n\nCloses #126"}, runner)
+	if err != nil {
+		t.Fatalf("OpenWorkPRWithOptions existing dry-run error: %v", err)
+	}
+	if result.Title != "" || result.Body != "" {
+		t.Fatalf("existing PR dry-run must not preview unapplied title/body: %+v", result)
+	}
+	if !containsString(result.Warnings, "existing_linked_pr_metadata_unchanged") {
+		t.Fatalf("existing PR dry-run missing metadata warning: %+v", result.Warnings)
+	}
+	if result.Approval == nil || strings.Contains(result.Approval.ApplyCommand, "--title") || strings.Contains(result.Approval.ApplyCommand, "--body") {
+		t.Fatalf("existing PR approval must not imply unapplied title/body edits: %+v", result.Approval)
+	}
+	formatted := FormatWorkPR(result)
+	if strings.Contains(formatted, "title:") || strings.Contains(formatted, "body:") {
+		t.Fatalf("existing PR human dry-run must not preview unapplied metadata:\n%s", formatted)
 	}
 }
 

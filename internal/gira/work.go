@@ -112,6 +112,12 @@ type WorkPRResult struct {
 	customBody  bool
 }
 
+// HasCustomPRMetadata reports whether the result was created with explicit
+// title or body options instead of the generated defaults.
+func (result WorkPRResult) HasCustomPRMetadata() bool {
+	return result.customTitle || result.customBody
+}
+
 type WorkPROptions struct {
 	DryRun bool
 	Draft  bool
@@ -851,7 +857,11 @@ func OpenWorkPRWithOptions(repo RepoRef, issueNumber int, options WorkPROptions,
 	}
 	prBody := options.Body
 	customBody := strings.TrimSpace(prBody) != ""
-	if !customBody {
+	if customBody {
+		if !hasClosingKeyword(prBody, issueNumber) {
+			return WorkPRResult{}, fmt.Errorf("PR body must include a closing reference for issue #%d, such as `Closes #%d`", issueNumber, issueNumber)
+		}
+	} else {
 		prBody = releaseImpactPRBody(issueNumber, issue.Body)
 	}
 	result := WorkPRResult{
@@ -877,6 +887,14 @@ func OpenWorkPRWithOptions(repo RepoRef, issueNumber int, options WorkPROptions,
 	}
 	applyDevPRBindingPolicy(&prStatus, issueNumber, devPRBindingPolicyFromIssue(issue, runner, repo))
 	if prStatus.PRNumber != 0 {
+		if customTitle || customBody {
+			result.Warnings = appendUniqueStrings(result.Warnings, "existing_linked_pr_metadata_unchanged")
+		}
+		result.Title = ""
+		result.Body = ""
+		result.ClosingBody = releaseImpactPRBody(issueNumber, issue.Body)
+		result.customTitle = false
+		result.customBody = false
 		actualDraft := hasWorkBlocker(prStatus.Blockers, "draft")
 		targetStatus = "In review"
 		if actualDraft {
@@ -1001,10 +1019,20 @@ func OpenWorkPRWithOptions(repo RepoRef, issueNumber int, options WorkPROptions,
 	result.LocalGit = push.LocalGit
 	result.Warnings = appendUniqueStrings(result.Warnings, push.Warnings...)
 
-	opened, err := OpenDevPRWithCreateOptions(repo, issueNumber, DevPRCreateOptions{Draft: draft, Base: base.BaseBranch, Title: prTitle, Body: prBody}, runner)
+	createTitle, createBody := "", ""
+	if customTitle {
+		createTitle = prTitle
+	}
+	if customBody {
+		createBody = prBody
+	}
+	opened, err := OpenDevPRWithCreateOptions(repo, issueNumber, DevPRCreateOptions{Draft: draft, Base: base.BaseBranch, Title: createTitle, Body: createBody}, runner)
 	if err != nil {
 		return result, err
 	}
+	result.Title = opened.Title
+	result.Body = opened.Body
+	result.ClosingBody = opened.Body
 	result.PRNumber = opened.PRNumber
 	result.PRURL = opened.PRURL
 	result.ActualBase = opened.Base
@@ -1828,9 +1856,13 @@ func FormatWorkPR(result WorkPRResult) string {
 	}
 	next := fmt.Sprintf("gira work status --repo %s --issue %d", result.Repo, result.Issue)
 	if result.DryRun {
-		next = fmt.Sprintf("gira work pr --repo %s --issue %d --apply", result.Repo, result.Issue)
-		if result.Draft {
-			next += " --draft"
+		if result.Approval != nil && (result.HasCustomPRMetadata() || strings.Contains(result.Approval.ApplyCommand, " --title ") || strings.Contains(result.Approval.ApplyCommand, " --body ")) && strings.TrimSpace(result.Approval.ApplyCommand) != "" {
+			next = result.Approval.ApplyCommand
+		} else {
+			next = fmt.Sprintf("gira work pr --repo %s --issue %d --apply", result.Repo, result.Issue)
+			if result.Draft {
+				next += " --draft"
+			}
 		}
 	}
 	if result.Draft && !result.DryRun {

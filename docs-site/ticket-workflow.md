@@ -34,7 +34,8 @@ gira ticket pr 42 --apply --title "ABC-123: final title" --body-file pr-body.md
 ```
 
 Use `--body "TEXT"` for a short inline body, or `--body-file -` to read stdin.
-Without these options, Gira keeps the default `feat: <ticket title>` title and
+A custom body must include a closing reference such as `Closes #42`. Without
+these options, Gira keeps the default `feat: <ticket title>` title and
 generated closing body.
 
 When an issue already exists, start it explicitly:

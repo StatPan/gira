@@ -69,12 +69,13 @@ type WorkFinishReadinessPullRequest struct {
 }
 
 type WorkFinishReadinessChecks struct {
-	Status  string `json:"status"`
-	Total   int    `json:"total"`
-	Passing int    `json:"passing"`
-	Pending int    `json:"pending"`
-	Failing int    `json:"failing"`
-	Missing bool   `json:"missing"`
+	Status  string             `json:"status"`
+	Total   int                `json:"total"`
+	Passing int                `json:"passing"`
+	Pending int                `json:"pending"`
+	Failing int                `json:"failing"`
+	Missing bool               `json:"missing"`
+	Policy  *DevPRChecksPolicy `json:"policy,omitempty"`
 }
 
 type WorkFinishReadinessReview struct {
@@ -173,6 +174,8 @@ type WorkFinishResult struct {
 	DryRun             bool                      `json:"dry_run"`
 	Wait               string                    `json:"wait"`
 	SyncLocal          bool                      `json:"sync_local,omitempty"`
+	AllowNoChecks      bool                      `json:"allow_no_checks,omitempty"`
+	ChecksPolicy       *DevPRChecksPolicy        `json:"checks_policy,omitempty"`
 	PRLookupAttempts   int                       `json:"pr_lookup_attempts,omitempty"`
 	PRNumber           int                       `json:"pr_number,omitempty"`
 	PRURL              string                    `json:"pr_url,omitempty"`
@@ -201,6 +204,7 @@ type WorkFinishResult struct {
 type WorkFinishOptions struct {
 	SyncLocal       bool   `json:"sync_local"`
 	ExpectedHeadSHA string `json:"expected_head_sha,omitempty"`
+	AllowNoChecks   bool   `json:"allow_no_checks,omitempty"`
 }
 
 var finishMissingPRRetryAttempts = 3
@@ -235,6 +239,7 @@ func FinishWorkWithOptions(repo RepoRef, issueNumber int, dryRun bool, wait time
 		DryRun:        dryRun,
 		Wait:          wait.String(),
 		SyncLocal:     options.SyncLocal,
+		AllowNoChecks: options.AllowNoChecks,
 		Actions:       []WorkFinishAction{},
 		Blockers:      []string{},
 		Warnings:      []string{},
@@ -274,6 +279,13 @@ func FinishWorkWithOptions(repo RepoRef, issueNumber int, dryRun bool, wait time
 	if err != nil {
 		return result, err
 	}
+	applyFinishNoChecksAttestation(&status, options.AllowNoChecks)
+	if options.AllowNoChecks {
+		if warning := finishAllowNoChecksIgnoredWarning(status); warning != "" {
+			result.Warnings = append(result.Warnings, warning)
+		}
+	}
+	recordFinishChecksPolicyEvidence(&result, status)
 	result.PRLookupAttempts = status.LookupAttempts
 	result.PRNumber = status.PRNumber
 	result.PRURL = status.PRURL
@@ -421,6 +433,7 @@ func FinishWorkWithOptions(repo RepoRef, issueNumber int, dryRun bool, wait time
 			}
 			return result, err
 		}
+		applyFinishNoChecksAttestation(&status, options.AllowNoChecks)
 		result.PRState = status.State
 		if result.HeadConstraint != nil {
 			result.HeadConstraint.ObservedAfterReadySHA = strings.TrimSpace(status.HeadSHA)
@@ -449,6 +462,7 @@ func FinishWorkWithOptions(repo RepoRef, issueNumber int, dryRun bool, wait time
 			if err != nil {
 				return result, err
 			}
+			applyFinishNoChecksAttestation(&status, options.AllowNoChecks)
 			if result.HeadConstraint != nil {
 				result.HeadConstraint.ObservedPreMergeHeadSHA = strings.TrimSpace(status.HeadSHA)
 				if blocker, reason := validateFinishHeadIdentity(repo, issueNumber, expectedHeadSHA, initialStatus, status, "after checks refresh"); reason != "" {
@@ -489,7 +503,7 @@ func FinishWorkWithOptions(repo RepoRef, issueNumber int, dryRun bool, wait time
 	if len(result.Blockers) > 0 {
 		appendJiraDoneBlockedAction(&result, jiraDone)
 		result.Actions = append(result.Actions, WorkFinishAction{Action: "pr:merge", Status: "blocked", Detail: strings.Join(result.Blockers, ",")})
-		result.NextStep = finishBlockedNextStep(repo, issueNumber, result.Blockers, options.ExpectedHeadSHA)
+		result.NextStep = finishBlockedNextStepForStatus(repo, issueNumber, &status, result.Blockers, options.ExpectedHeadSHA)
 		report, reportErr := finishWithStatus(repo, issueNumber, runner, result, &status, nil)
 		if dryRun {
 			return report, reportErr
@@ -528,6 +542,9 @@ func FinishWorkWithOptions(repo RepoRef, issueNumber int, dryRun bool, wait time
 
 	if expectedHeadSHA != "" && policy.Value != FinishReviewPolicyRecordedIndependent {
 		fresh, refreshErr := DevPRStatus(repo, issueNumber, runner)
+		if refreshErr == nil {
+			applyFinishNoChecksAttestation(&fresh, options.AllowNoChecks)
+		}
 		if refreshErr != nil {
 			result.HeadConstraint.State = "reconciliation_failed"
 			result.HeadConstraint.MismatchReason = "PR state could not be reread immediately before merge: " + refreshErr.Error()
@@ -556,7 +573,7 @@ func FinishWorkWithOptions(repo RepoRef, issueNumber int, dryRun bool, wait time
 			result.ReviewPolicy = freshPolicy
 			result.ReviewEvidence = freshReview
 			result.Actions = append(result.Actions, WorkFinishAction{Action: "pr:merge", Status: "blocked", Detail: strings.Join(result.Blockers, ",")})
-			result.NextStep = finishBlockedNextStep(repo, issueNumber, result.Blockers, options.ExpectedHeadSHA)
+			result.NextStep = finishBlockedNextStepForStatus(repo, issueNumber, &fresh, result.Blockers, options.ExpectedHeadSHA)
 			return finishWithStatus(repo, issueNumber, runner, result, &fresh, fmt.Errorf("ticket finish blocked: %s", strings.Join(result.Blockers, ", ")))
 		}
 		status = fresh
@@ -901,6 +918,18 @@ func workFinishCommand(repo RepoRef, issueNumber int, expectedHeadSHA string, mo
 	if expectedHeadSHA != "" {
 		command += " --expect-head " + expectedHeadSHA
 	}
+	if strings.TrimSpace(mode) != "" {
+		command += " " + strings.TrimSpace(mode)
+	}
+	return command
+}
+
+func workFinishCommandWithNoChecks(repo RepoRef, issueNumber int, expectedHeadSHA string, mode string) string {
+	command := fmt.Sprintf("gira ticket finish --repo %s --ticket %d", repo.FullName(), issueNumber)
+	if expectedHeadSHA != "" {
+		command += " --expect-head " + expectedHeadSHA
+	}
+	command += " --allow-no-checks"
 	if strings.TrimSpace(mode) != "" {
 		command += " " + strings.TrimSpace(mode)
 	}
@@ -1416,6 +1445,9 @@ func finishWithStatus(repo RepoRef, issueNumber int, runner CommandRunner, resul
 		result.Blockers = append(result.Blockers, "final_status_unavailable")
 		result.Actions = append(result.Actions, WorkFinishAction{Action: "ticket:status", Status: "blocked", Detail: statusErr.Error()})
 	}
+	if knownPRStatus != nil && knownPRStatus.ChecksPolicy != nil {
+		result.ChecksPolicy = cloneDevPRChecksPolicy(knownPRStatus.ChecksPolicy)
+	}
 	result.Readiness = buildWorkFinishReadiness(result)
 	result.Receipt = buildWorkFinishReceipt(result)
 	if receiptAction, receiptErr := maybeApplyWorkFinishReceipt(repo, runner, &result, err); receiptAction.Action != "" {
@@ -1457,7 +1489,8 @@ func buildWorkFinishReadiness(result WorkFinishResult) WorkFinishReadinessReport
 		Checks: WorkFinishReadinessChecks{
 			Status:  firstNonEmpty(status.ChecksStatus, "missing"),
 			Total:   len(status.Checks),
-			Missing: len(status.Checks) == 0,
+			Missing: len(status.Checks) == 0 && firstNonEmpty(status.ChecksStatus, "missing") != "not_required",
+			Policy:  cloneDevPRChecksPolicy(status.ChecksPolicy),
 		},
 		Review: WorkFinishReadinessReview{
 			Status:   firstNonEmpty(status.ReviewStatus, "missing"),
@@ -1708,7 +1741,7 @@ func renderWorkFinishReceipt(receipt WorkFinishReceipt) string {
 			valueOrUnknown(receipt.HeadConstraint.MismatchReason),
 		)
 	}
-	fmt.Fprintf(&b, "- Checks: %s total=%d passing=%d pending=%d failing=%d\n", valueOrUnknown(receipt.ChecksSummary.Status), receipt.ChecksSummary.Total, receipt.ChecksSummary.Passing, receipt.ChecksSummary.Pending, receipt.ChecksSummary.Failing)
+	fmt.Fprintf(&b, "- Checks: %s total=%d passing=%d pending=%d failing=%d%s\n", valueOrUnknown(receipt.ChecksSummary.Status), receipt.ChecksSummary.Total, receipt.ChecksSummary.Passing, receipt.ChecksSummary.Pending, receipt.ChecksSummary.Failing, workFinishChecksPolicyReceiptSuffix(receipt.ChecksSummary.Policy))
 	fmt.Fprintf(&b, "- Review: %s policy=%s source=%s evidence=%s\n", valueOrUnknown(receipt.ReviewSummary.Status), valueOrUnknown(receipt.ReviewSummary.Policy.Value), valueOrUnknown(receipt.ReviewSummary.Policy.Source), valueOrUnknown(receipt.ReviewSummary.Evidence.Status))
 	fmt.Fprintf(&b, "- Evidence: %s\n", evidence)
 	fmt.Fprintf(&b, "- AI Delivery Telemetry: %s\n", telemetry)
@@ -1716,6 +1749,20 @@ func renderWorkFinishReceipt(receipt WorkFinishReceipt) string {
 	fmt.Fprintf(&b, "- Warnings: %s\n", warnings)
 	fmt.Fprintf(&b, "- Next: %s\n", valueOrUnknown(receipt.FinalState.NextStep))
 	return b.String()
+}
+
+func workFinishChecksPolicyReceiptSuffix(policy *DevPRChecksPolicy) string {
+	if policy == nil {
+		return ""
+	}
+	suffix := " policy=" + valueOrUnknown(policy.State)
+	if len(policy.RequiredChecks) > 0 {
+		suffix += " required=" + strings.Join(policy.RequiredChecks, ",")
+	}
+	if policy.Attested {
+		suffix += " attested=true"
+	}
+	return suffix
 }
 
 func maybeApplyWorkFinishReceipt(repo RepoRef, runner CommandRunner, result *WorkFinishResult, finishErr error) (WorkFinishAction, error) {
@@ -1847,7 +1894,53 @@ func appendUniqueStrings(values []string, additions ...string) []string {
 	return values
 }
 
+func applyFinishNoChecksAttestation(status *DevPRStatusResult, allow bool) {
+	if status == nil || !allow || status.ChecksUnavailable || len(status.Checks) > 0 || status.ChecksPolicy == nil {
+		return
+	}
+	if status.ChecksPolicy.State != DevPRChecksPolicyUnknown || !containsString(status.Blockers, "checks") {
+		return
+	}
+	policy := *status.ChecksPolicy
+	policy.Attested = true
+	status.ChecksPolicy = &policy
+	status.Blockers = removeString(status.Blockers, "checks")
+	status.Ready = len(status.Blockers) == 0
+}
+
+func finishAllowNoChecksIgnoredWarning(status DevPRStatusResult) string {
+	if devPRChecksPolicyAllowsNoChecks(status.ChecksPolicy) {
+		return ""
+	}
+	if len(status.Checks) > 0 {
+		return "--allow-no-checks ignored: PR reports checks; the flag only applies when zero checks are reported"
+	}
+	if status.ChecksUnavailable {
+		return "--allow-no-checks ignored: PR check state is unavailable"
+	}
+	if status.ChecksPolicy != nil && status.ChecksPolicy.State == DevPRChecksPolicyRequired {
+		return "--allow-no-checks ignored: required checks are configured but none reported"
+	}
+	return ""
+}
+
+func recordFinishChecksPolicyEvidence(result *WorkFinishResult, status DevPRStatusResult) {
+	if result == nil || status.ChecksPolicy == nil {
+		return
+	}
+	policy := status.ChecksPolicy
+	if policy.State == DevPRChecksPolicyNoRequired {
+		result.Actions = append(result.Actions, WorkFinishAction{Action: "checks:policy", Status: "observed", Detail: "no required checks configured for base branch " + valueOrUnknown(policy.BaseRef)})
+	} else if policy.State == DevPRChecksPolicyUnknown && policy.Attested {
+		result.Actions = append(result.Actions, WorkFinishAction{Action: "checks:attest_no_checks", Status: "observed", Detail: "--allow-no-checks attested zero reported checks while the required-check policy is unverified"})
+	}
+}
+
 func finishBlockedNextStep(repo RepoRef, issueNumber int, blockers []string, expectedHeadSHA ...string) string {
+	return finishBlockedNextStepForStatus(repo, issueNumber, nil, blockers, expectedHeadSHA...)
+}
+
+func finishBlockedNextStepForStatus(repo RepoRef, issueNumber int, status *DevPRStatusResult, blockers []string, expectedHeadSHA ...string) string {
 	expected := ""
 	if len(expectedHeadSHA) > 0 {
 		expected = expectedHeadSHA[0]
@@ -1856,6 +1949,21 @@ func finishBlockedNextStep(repo RepoRef, issueNumber int, blockers []string, exp
 		return "wait for required checks, then " + workFinishCommand(repo, issueNumber, expected, "--dry-run")
 	}
 	if containsString(blockers, "checks") {
+		if status != nil {
+			if status.ChecksUnavailable {
+				return "PR check state is unavailable; retry after GitHub reports checks, then " + workFinishCommand(repo, issueNumber, expected, "--dry-run")
+			}
+			if len(status.Checks) == 0 && status.ChecksPolicy != nil {
+				switch status.ChecksPolicy.State {
+				case DevPRChecksPolicyRequired:
+					return "required checks are configured but none reported; push a commit or fix workflow triggers, then " + workFinishCommand(repo, issueNumber, expected, "--dry-run")
+				case DevPRChecksPolicyUnknown:
+					if !status.ChecksPolicy.Attested {
+						return "verify whether the base branch requires checks; if none are required, rerun with --allow-no-checks: " + workFinishCommandWithNoChecks(repo, issueNumber, expected, "--dry-run")
+					}
+				}
+			}
+		}
 		return "fix failing checks, then " + workFinishCommand(repo, issueNumber, expected, "--dry-run")
 	}
 	if containsString(blockers, "review") {

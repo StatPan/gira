@@ -2084,14 +2084,14 @@ Documented in: `README.md`, `docs-site/ticket-workflow.md`, `docs/dogfood.md`
 
 ## `ticket finish`
 
-Merge the linked PR when policy allows; optionally bind finish to one full PR head SHA. Draft PRs stop after ready transition and require a new finish preview.
+Merge when allowed; draft needs a new preview; zero checks OK with no required checks or --allow-no-checks.
 
 Discovery tier: `managed_delivery`.
 
 Usage:
 
 ```bash
-gira ticket finish [TICKET] --dry-run|--apply [--repo OWNER/REPO] [--expect-head FULL_SHA] [--sync-local]
+gira ticket finish [TICKET] --dry-run|--apply [--repo OWNER/REPO] [--expect-head FULL_SHA] [--sync-local] [--allow-no-checks]
 ```
 
 Since: `v1.0.0`
@@ -2100,6 +2100,7 @@ Flags:
 
 - `--expect-head`: Require this full 40-character PR head SHA through refresh, merge, and native reconciliation; this pins the head, not the base.
 - `--sync-local`: Opt in to syncing the local PR base branch after finish.
+- `--allow-no-checks`: Allow finish when zero checks are reported and the base branch required-check policy could not be verified. Never bypasses configured required checks, failing, pending, or unavailable checks.
 - `--dry-run`: Preview finish gates and planned mutations without applying them.
 - `--apply`: Apply the ready transition or merge only after the current finish gates pass.
 - `--json`: Emit the structured finish result and machine-readable receipt.
@@ -2116,6 +2117,12 @@ gira ticket finish --dry-run
 
 ```bash
 gira ticket finish 42 --expect-head 0123456789abcdef0123456789abcdef01234567 --dry-run
+```
+
+- Finish a PR with zero checks when required-check policy is unverified
+
+```bash
+gira ticket finish 42 --allow-no-checks --dry-run
 ```
 
 Documented in: `README.md`, `docs/finish-readiness-contract.md`, `docs-site/ticket-workflow.md`, `docs/dogfood.md`

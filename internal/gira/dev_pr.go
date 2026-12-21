@@ -28,24 +28,43 @@ type DevPRCreateOptions struct {
 }
 
 type DevPRStatusResult struct {
-	Repo              string       `json:"repo"`
-	Issue             int          `json:"issue"`
-	PRNumber          int          `json:"pr_number,omitempty"`
-	PRURL             string       `json:"pr_url,omitempty"`
-	State             string       `json:"state,omitempty"`
-	Mergeable         string       `json:"mergeable,omitempty"`
-	ReviewDecision    string       `json:"review_decision,omitempty"`
-	IsDraft           bool         `json:"is_draft,omitempty"`
-	Binding           DevPRBinding `json:"binding,omitempty"`
-	Blockers          []string     `json:"blockers"`
-	Checks            []DevPRCheck `json:"checks,omitempty"`
-	ChecksUnavailable bool         `json:"checks_unavailable,omitempty"`
-	Ready             bool         `json:"ready"`
-	LookupAttempts    int          `json:"lookup_attempts,omitempty"`
-	HeadSHA           string       `json:"head_sha,omitempty"`
-	BaseSHA           string       `json:"base_sha,omitempty"`
-	MergeCommitSHA    string       `json:"merge_commit_sha,omitempty"`
-	ClosingReference  bool         `json:"closing_reference"`
+	Repo              string             `json:"repo"`
+	Issue             int                `json:"issue"`
+	PRNumber          int                `json:"pr_number,omitempty"`
+	PRURL             string             `json:"pr_url,omitempty"`
+	State             string             `json:"state,omitempty"`
+	Mergeable         string             `json:"mergeable,omitempty"`
+	ReviewDecision    string             `json:"review_decision,omitempty"`
+	IsDraft           bool               `json:"is_draft,omitempty"`
+	Binding           DevPRBinding       `json:"binding,omitempty"`
+	Blockers          []string           `json:"blockers"`
+	Checks            []DevPRCheck       `json:"checks,omitempty"`
+	ChecksUnavailable bool               `json:"checks_unavailable,omitempty"`
+	ChecksPolicy      *DevPRChecksPolicy `json:"checks_policy,omitempty"`
+	Ready             bool               `json:"ready"`
+	LookupAttempts    int                `json:"lookup_attempts,omitempty"`
+	HeadSHA           string             `json:"head_sha,omitempty"`
+	BaseSHA           string             `json:"base_sha,omitempty"`
+	MergeCommitSHA    string             `json:"merge_commit_sha,omitempty"`
+	ClosingReference  bool               `json:"closing_reference"`
+}
+
+const (
+	DevPRChecksPolicyNoRequired = "no_required_checks"
+	DevPRChecksPolicyRequired   = "required_checks"
+	DevPRChecksPolicyUnknown    = "unknown"
+)
+
+// DevPRChecksPolicy records why a PR with zero reported checks is or is not
+// allowed to finish. The policy is read from the PR base branch, never from
+// local configuration, and only when no checks are reported.
+type DevPRChecksPolicy struct {
+	State          string   `json:"state"`
+	Source         string   `json:"source,omitempty"`
+	BaseRef        string   `json:"base_ref,omitempty"`
+	RequiredChecks []string `json:"required_checks,omitempty"`
+	Reason         string   `json:"reason,omitempty"`
+	Attested       bool     `json:"attested,omitempty"`
 }
 
 type DevPRBinding struct {
@@ -228,13 +247,17 @@ func DevPRStatus(repo RepoRef, issueNumber int, runner CommandRunner) (DevPRStat
 	}
 	bindingPolicy := resolveDevPRBindingPolicy(repo, issueNumber, runner)
 	if status, ok := devPRStatusRESTFirst(repo, issueNumber, bindingPolicy, runner); ok {
-		return status, nil
+		return finalizeDevPRStatus(repo, status, runner), nil
 	}
 	if status, ok := devPRStatusRESTSearchFallback(repo, issueNumber, bindingPolicy, runner); ok {
-		return status, nil
+		return finalizeDevPRStatus(repo, status, runner), nil
 	}
 	if devPRGraphQLFallbackEnabled() {
-		return devPRStatusGraphQLFallback(repo, issueNumber, bindingPolicy, runner)
+		status, err := devPRStatusGraphQLFallback(repo, issueNumber, bindingPolicy, runner)
+		if err != nil {
+			return DevPRStatusResult{}, err
+		}
+		return finalizeDevPRStatus(repo, status, runner), nil
 	}
 	result := DevPRStatusResult{Repo: repo.FullName(), Issue: issueNumber, Blockers: []string{}}
 	result.Blockers = append(result.Blockers, "missing_linked_pr")
@@ -909,6 +932,142 @@ func restCommitStatusState(state string) (string, string) {
 	default:
 		return "", ""
 	}
+}
+
+func finalizeDevPRStatus(repo RepoRef, result DevPRStatusResult, runner CommandRunner) DevPRStatusResult {
+	if result.PRNumber <= 0 || len(result.Checks) > 0 || result.ChecksUnavailable || strings.EqualFold(strings.TrimSpace(result.State), "MERGED") {
+		return result
+	}
+	policy := resolveDevPRRequiredChecksPolicy(repo, strings.TrimSpace(result.Binding.BaseRef), runner)
+	result.ChecksPolicy = &policy
+	if policy.State == DevPRChecksPolicyNoRequired {
+		result.Blockers = removeString(result.Blockers, "checks")
+		result.Ready = len(result.Blockers) == 0
+	}
+	return result
+}
+
+func resolveDevPRRequiredChecksPolicy(repo RepoRef, baseRef string, runner CommandRunner) DevPRChecksPolicy {
+	policy := DevPRChecksPolicy{State: DevPRChecksPolicyUnknown, Source: "unavailable", BaseRef: baseRef, Reason: "missing_base_ref"}
+	if baseRef == "" {
+		return policy
+	}
+	out, err := runner.Run("gh", "api", fmt.Sprintf("repos/%s/branches/%s/protection", repo.FullName(), baseRef))
+	if err == nil {
+		var protection struct {
+			RequiredStatusChecks *struct {
+				Contexts []string `json:"contexts"`
+				Checks   []struct {
+					Context string `json:"context"`
+				} `json:"checks"`
+			} `json:"required_status_checks"`
+		}
+		if json.Unmarshal(out, &protection) != nil {
+			policy.Reason = "invalid_branch_protection_response"
+			return policy
+		}
+		required := []string{}
+		if protection.RequiredStatusChecks != nil {
+			required = append(required, protection.RequiredStatusChecks.Contexts...)
+			for _, check := range protection.RequiredStatusChecks.Checks {
+				required = append(required, check.Context)
+			}
+		}
+		required = normalizeRequiredCheckNames(required)
+		if len(required) > 0 {
+			return DevPRChecksPolicy{State: DevPRChecksPolicyRequired, Source: "branch_protection", BaseRef: baseRef, RequiredChecks: required}
+		}
+	} else {
+		switch classifyRequiredChecksLookupError(err) {
+		case "not_found", "plan_unavailable":
+		default:
+			policy.Reason = "branch_protection_lookup_failed"
+			return policy
+		}
+	}
+
+	out, err = runner.Run("gh", "api", fmt.Sprintf("repos/%s/rules/branches/%s", repo.FullName(), baseRef))
+	if err == nil {
+		var rules []struct {
+			Type       string          `json:"type"`
+			Parameters json.RawMessage `json:"parameters"`
+		}
+		if json.Unmarshal(out, &rules) != nil {
+			policy.Reason = "invalid_rules_response"
+			return policy
+		}
+		required := []string{}
+		for _, rule := range rules {
+			if rule.Type != "required_status_checks" {
+				continue
+			}
+			var parameters struct {
+				RequiredStatusChecks []struct {
+					Context string `json:"context"`
+				} `json:"required_status_checks"`
+			}
+			if len(rule.Parameters) > 0 && json.Unmarshal(rule.Parameters, &parameters) != nil {
+				policy.Reason = "invalid_rules_response"
+				return policy
+			}
+			for _, check := range parameters.RequiredStatusChecks {
+				required = append(required, check.Context)
+			}
+		}
+		required = normalizeRequiredCheckNames(required)
+		if len(required) > 0 {
+			return DevPRChecksPolicy{State: DevPRChecksPolicyRequired, Source: "ruleset", BaseRef: baseRef, RequiredChecks: required}
+		}
+		return DevPRChecksPolicy{State: DevPRChecksPolicyNoRequired, Source: "branch_protection+ruleset", BaseRef: baseRef}
+	}
+	if classifyRequiredChecksLookupError(err) != "plan_unavailable" {
+		policy.Reason = "rules_lookup_failed"
+		return policy
+	}
+	return DevPRChecksPolicy{State: DevPRChecksPolicyNoRequired, Source: "branch_protection+ruleset", BaseRef: baseRef}
+}
+
+func classifyRequiredChecksLookupError(err error) string {
+	if err == nil {
+		return ""
+	}
+	message := strings.ToLower(err.Error())
+	switch {
+	case strings.Contains(message, "http 404"):
+		return "not_found"
+	case strings.Contains(message, "http 403") && (strings.Contains(message, "upgrade to github pro") || strings.Contains(message, "make this repository public")):
+		return "plan_unavailable"
+	default:
+		return "unavailable"
+	}
+}
+
+func normalizeRequiredCheckNames(names []string) []string {
+	out := []string{}
+	for _, name := range names {
+		name = strings.TrimSpace(name)
+		if name != "" && !containsString(out, name) {
+			out = append(out, name)
+		}
+	}
+	sort.Strings(out)
+	return out
+}
+
+func devPRChecksPolicyAllowsNoChecks(policy *DevPRChecksPolicy) bool {
+	if policy == nil {
+		return false
+	}
+	return policy.State == DevPRChecksPolicyNoRequired || (policy.State == DevPRChecksPolicyUnknown && policy.Attested)
+}
+
+func cloneDevPRChecksPolicy(policy *DevPRChecksPolicy) *DevPRChecksPolicy {
+	if policy == nil {
+		return nil
+	}
+	copied := *policy
+	copied.RequiredChecks = append([]string(nil), policy.RequiredChecks...)
+	return &copied
 }
 
 func devPRCheckBlockers(checks []DevPRCheck) []string {

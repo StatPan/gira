@@ -8,6 +8,13 @@ Gira uses SemVer tags. The bump rule is in `docs/release-distribution.md` ("Vers
 
 Added:
 
+- `ticket finish` now allows PRs with zero reported checks when the PR base
+  branch confirms no required checks are configured (unprotected branch or
+  rulesets/protection without required status checks), records the
+  `no_required_checks` policy evidence in readiness and the receipt, and adds
+  `--allow-no-checks` for manually attesting zero checks when the policy lookup
+  is unverified. Configured required checks, failing, pending, and unavailable
+  checks are never bypassed (#1031).
 - `ticket checks --detail` shows the job URL, failed step name, and a bounded
   log tail (at most 12 lines / 2 KB, terminal escapes stripped) for each
   failing check; `ticket wait` attaches the same detail automatically on

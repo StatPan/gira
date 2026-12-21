@@ -397,6 +397,9 @@ func workFinishApprovalCommand(result WorkFinishResult, mode string) string {
 	if result.SyncLocal {
 		args = append(args, "--sync-local")
 	}
+	if result.AllowNoChecks {
+		args = append(args, "--allow-no-checks")
+	}
 	args = append(args, mode)
 	return strings.Join(args, " ")
 }

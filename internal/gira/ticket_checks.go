@@ -32,18 +32,19 @@ type TicketChecksOptions struct {
 }
 
 type TicketChecksReport struct {
-	Repo     string              `json:"repo"`
-	Issue    int                 `json:"issue"`
-	PRNumber int                 `json:"pr_number,omitempty"`
-	PRURL    string              `json:"pr_url,omitempty"`
-	State    string              `json:"state,omitempty"`
-	Ready    bool                `json:"ready"`
-	Wait     string              `json:"wait,omitempty"`
-	Blockers []string            `json:"blockers"`
-	Checks   []DevPRCheck        `json:"checks"`
-	NextStep string              `json:"next_step"`
-	Detail   *TicketChecksDetail `json:"detail,omitempty"`
-	HeadSHA  string              `json:"-"`
+	Repo         string              `json:"repo"`
+	Issue        int                 `json:"issue"`
+	PRNumber     int                 `json:"pr_number,omitempty"`
+	PRURL        string              `json:"pr_url,omitempty"`
+	State        string              `json:"state,omitempty"`
+	Ready        bool                `json:"ready"`
+	Wait         string              `json:"wait,omitempty"`
+	Blockers     []string            `json:"blockers"`
+	Checks       []DevPRCheck        `json:"checks"`
+	ChecksPolicy *DevPRChecksPolicy  `json:"checks_policy,omitempty"`
+	NextStep     string              `json:"next_step"`
+	Detail       *TicketChecksDetail `json:"detail,omitempty"`
+	HeadSHA      string              `json:"-"`
 
 	observedAt time.Time
 }
@@ -208,17 +209,18 @@ func ticketChecksReportFromStatus(repo RepoRef, issueNumber int, status DevPRSta
 		checks = []DevPRCheck{}
 	}
 	report := TicketChecksReport{
-		Repo:     repo.FullName(),
-		Issue:    issueNumber,
-		PRNumber: status.PRNumber,
-		PRURL:    status.PRURL,
-		State:    status.State,
-		Ready:    status.Ready,
-		Wait:     wait.String(),
-		Blockers: blockers,
-		Checks:   checks,
-		NextStep: ticketChecksNextStep(repo, issueNumber, status),
-		HeadSHA:  strings.TrimSpace(status.HeadSHA),
+		Repo:         repo.FullName(),
+		Issue:        issueNumber,
+		PRNumber:     status.PRNumber,
+		PRURL:        status.PRURL,
+		State:        status.State,
+		Ready:        status.Ready,
+		Wait:         wait.String(),
+		Blockers:     blockers,
+		Checks:       checks,
+		ChecksPolicy: cloneDevPRChecksPolicy(status.ChecksPolicy),
+		NextStep:     ticketChecksNextStep(repo, issueNumber, status),
+		HeadSHA:      strings.TrimSpace(status.HeadSHA),
 	}
 	if wait == 0 {
 		report.Wait = ""
@@ -237,7 +239,21 @@ func ticketChecksNextStep(repo RepoRef, issueNumber int, status DevPRStatusResul
 		return fmt.Sprintf("gira ticket wait --repo %s --ticket %d", repo.FullName(), issueNumber)
 	}
 	if containsString(status.Blockers, "checks") {
-		return "fix failing checks, then " + fmt.Sprintf("gira ticket checks --repo %s --ticket %d", repo.FullName(), issueNumber)
+		checksCommand := fmt.Sprintf("gira ticket checks --repo %s --ticket %d", repo.FullName(), issueNumber)
+		if status.ChecksUnavailable {
+			return "PR check state is unavailable; retry " + checksCommand
+		}
+		if len(status.Checks) == 0 && status.ChecksPolicy != nil {
+			switch status.ChecksPolicy.State {
+			case DevPRChecksPolicyRequired:
+				return "required checks are configured but none reported; push a commit or fix workflow triggers, then " + checksCommand
+			case DevPRChecksPolicyUnknown:
+				if !status.ChecksPolicy.Attested {
+					return "verify whether the base branch requires checks; if none are required, run " + workFinishCommandWithNoChecks(repo, issueNumber, "", "--dry-run")
+				}
+			}
+		}
+		return "fix failing checks, then " + checksCommand
 	}
 	if containsString(status.Blockers, "review") {
 		return "resolve review requirements, then " + fmt.Sprintf("gira ticket checks --repo %s --ticket %d", repo.FullName(), issueNumber)
@@ -257,7 +273,22 @@ func formatTicketChecks(report TicketChecksReport, now time.Time) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "ticket checks: ticket #%d pr=%d ready=%t blockers=%s\n", report.Issue, report.PRNumber, report.Ready, blockers)
 	if len(report.Checks) == 0 {
-		b.WriteString("checks: none\n")
+		b.WriteString("checks: none")
+		if report.ChecksPolicy != nil {
+			switch report.ChecksPolicy.State {
+			case DevPRChecksPolicyNoRequired:
+				b.WriteString(" (no required checks configured)")
+			case DevPRChecksPolicyRequired:
+				b.WriteString(" (required checks configured: " + strings.Join(report.ChecksPolicy.RequiredChecks, ", ") + ")")
+			case DevPRChecksPolicyUnknown:
+				if report.ChecksPolicy.Attested {
+					b.WriteString(" (zero checks attested with --allow-no-checks)")
+				} else {
+					b.WriteString(" (required-check policy unverified)")
+				}
+			}
+		}
+		b.WriteString("\n")
 	} else if report.Detail == nil {
 		for _, check := range report.Checks {
 			fmt.Fprintf(&b, "- %s %s", check.State, ticketCheckDisplayName(check))

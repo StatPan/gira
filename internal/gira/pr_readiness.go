@@ -205,6 +205,8 @@ func evaluatePRReadinessWithPolicy(input prReadinessInput, policy ResolvedOperat
 			"No PR checks are available.",
 			"Confirm whether this repository expects CI checks for this change.",
 		))
+	case "not_required":
+		// Confirmed zero required checks for the base branch: nothing is missing.
 	}
 
 	reviewEvidenceSatisfied := input.ReviewEvidence != nil && (input.ReviewEvidence.Status == "approved" || input.ReviewEvidence.Status == "not_required" || input.ReviewEvidence.Status == "independent_recorded")
@@ -266,7 +268,7 @@ func evaluatePRReadinessWithPolicy(input prReadinessInput, policy ResolvedOperat
 	case hasPRReadinessFinding(report.Findings, "checks_pending"):
 		report.Readiness = "blocked"
 		report.NextAction = "wait_checks"
-	case input.FinishReady && input.ChecksStatus == "passed" && !hasPRReadinessFinding(report.Findings, "missing_telemetry"):
+	case input.FinishReady && checksStatusSatisfiesFinish(input.ChecksStatus) && !hasPRReadinessFinding(report.Findings, "missing_telemetry"):
 		report.Readiness = "ready_for_finish"
 		report.NextAction = "finish_ticket"
 	default:
@@ -369,6 +371,10 @@ func prReadinessReviewStatus(decision string, blockers []string, prNumber int) s
 		return "unknown"
 	}
 	return strings.ToLower(decision)
+}
+
+func checksStatusSatisfiesFinish(status string) bool {
+	return status == "passed" || status == "not_required"
 }
 
 func hasPRReadinessSeverity(findings []PRReadinessFinding, severity string) bool {

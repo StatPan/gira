@@ -6061,6 +6061,34 @@ func TestTicketStatusJSONGuidesMissingStatusToAdoptReady(t *testing.T) {
 	}
 }
 
+func TestTicketStatusJSONShowsStartForStatuslessOpenIssue(t *testing.T) {
+	restore := newWorkStatusResult
+	t.Cleanup(func() { newWorkStatusResult = restore })
+	newWorkStatusResult = func(repo gira.RepoRef, issue int) (gira.WorkStatusResult, error) {
+		return gira.WorkStatusResult{
+			Repo:       repo.FullName(),
+			Issue:      issue,
+			State:      "open",
+			Status:     "null",
+			Labels:     []string{"type:task"},
+			NextAction: "start_work",
+			NextStep:   "gira work start --repo " + repo.FullName() + " --issue 33 --dry-run",
+		}, nil
+	}
+
+	var stdout, stderr bytes.Buffer
+	code := Run([]string{"ticket", "status", "--repo", "StatPan/gira", "--ticket", "33", "--json"}, &stdout, &stderr)
+	if code != 0 {
+		t.Fatalf("exit code = %d, want 0; stderr: %s", code, stderr.String())
+	}
+	if !strings.Contains(stdout.String(), `"next_step": "gira ticket start 33 --dry-run"`) {
+		t.Fatalf("statusless ticket status JSON missing start next step:\n%s", stdout.String())
+	}
+	if strings.Contains(stdout.String(), "gira adopt issues") {
+		t.Fatalf("statusless ticket status JSON should not require adopt:\n%s", stdout.String())
+	}
+}
+
 func TestTicketStatusJSONGuidesBlockedIssueToResolveBlockers(t *testing.T) {
 	restore := newWorkStatusResult
 	t.Cleanup(func() { newWorkStatusResult = restore })

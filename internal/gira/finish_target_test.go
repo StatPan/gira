@@ -167,6 +167,24 @@ func TestTransitionTicketStatuslessOpenIssueDeclaredWorkflow(t *testing.T) {
 	}
 }
 
+func TestTransitionTicketRejectsPullRequestBeforeStatusInference(t *testing.T) {
+	t.Chdir(t.TempDir())
+	repo := RepoRef{Owner: "StatPan", Name: "gira"}
+	runner := &workRunner{outputs: map[string][]byte{
+		"gh api repos/StatPan/gira/issues/126": []byte(`{"number":126,"title":"PR","state":"open","pull_request":{"url":"https://api.github.com/repos/StatPan/gira/pulls/126"},"labels":[{"name":"type:task"}]}`),
+	}}
+	report, err := TransitionTicket(TicketTransitionInput{Repo: repo, Ticket: 126, To: "in-progress"}, runner)
+	if err == nil || !strings.Contains(err.Error(), "resolves to a pull request") {
+		t.Fatalf("expected pull request rejection, got report=%+v err=%v", report, err)
+	}
+	if report.From != "" || len(report.Actions) != 0 {
+		t.Fatalf("pull request must not be evaluated or mutated: %+v", report)
+	}
+	if len(runner.calls) != 1 || runner.calls[0] != "gh api repos/StatPan/gira/issues/126" {
+		t.Fatalf("pull request rejected only after mutation lookup: %v", runner.calls)
+	}
+}
+
 func TestTransitionTicketLeavingDoneReopens(t *testing.T) {
 	chdirDeclaredWorkflow(t, strings.Replace(readyForReleaseWorkflow, "  finish_target:", "    - { name: reopen, from: done, to: ready }\n  finish_target:", 1))
 	runner := &workRunner{outputs: map[string][]byte{

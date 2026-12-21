@@ -246,26 +246,23 @@ func currentWorkflowStatusForIssue(w Workflow, labels []string, issueState strin
 }
 
 func workflowDefaultReadyStatus(w Workflow) string {
+	fallback := ""
 	for _, status := range w.Statuses {
+		if status.Category != statusCategoryToDo {
+			continue
+		}
+		move := resolveDeclaredStatusMoveWithFrom(w, "start", status.Name)
+		if move.blocker != "" || move.label == "" {
+			continue
+		}
 		if strings.EqualFold(strings.TrimSpace(status.Name), "ready") {
 			return status.Name
 		}
-	}
-	for _, status := range w.Statuses {
-		if status.Category == statusCategoryToDo {
-			return status.Name
+		if fallback == "" {
+			fallback = status.Name
 		}
 	}
-	return ""
-}
-
-func workflowStatusLabel(w Workflow, name string) string {
-	for _, status := range w.Statuses {
-		if status.Name == name {
-			return status.Label
-		}
-	}
-	return ""
+	return fallback
 }
 
 func currentWorkflowStatus(w Workflow, labels []string) string {

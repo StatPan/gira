@@ -156,8 +156,8 @@ provenance levels and receipt expectations.
 
 - Project-only item: do not implement directly. Route it to a repository issue
   first, then start the issue.
-- Missing `status:ready`: only managed-required blocks; otherwise warn and honor
-  provider/base safety.
+- Missing `status:ready`: blocked statuses always block; statusless open issues
+  start directly; other non-ready statuses block under managed-required.
 - Existing branch: inspect whether the branch belongs to the same issue. Reuse
   it only when it is clearly the issue branch and local changes are safe.
 - Existing PR: validate linkage and checks instead of opening a duplicate PR.

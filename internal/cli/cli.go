@@ -8479,7 +8479,7 @@ func formatTicketFinish(result gira.WorkFinishResult) string {
 func ticketStatusNextStep(result gira.WorkStatusResult) string {
 	switch result.NextAction {
 	case "start_work":
-		if isMissingTicketStatus(result.Status) {
+		if isMissingTicketStatus(result.Status) && !gira.IsStatuslessOpenIssue(result.State, result.Labels) {
 			return readyTicketStatusNextStep(result.Repo, result.Issue)
 		}
 		return fmt.Sprintf("gira ticket start %d --dry-run", result.Issue)

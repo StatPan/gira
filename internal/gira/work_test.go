@@ -457,8 +457,24 @@ func TestStartWorkFailsMissingReady(t *testing.T) {
 	}}
 
 	_, err := StartWork(repo, 126, true, runner)
-	if err == nil || !strings.Contains(err.Error(), "missing label status:ready") || !strings.Contains(err.Error(), "gira adopt issues --repo StatPan/gira --issue 126 --label status:ready --dry-run") || !strings.Contains(err.Error(), "gira adopt issues --repo StatPan/gira --issue 126 --label status:ready --apply") {
-		t.Fatalf("expected missing ready error with adopt commands, got %v", err)
+	if err == nil || !strings.Contains(err.Error(), "missing label status:ready") || !strings.Contains(err.Error(), "status:ready") || strings.Contains(err.Error(), "gira adopt issues") {
+		t.Fatalf("expected missing ready error without conflicting adopt command, got %v", err)
+	}
+}
+
+func TestStartWorkRejectsPullRequestBeforeBranchSelection(t *testing.T) {
+	configureManagedRequiredPolicyTest(t)
+	repo := RepoRef{Owner: "StatPan", Name: "gira"}
+	runner := &workRunner{outputs: map[string][]byte{
+		"gh api repos/StatPan/gira/issues/126": []byte(`{"number":126,"title":"PR","state":"open","pull_request":{"url":"https://api.github.com/repos/StatPan/gira/pulls/126"},"labels":[{"name":"type:task"}]}`),
+	}}
+
+	_, err := StartWorkWithOptions(repo, 126, WorkStartOptions{DryRun: true, Branch: "current"}, runner)
+	if err == nil || !strings.Contains(err.Error(), "resolves to a pull request") {
+		t.Fatalf("expected pull request rejection, got %v", err)
+	}
+	if len(runner.calls) != 1 || runner.calls[0] != "gh api repos/StatPan/gira/issues/126" {
+		t.Fatalf("pull request rejected only after fetching: %v", runner.calls)
 	}
 }
 
@@ -495,6 +511,8 @@ func TestStartWorkApplyStatuslessOpenIssueCreatesBranchAndMovesInProgress(t *tes
 func TestStartWorkBlockedIssueStillRejected(t *testing.T) {
 	for _, labels := range []string{
 		`[{"name":"type:task"},{"name":"status:blocked"}]`,
+		`[{"name":"type:task"},{"name":"status:ready"},{"name":"status:blocked"}]`,
+		`[{"name":"type:task"},{"name":"status:in-progress"},{"name":"status:blocked"}]`,
 		`[{"name":"type:task"},{"name":"blocked"}]`,
 	} {
 		configureManagedRequiredPolicyTest(t)
@@ -503,8 +521,40 @@ func TestStartWorkBlockedIssueStillRejected(t *testing.T) {
 			"gh api repos/StatPan/gira/issues/126": []byte(`{"number":126,"title":"Work command","state":"open","labels":` + labels + `}`),
 		}}
 		_, err := StartWork(repo, 126, true, runner)
+		if err == nil || !strings.Contains(err.Error(), "missing label status:ready") || strings.Contains(err.Error(), "gira adopt issues") {
+			t.Fatalf("labels=%s expected blocked start rejection without conflicting adopt command, got %v", labels, err)
+		}
+		for _, call := range runner.calls {
+			if strings.HasPrefix(call, "git checkout") || strings.Contains(call, "/labels") {
+				t.Fatalf("labels=%s blocked issue start must not mutate: %v", labels, runner.calls)
+			}
+		}
+	}
+}
+
+func TestStartWorkBlockedIssueRejectedUnderObservationPolicy(t *testing.T) {
+	root := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(root, ".gira"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	config := "repo: StatPan/gira\noperation_mode: observation\nprofiles:\n  default:\n    labels: []\n    milestones: []\n    issue_templates: []\n"
+	if err := os.WriteFile(filepath.Join(root, ".gira", "config.yaml"), []byte(config), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(root)
+	for _, labels := range []string{
+		`[{"name":"type:task"},{"name":"status:blocked"}]`,
+		`[{"name":"type:task"},{"name":"status:ready"},{"name":"status:blocked"}]`,
+		`[{"name":"type:task"},{"name":"status:in-progress"},{"name":"status:blocked"}]`,
+		`[{"name":"type:task"},{"name":"blocked"}]`,
+	} {
+		repo := RepoRef{Owner: "StatPan", Name: "gira"}
+		runner := &workRunner{outputs: map[string][]byte{
+			"gh api repos/StatPan/gira/issues/126": []byte(`{"number":126,"title":"Work command","state":"open","labels":` + labels + `}`),
+		}}
+		_, err := StartWork(repo, 126, true, runner)
 		if err == nil || !strings.Contains(err.Error(), "missing label status:ready") {
-			t.Fatalf("labels=%s expected blocked start rejection, got %v", labels, err)
+			t.Fatalf("labels=%s expected blocked start rejection under observation policy, got %v", labels, err)
 		}
 		for _, call := range runner.calls {
 			if strings.HasPrefix(call, "git checkout") || strings.Contains(call, "/labels") {

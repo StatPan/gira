@@ -69,8 +69,8 @@ func TestStartDevBranchFailsWhenNotReady(t *testing.T) {
 		"gh api repos/StatPan/gira/issues/59": []byte(issueJSON),
 	}}
 	_, err := StartDevBranch(repo, 59, DefaultDevBranchPattern, true, false, runner)
-	if err == nil || !strings.Contains(err.Error(), "not ready") || !strings.Contains(err.Error(), "gira adopt issues --repo StatPan/gira --issue 59 --label status:ready --apply") {
-		t.Fatalf("expected not ready error with adopt command, got %v", err)
+	if err == nil || !strings.Contains(err.Error(), "not ready") || !strings.Contains(err.Error(), "status:ready") || strings.Contains(err.Error(), "gira adopt issues") {
+		t.Fatalf("expected not ready error without conflicting adopt command, got %v", err)
 	}
 }
 

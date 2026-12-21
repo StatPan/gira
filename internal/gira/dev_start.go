@@ -108,10 +108,14 @@ func StartDevBranchWithOptions(repo RepoRef, issueNumber int, options DevStartOp
 		result.Failures["issue_open"] = "not_open"
 		return result, fmt.Errorf("issue #%d is not open", issue.Number)
 	}
+	if hasTicketReadinessBlockedLabel(issue.Labels) && !options.Force {
+		result.Failures["ready_label"] = "blocked"
+		return result, fmt.Errorf("issue #%d is not ready for start: blocked; missing label status:ready; resolve blockers and set its status to status:ready before retrying", issue.Number)
+	}
 	result.Checked["ready_label"] = hasReadyLabel(issue.Labels)
 	if !result.Checked["ready_label"] && !options.Force && !isStatuslessOpenIssue(issue.State, issue.Labels) {
 		result.Failures["ready_label"] = "missing_status:ready"
-		return result, fmt.Errorf("issue #%d is not ready for start: missing label status:ready; try `gira adopt issues --repo %s --issue %d --label status:ready --dry-run` after confirming the issue is executable, then `gira adopt issues --repo %s --issue %d --label status:ready --apply`", issue.Number, repo.FullName(), issue.Number, repo.FullName(), issue.Number)
+		return result, fmt.Errorf("issue #%d is not ready for start: missing label status:ready; resolve blockers and set its status to status:ready before retrying", issue.Number)
 	}
 
 	if base != "" {
@@ -302,6 +306,12 @@ func hasAnyStatusLabel(labels []string) bool {
 // still require their normal workflow path.
 func isStatuslessOpenIssue(issueState string, labels []string) bool {
 	return strings.EqualFold(strings.TrimSpace(issueState), "open") && !hasAnyStatusLabel(labels) && !hasTicketReadinessBlockedLabel(labels)
+}
+
+// IsStatuslessOpenIssue reports whether an open issue has no status or blocker
+// label and may therefore use the normal ready-to-start path.
+func IsStatuslessOpenIssue(issueState string, labels []string) bool {
+	return isStatuslessOpenIssue(issueState, labels)
 }
 
 var nonAlnum = regexp.MustCompile(`[^a-z0-9]+`)

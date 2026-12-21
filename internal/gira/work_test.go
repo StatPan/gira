@@ -586,8 +586,7 @@ func TestStartWorkUsesFreshLabelsForStatusMutationAfterSecondRead(t *testing.T) 
 		queues: map[string][][]byte{
 			issueKey: {
 				[]byte(`{"number":126,"title":"Work command","state":"open","labels":[{"name":"type:task"}]}`),
-				[]byte(`{"number":126,"title":"Work command","state":"open","labels":[{"name":"status:ready"}]}`),
-				[]byte(`{"number":126,"title":"Work command","state":"open","labels":[{"name":"status:ready"}]}`),
+				[]byte(`{"number":126,"title":"Work command","state":"open","body":"Concurrent edit","labels":[{"name":"status:ready"}]}`),
 			},
 		},
 		outputs: map[string][]byte{
@@ -607,6 +606,9 @@ func TestStartWorkUsesFreshLabelsForStatusMutationAfterSecondRead(t *testing.T) 
 	if !result.Started || !containsCall(runner.calls, "gh api repos/StatPan/gira/issues/126/labels/status:ready -X DELETE") || !containsCall(runner.calls, "gh api repos/StatPan/gira/issues/126/labels -X POST -f labels[]=status:in-progress") {
 		t.Fatalf("status mutation did not replace fresh status label: %+v calls=%v", result, runner.calls)
 	}
+	if !containsCallWith(runner.calls, "gh api repos/StatPan/gira/issues/126 -X PATCH -f body=", "Concurrent edit") {
+		t.Fatalf("lifecycle update did not preserve fresh body snapshot: %v", runner.calls)
+	}
 }
 
 func TestStartWorkUsesEmptyFreshLabelsAfterSecondReadClearsStatus(t *testing.T) {
@@ -617,7 +619,6 @@ func TestStartWorkUsesEmptyFreshLabelsAfterSecondReadClearsStatus(t *testing.T) 
 		queues: map[string][][]byte{
 			issueKey: {
 				[]byte(`{"number":126,"title":"Work command","state":"open","labels":[{"name":"status:ready"}]}`),
-				[]byte(`{"number":126,"title":"Work command","state":"open","labels":[]}`),
 				[]byte(`{"number":126,"title":"Work command","state":"open","labels":[]}`),
 			},
 		},

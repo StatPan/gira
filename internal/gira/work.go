@@ -614,6 +614,7 @@ func StartWorkWithOptions(repo RepoRef, issueNumber int, options WorkStartOption
 	var start DevStartResult
 	branchSource := strings.TrimSpace(base.WorkBranchSource)
 	statusLabels := append([]string{}, issue.Labels...)
+	lifecycleBody := issue.Body
 	validateFreshIssue := func(fresh devStartIssue) error {
 		if fresh.IsPR {
 			return fmt.Errorf("issue #%d resolves to a pull request", fresh.Number)
@@ -642,6 +643,7 @@ func StartWorkWithOptions(repo RepoRef, issueNumber int, options WorkStartOption
 				result.nextStatusLabel = label
 			}
 		}
+		lifecycleBody = fresh.Body
 		return nil
 	}
 	switch strategy {
@@ -694,17 +696,19 @@ func StartWorkWithOptions(repo RepoRef, issueNumber int, options WorkStartOption
 		}
 		return result, err
 	}
-	freshIssue, freshErr := fetchDevIssue(repo, issueNumber, runner)
-	if freshErr != nil {
-		return result, freshErr
-	}
-	if err := validateFreshIssue(freshIssue); err != nil {
-		if hasTicketReadinessBlockedLabel(freshIssue.Labels) {
-			result.NextStep = fmt.Sprintf("resolve blockers and set status:ready, then gira work start --repo %s --issue %d --dry-run", repo.FullName(), issueNumber)
-		} else {
-			result.NextStep = retryWorkStartNextStep(repo.FullName(), issueNumber)
+	if strategy == "current" || strategy == "adopt" {
+		freshIssue, freshErr := fetchDevIssue(repo, issueNumber, runner)
+		if freshErr != nil {
+			return result, freshErr
 		}
-		return result, err
+		if err := validateFreshIssue(freshIssue); err != nil {
+			if hasTicketReadinessBlockedLabel(freshIssue.Labels) {
+				result.NextStep = fmt.Sprintf("resolve blockers and set status:ready, then gira work start --repo %s --issue %d --dry-run", repo.FullName(), issueNumber)
+			} else {
+				result.NextStep = retryWorkStartNextStep(repo.FullName(), issueNumber)
+			}
+			return result, err
+		}
 	}
 	if options.DryRun {
 		result.ExecutionState = WorkStartExecutionPlanned
@@ -715,7 +719,7 @@ func StartWorkWithOptions(repo RepoRef, issueNumber int, options WorkStartOption
 		result.Approval = WorkStartApprovalEvidence(result, "gira work start")
 		return result, nil
 	}
-	if err := recordTicketLifecycleState(repo, issueNumber, issue.Body, TicketLifecycleState{
+	if err := recordTicketLifecycleState(repo, issueNumber, lifecycleBody, TicketLifecycleState{
 		BaseBranch:       base.BaseBranch,
 		BaseSource:       base.BaseSource,
 		BranchPolicyMode: base.PolicyMode,

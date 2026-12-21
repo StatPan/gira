@@ -14,12 +14,14 @@ Added:
   ref without checkout (updating a clean checked-out base worktree or the ref
   directly). Dirty, untracked, ignored, locked, current, primary, or ambiguous
   worktrees or hidden index-flagged files, branches reserved by active
-  bisect/rebase, unmerged local commits, symbolic refs, and non-fast-forward or
-  dirty/conflicting base worktrees are reported and refused without forcing;
-  deletion uses exact-ref compare-and-swap and clears stale branch config. Base
-  apply fetches only the planned commit with configured ref mappings disabled,
+  bisect/rebase (including `--update-refs`), unmerged local commits, symbolic
+  refs, and non-fast-forward or dirty/conflicting base worktrees are reported
+  and refused without forcing; deletion uses exact-ref compare-and-swap and
+  clears stale branch config. Base apply fetches only the planned commit with
+  configured ref mappings disabled, re-observes the remote head after fetch,
   and dry-run plans without mutation (marking a remote base fetch as
-  provisional). Paths with trailing spaces or newlines and tag/branch name
+  provisional). Ancestry and fast-forward operations ignore local replacement
+  objects, paths with trailing spaces or newlines and tag/branch name
   collisions are handled safely, and the published finish receipt records
   cleanup state without local paths or raw diagnostics (#1026).
 - `ticket finish` now allows PRs with zero reported checks when the PR base

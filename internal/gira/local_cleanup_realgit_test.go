@@ -464,3 +464,152 @@ func TestLocalCleanupRealGitRefusesBaseWorktreeWithHiddenIndexFlags(t *testing.T
 		t.Fatalf("hidden base file changed: %q err=%v", content, err)
 	}
 }
+
+type cleanupOnFetchRunner struct {
+	dir     string
+	onFetch func()
+}
+
+func (r cleanupOnFetchRunner) Run(name string, args ...string) ([]byte, error) {
+	if name == "git" && len(args) > 0 && args[0] == "fetch" && r.onFetch != nil {
+		callback := r.onFetch
+		r.onFetch = nil
+		callback()
+	}
+	return cleanupGitRunner{dir: r.dir}.Run(name, args...)
+}
+
+func TestLocalCleanupRealGitDetectsRemoteBaseReplacementDuringFetch(t *testing.T) {
+	_, clone, server, branch, oldHead := newCleanupGitRepo(t)
+	cleanupGit(t, server, "commit", "--allow-empty", "-m", "planned remote base")
+	remotePlan := cleanupGit(t, server, "rev-parse", "HEAD")
+	cleanupGit(t, clone, "fetch", "--no-write-fetch-head", "--no-tags", "--refmap=", "origin", "refs/heads/main")
+	if !cleanupGitOK(t, clone, "cat-file", "-e", remotePlan+"^{commit}") {
+		t.Fatalf("planned remote commit was not available locally before cleanup")
+	}
+	var replacement string
+	runner := cleanupOnFetchRunner{dir: clone, onFetch: func() {
+		cleanupGit(t, server, "reset", "--hard", oldHead)
+		cleanupGit(t, server, "commit", "--allow-empty", "-m", "replacement remote base")
+		replacement = cleanupGit(t, server, "rev-parse", "HEAD")
+	}}
+
+	cleanup, _ := runLocalCleanup(RepoRef{Owner: "demo", Name: "repo"}, runner, false, true, cleanupStatusFor(oldHead, branch), true)
+	if cleanup == nil || cleanup.Base.Status != "refused" || cleanup.Base.Reason != "remote_base_changed" {
+		t.Fatalf("remote replacement cleanup = %+v", cleanup)
+	}
+	if replacement == remotePlan {
+		t.Fatalf("replacement commit unexpectedly equals planned commit")
+	}
+	if got := cleanupGit(t, clone, "rev-parse", "refs/heads/main"); got != oldHead {
+		t.Fatalf("local base changed to %s despite remote replacement", got)
+	}
+	if got := cleanupGit(t, server, "rev-parse", "refs/heads/main"); got != replacement {
+		t.Fatalf("server replacement setup failed: %s", got)
+	}
+}
+
+func cleanupGitWithEnv(t *testing.T, dir string, extraEnv []string, args ...string) {
+	t.Helper()
+	cmd := exec.Command("git", append([]string{"-C", dir}, args...)...)
+	cmd.Env = append(os.Environ(),
+		"GIT_CONFIG_GLOBAL=/dev/null",
+		"GIT_CONFIG_NOSYSTEM=1",
+		"GIT_AUTHOR_NAME=Demo",
+		"GIT_AUTHOR_EMAIL=test@example.org",
+		"GIT_COMMITTER_NAME=Demo",
+		"GIT_COMMITTER_EMAIL=test@example.org",
+	)
+	cmd.Env = append(cmd.Env, extraEnv...)
+	output, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("git %v: %v\n%s", args, err, output)
+	}
+}
+
+func TestLocalCleanupRealGitRefusesBranchReservedByUpdateRefsRebase(t *testing.T) {
+	root := t.TempDir()
+	server := root + "/server"
+	clone := root + "/clone"
+	cleanupGit(t, root, "init", "-b", "main", server)
+	cleanupGit(t, server, "commit", "--allow-empty", "-m", "base")
+	cleanupGit(t, root, "clone", server, clone)
+	cleanupGit(t, clone, "checkout", "-b", cleanupTicketBranch)
+	cleanupGit(t, clone, "commit", "--allow-empty", "-m", "ticket")
+	ticketHead := cleanupGit(t, clone, "rev-parse", "HEAD")
+	cleanupGit(t, clone, "checkout", "-b", "stacked")
+	cleanupGit(t, clone, "commit", "--allow-empty", "-m", "stacked")
+	cleanupGitWithEnv(t, clone, []string{"GIT_SEQUENCE_EDITOR=sed -i '1s/^pick/edit/'"}, "rebase", "-i", "--update-refs", "main")
+	updateRefs, err := os.ReadFile(clone + "/.git/rebase-merge/update-refs")
+	if err != nil || !strings.Contains(string(updateRefs), "refs/heads/"+cleanupTicketBranch) {
+		t.Fatalf("update-refs state = %q err=%v", updateRefs, err)
+	}
+
+	cleanup, _ := runLocalCleanup(RepoRef{Owner: "demo", Name: "repo"}, cleanupGitRunner{dir: clone}, false, true, cleanupStatusFor(ticketHead, cleanupTicketBranch), true)
+	if cleanup == nil || cleanup.Branch.Status != "refused" || cleanup.Branch.Reason != "branch_reserved" {
+		t.Fatalf("update-refs reservation cleanup = %+v", cleanup)
+	}
+	if got := cleanupGit(t, clone, "rev-parse", "refs/heads/"+cleanupTicketBranch); got != ticketHead {
+		t.Fatalf("reserved ticket branch changed: %s", got)
+	}
+}
+
+func TestLocalCleanupRealGitIgnoresReplaceObjectsForBranchAncestry(t *testing.T) {
+	root := t.TempDir()
+	server := root + "/server"
+	clone := root + "/clone"
+	cleanupGit(t, root, "init", "-b", "main", server)
+	cleanupGit(t, server, "commit", "--allow-empty", "-m", "base")
+	cleanupGit(t, root, "clone", server, clone)
+	cleanupGit(t, clone, "checkout", "-b", cleanupTicketBranch)
+	cleanupGit(t, clone, "commit", "--allow-empty", "-m", "unmerged ticket")
+	ticketHead := cleanupGit(t, clone, "rev-parse", "HEAD")
+	cleanupGit(t, clone, "checkout", "main")
+	cleanupGit(t, clone, "commit", "--allow-empty", "-m", "pr head")
+	prHead := cleanupGit(t, clone, "rev-parse", "HEAD")
+	cleanupGit(t, clone, "replace", "--graft", prHead, ticketHead)
+	if !cleanupGitOK(t, clone, "merge-base", "--is-ancestor", ticketHead, prHead) {
+		t.Fatalf("replacement graft did not make containment appear true")
+	}
+	if cleanupGitOK(t, clone, "--no-replace-objects", "merge-base", "--is-ancestor", ticketHead, prHead) {
+		t.Fatalf("replacement graft unexpectedly affected real ancestry")
+	}
+
+	cleanup, _ := runLocalCleanup(RepoRef{Owner: "demo", Name: "repo"}, cleanupGitRunner{dir: clone}, false, true, cleanupStatusFor(prHead, cleanupTicketBranch), true)
+	if cleanup == nil || cleanup.Branch.Status != "refused" || cleanup.Branch.Reason != "unmerged_local_commits" {
+		t.Fatalf("replacement branch ancestry cleanup = %+v", cleanup)
+	}
+	if got := cleanupGit(t, clone, "rev-parse", "refs/heads/"+cleanupTicketBranch); got != ticketHead {
+		t.Fatalf("unmerged ticket branch changed or deleted: %s", got)
+	}
+}
+
+func TestLocalCleanupRealGitIgnoresReplaceObjectsForBaseAncestry(t *testing.T) {
+	root := t.TempDir()
+	server := root + "/server"
+	clone := root + "/clone"
+	cleanupGit(t, root, "init", "-b", "main", server)
+	cleanupGit(t, server, "commit", "--allow-empty", "-m", "base")
+	cleanupGit(t, root, "clone", server, clone)
+	cleanupGit(t, clone, "commit", "--allow-empty", "-m", "local main")
+	localMain := cleanupGit(t, clone, "rev-parse", "refs/heads/main")
+	cleanupGit(t, clone, "branch", cleanupTicketBranch)
+	cleanupGit(t, server, "commit", "--allow-empty", "-m", "remote main")
+	remoteMain := cleanupGit(t, server, "rev-parse", "refs/heads/main")
+	cleanupGit(t, clone, "fetch", "--no-write-fetch-head", "--no-tags", "--refmap=", "origin", "refs/heads/main")
+	cleanupGit(t, clone, "replace", "--graft", remoteMain, localMain)
+	if !cleanupGitOK(t, clone, "merge-base", "--is-ancestor", localMain, remoteMain) {
+		t.Fatalf("replacement graft did not make base containment appear true")
+	}
+	if cleanupGitOK(t, clone, "--no-replace-objects", "merge-base", "--is-ancestor", localMain, remoteMain) {
+		t.Fatalf("replacement graft unexpectedly affected real base ancestry")
+	}
+
+	cleanup, _ := runLocalCleanup(RepoRef{Owner: "demo", Name: "repo"}, cleanupGitRunner{dir: clone}, false, true, cleanupStatusFor(localMain, cleanupTicketBranch), true)
+	if cleanup == nil || cleanup.Base.Status != "refused" || cleanup.Base.Reason != "non_fast_forward_base" {
+		t.Fatalf("replacement base ancestry cleanup = %+v", cleanup)
+	}
+	if got := cleanupGit(t, clone, "rev-parse", "refs/heads/main"); got != localMain {
+		t.Fatalf("base changed despite real non-fast-forward: %s", got)
+	}
+}

@@ -146,7 +146,7 @@ func runLocalCleanup(repo RepoRef, runner CommandRunner, dryRun bool, merged boo
 		if !IsFullCommitSHA(branchTipSHA) {
 			branchStep = WorkFinishLocalCleanupStep{Status: "failed", Reason: "branch_lookup_failed", Target: ticketBranch, Detail: "branch tip is not a full commit SHA"}
 			worktreeBlockReason = "branch_lookup_failed"
-		} else if _, err := runner.Run("git", "merge-base", "--is-ancestor", "refs/heads/"+ticketBranch, prHeadSHA); err != nil {
+		} else if _, err := runner.Run("git", "--no-replace-objects", "merge-base", "--is-ancestor", "refs/heads/"+ticketBranch, prHeadSHA); err != nil {
 			if localGitExitStatus(err, 1) {
 				branchStep = WorkFinishLocalCleanupStep{Status: "refused", Reason: "unmerged_local_commits", Target: ticketBranch, Detail: fmt.Sprintf("branch tip %s is not contained in merged PR head %s", branchTipSHA, prHeadSHA)}
 				worktreeBlockReason = "unmerged_local_commits"
@@ -333,11 +333,11 @@ func runLocalCleanup(repo RepoRef, runner CommandRunner, dryRun bool, merged boo
 					}
 				}
 				if baseStep.Status == "skipped" {
-					if _, catErr := runner.Run("git", "cat-file", "-e", remoteBaseSHA+"^{commit}"); catErr != nil {
+					if _, catErr := runner.Run("git", "--no-replace-objects", "cat-file", "-e", remoteBaseSHA+"^{commit}"); catErr != nil {
 						baseStep.Status = "planned"
 						baseStep.Reason = "remote_fetch_required"
 						baseStep.Detail = fmt.Sprintf("remote base %s must be fetched before verifying fast-forward from %s", remoteBaseSHA, localBaseSHA)
-					} else if _, err := runner.Run("git", "merge-base", "--is-ancestor", localBaseSHA, remoteBaseSHA); err != nil {
+					} else if _, err := runner.Run("git", "--no-replace-objects", "merge-base", "--is-ancestor", localBaseSHA, remoteBaseSHA); err != nil {
 						if localGitExitStatus(err, 1) {
 							baseStep.Status = "refused"
 							baseStep.Reason = "non_fast_forward_base"
@@ -399,7 +399,25 @@ func applyLocalBaseFastForward(runner CommandRunner, baseBranch string, localBas
 		step.Detail = err.Error()
 		return *step
 	}
-	fetchedOut, err := runner.Run("git", "rev-parse", "--verify", remoteBaseSHA+"^{commit}")
+	remoteCheckOut, remoteCheckErr := runner.Run("git", "ls-remote", "--exit-code", "--heads", "origin", "refs/heads/"+baseBranch)
+	remoteCheckSHA := parseLSRemoteHeadSHA(string(remoteCheckOut), "refs/heads/"+baseBranch)
+	if remoteCheckErr != nil || !IsFullCommitSHA(remoteCheckSHA) {
+		step.Status = "failed"
+		step.Reason = "fetch_failed"
+		if remoteCheckErr != nil {
+			step.Detail = "remote base head unavailable after fetch: " + remoteCheckErr.Error()
+		} else {
+			step.Detail = "remote base head is not a full commit SHA after fetch"
+		}
+		return *step
+	}
+	if remoteCheckSHA != remoteBaseSHA {
+		step.Status = "refused"
+		step.Reason = "remote_base_changed"
+		step.Detail = fmt.Sprintf("remote base is %s after fetch, expected planned %s", remoteCheckSHA, remoteBaseSHA)
+		return *step
+	}
+	fetchedOut, err := runner.Run("git", "--no-replace-objects", "rev-parse", "--verify", remoteBaseSHA+"^{commit}")
 	if err != nil {
 		step.Status = "failed"
 		step.Reason = "fetch_failed"
@@ -419,7 +437,7 @@ func applyLocalBaseFastForward(runner CommandRunner, baseBranch string, localBas
 		step.Detail = fmt.Sprintf("fetched base %s does not match planned remote base %s", fetchedSHA, remoteBaseSHA)
 		return *step
 	}
-	if _, err := runner.Run("git", "merge-base", "--is-ancestor", localBaseSHA, fetchedSHA); err != nil {
+	if _, err := runner.Run("git", "--no-replace-objects", "merge-base", "--is-ancestor", localBaseSHA, fetchedSHA); err != nil {
 		if localGitExitStatus(err, 1) {
 			step.Status = "refused"
 			step.Reason = "non_fast_forward_base"
@@ -543,7 +561,7 @@ func applyLocalBaseFastForward(runner CommandRunner, baseBranch string, localBas
 		return *step
 	}
 	if baseOwner != nil {
-		if _, err := runner.Run("git", "-C", baseOwner.Path, "merge", "--ff-only", fetchedSHA); err != nil {
+		if _, err := runner.Run("git", "--no-replace-objects", "-C", baseOwner.Path, "merge", "--ff-only", fetchedSHA); err != nil {
 			step.Status = "failed"
 			step.Reason = "fast_forward_failed"
 			step.Detail = err.Error()
@@ -675,27 +693,54 @@ func localWorktreeHiddenIndexFlags(runner CommandRunner, path string) (bool, err
 	return false, nil
 }
 
+func parseRebaseUpdateRefs(content string) ([]string, error) {
+	branches := []string{}
+	for index, rawLine := range strings.Split(content, "\n") {
+		line := strings.TrimSuffix(rawLine, "\r")
+		if line == "" {
+			continue
+		}
+		if branch, ok := strings.CutPrefix(line, "refs/heads/"); ok {
+			if branch == "" {
+				return nil, fmt.Errorf("empty branch name in rebase update-refs line %d", index+1)
+			}
+			branches = append(branches, branch)
+			continue
+		}
+		if strings.HasPrefix(line, "refs/") {
+			return nil, fmt.Errorf("unsupported ref in rebase update-refs line %d", index+1)
+		}
+		if IsFullCommitSHA(line) {
+			continue
+		}
+		return nil, fmt.Errorf("malformed rebase update-refs line %d", index+1)
+	}
+	return branches, nil
+}
+
 func localWorktreeReservedBranches(runner CommandRunner, records []localWorktreeRecord) (map[string]string, error) {
 	reserved := map[string]string{}
 	for _, record := range records {
 		if record.Bare || record.Path == "" {
 			continue
 		}
-		out, err := runner.Run("git", "-C", record.Path, "rev-parse", "--path-format=absolute", "--git-path", "BISECT_START", "--git-path", "rebase-merge/head-name", "--git-path", "rebase-apply/head-name")
+		out, err := runner.Run("git", "-C", record.Path, "rev-parse", "--path-format=absolute", "--git-path", "BISECT_START", "--git-path", "rebase-merge/head-name", "--git-path", "rebase-apply/head-name", "--git-path", "rebase-merge/update-refs")
 		if err != nil {
 			return nil, err
 		}
 		lines := strings.Split(strings.TrimRight(string(out), "\r\n"), "\n")
-		if len(lines) != 3 {
+		if len(lines) != 4 {
 			return nil, fmt.Errorf("unexpected git-path output for worktree state (%d lines)", len(lines))
 		}
 		states := []struct {
-			operation string
-			path      string
+			operation  string
+			path       string
+			updateRefs bool
 		}{
-			{"bisect", strings.TrimSuffix(lines[0], "\r")},
-			{"rebase", strings.TrimSuffix(lines[1], "\r")},
-			{"rebase", strings.TrimSuffix(lines[2], "\r")},
+			{"bisect", strings.TrimSuffix(lines[0], "\r"), false},
+			{"rebase", strings.TrimSuffix(lines[1], "\r"), false},
+			{"rebase", strings.TrimSuffix(lines[2], "\r"), false},
+			{"rebase", strings.TrimSuffix(lines[3], "\r"), true},
 		}
 		for _, state := range states {
 			data, readErr := os.ReadFile(state.path)
@@ -704,6 +749,18 @@ func localWorktreeReservedBranches(runner CommandRunner, records []localWorktree
 					continue
 				}
 				return nil, readErr
+			}
+			if state.updateRefs {
+				branches, parseErr := parseRebaseUpdateRefs(string(data))
+				if parseErr != nil {
+					return nil, parseErr
+				}
+				for _, branch := range branches {
+					if _, exists := reserved[branch]; !exists {
+						reserved[branch] = state.operation
+					}
+				}
+				continue
 			}
 			branch := strings.TrimSpace(string(data))
 			branch = strings.TrimPrefix(branch, "refs/heads/")
@@ -761,7 +818,7 @@ func parseWorktreePorcelainStatusZ(output string) (bool, []string) {
 }
 
 func localIgnoredConflict(runner CommandRunner, oldSHA string, newSHA string, ignored []string) (bool, error) {
-	diffOut, err := runner.Run("git", "diff", "--name-only", "-z", oldSHA, newSHA)
+	diffOut, err := runner.Run("git", "--no-replace-objects", "diff", "--name-only", "-z", oldSHA, newSHA)
 	if err != nil {
 		return false, err
 	}

@@ -285,9 +285,12 @@ verified merged and never forces:
   tip is an ancestor of the merged PR head (`git merge-base --is-ancestor`),
   no worktree holds it, and no worktree reserves it through an active
   bisect/rebase state (`BISECT_START`, `rebase-merge/head-name`,
-  `rebase-apply/head-name`). Unmerged local commits are refused
+  `rebase-apply/head-name`, and refs listed in `rebase-merge/update-refs`).
+  Unparsable reservation state fails closed. Unmerged local commits are refused
   (`unmerged_local_commits`) without removing the worktree; reserved branches
   are refused (`branch_reserved`); symbolic refs are refused before mutation;
+  ancestry uses `--no-replace-objects` so local replacement grafts cannot fake
+  containment;
   deletion rechecks ownership and reservation and uses a non-dereferencing
   compare-and-swap `git update-ref --no-deref -d` bounded to the planned tip.
   Stale `branch.<name>` config is removed after deletion.
@@ -297,11 +300,15 @@ verified merged and never forces:
   (`refs/heads/<base>`) so tag/branch name collisions do not false-refuse; an
   unowned local base ref is updated directly with a compare-and-swap `git
   update-ref --no-deref` after the old ref is verified. Apply fetches with
-  `--no-write-fetch-head --no-tags --refmap=` into no local refs, verifies the
-  planned remote commit object is available, rechecks ancestry, ref state,
-  worktree ownership, symbolic HEAD, hidden index flags, cleanliness, ignored
-  file conflicts, and active bisect/rebase reservation immediately before
-  mutation, and verifies the resulting ref. Non-fast-forward divergence
+  `--no-write-fetch-head --no-tags --refmap=` into no local refs, re-observes
+  the remote base head and refuses if it differs from the planned SHA
+  (`remote_base_changed`), verifies the planned remote commit object is
+  available, rechecks ancestry, ref state, worktree ownership, symbolic HEAD,
+  hidden index flags, cleanliness, ignored file conflicts, and active
+  bisect/rebase reservation immediately before mutation, and verifies the
+  resulting ref. Ancestry, diff, and checked-out fast-forward operations use
+  `--no-replace-objects` so local replacement grafts cannot fake containment.
+  Non-fast-forward divergence
   (`non_fast_forward_base`), dirty base worktrees (`base_worktree_dirty`),
   hidden index flags (`base_worktree_hidden_index_flags`), ignored files that
   an incoming change would overwrite (`base_worktree_ignored_conflict`),

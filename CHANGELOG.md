@@ -6,6 +6,8 @@ Gira uses SemVer tags. The bump rule is in `docs/release-distribution.md` ("Vers
 
 ## Unreleased
 
+## v4.1.0 - 2026-12-21
+
 Added:
 
 - `ticket finish --cleanup-local` opts in to local cleanup after verified merge:

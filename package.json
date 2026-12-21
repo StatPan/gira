@@ -10,6 +10,6 @@
   },
   "devDependencies": {
     "postcss": "^8.5.26",
-    "vitepress": "1.6.4"
+    "vitepress": "2.0.0-alpha.21"
   }
 }

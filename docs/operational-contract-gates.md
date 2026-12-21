@@ -21,7 +21,7 @@ Examples of blocked combinations:
 
 This gate is narrower than dogfood smoke testing. Dogfood proves that real CLI flows still work against GitHub. Operational contracts prove that Gira does not accept internally inconsistent lifecycle state as valid input.
 
-This gate is also narrower than release testing. Release tests cover packaging, command behavior, and distribution readiness. Operational contracts protect the meaning of shared JSON surfaces such as `ticket-status/v1`, `pr-readiness/v1`, `finish-readiness/v1`, and `workspace-queues/v1`.
+This gate is also narrower than release testing. Release tests cover packaging, command behavior, and distribution readiness. Operational contracts protect the meaning of shared JSON surfaces such as `ticket-status/v1`, `pr-readiness/v1`, `finish-readiness/v2`, and `workspace-queues/v1`.
 
 ## Local Command
 

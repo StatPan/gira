@@ -35,8 +35,8 @@ warnings, run evidence, queue state, finish readiness, or finish receipts.
 | Agent/owner class | `agent:*` labels | Yes | Mirror as visibility metadata, not runtime assignment. |
 | Target date | Milestone due date | Yes | Mirror due-date planning metadata. |
 | Queue state | `workspace-queues/v1` | No | Computed operating view; keep in CLI/export. |
-| Finish readiness | `finish-readiness/v1` | No | Computed gate over PR/check/review evidence; keep in CLI JSON. |
-| Finish receipt | `finish-receipt/v1` | No | Durable audit comment on the issue, not a Project field. |
+| Finish readiness | `finish-readiness/v2` | No | Computed gate over PR/check/review evidence; keep in CLI JSON. |
+| Finish receipt | `finish-receipt/v2` | No | Durable audit comment on the issue, not a Project field. |
 | Pulse | `pulse-report/v1alpha1` | No | Movement summary; keep in dashboard/export artifacts. |
 | Storage diagnostics | `config-storage-report/v1` | No | Local/operator state; never mirror to Projects. |
 | Dashboard warnings | Dashboard export | No | Computed attention signals; keep in export/report output. |

@@ -1513,7 +1513,7 @@ func hasWorkFinishAction(actions []WorkFinishAction, action string, status strin
 func buildWorkFinishReadiness(result WorkFinishResult) WorkFinishReadinessReport {
 	status := result.FinalStatus
 	report := WorkFinishReadinessReport{
-		SchemaVersion: "finish-readiness/v1",
+		SchemaVersion: "finish-readiness/v2",
 		Repository:    firstNonEmpty(status.Repo, result.Repo),
 		Issue: WorkFinishReadinessIssue{
 			Number:    firstPositive(status.Issue, result.Issue),
@@ -1691,7 +1691,7 @@ func buildWorkFinishReceipt(result WorkFinishResult) WorkFinishReceipt {
 		headConstraint = &copy
 	}
 	receipt := WorkFinishReceipt{
-		SchemaVersion:      "finish-receipt/v1",
+		SchemaVersion:      "finish-receipt/v2",
 		FinishedAt:         finishReceiptNow().Format(time.RFC3339),
 		Repository:         readiness.Repository,
 		Issue:              readiness.Issue,

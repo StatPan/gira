@@ -1,6 +1,6 @@
 # Finish Readiness Contract
 
-`finish-readiness/v1` and `finish-receipt/v1` are the public control-plane
+`finish-readiness/v2` and `finish-receipt/v2` are the public control-plane
 contracts behind `gira ticket finish`.
 
 They exist so humans, agents, adapters, and future MCP tools can decide whether
@@ -69,9 +69,9 @@ the JSON/approval warnings, and its approval action set explicitly includes the
 merge and remote-branch deletion detail.
 
 The dry-run output includes `work-finish-result/v1`, the embedded
-`finish-readiness/v1` report, and `gira-approval-plan/v1` approval evidence.
+`finish-readiness/v2` report, and `gira-approval-plan/v1` approval evidence.
 The apply output includes `work-finish-result/v1` and an embedded
-`finish-receipt/v1` when finish evidence is accepted.
+`finish-receipt/v2` when finish evidence is accepted.
 
 ## Source Of Truth
 
@@ -96,9 +96,24 @@ Other contexts and commit statuses remain separate. If the job's attempt cannot
 be verified, Gira retains the check rather than silently ignoring a failure;
 review approval is evaluated independently of check results.
 
-## `finish-readiness/v1`
+## Versioning and migration
 
-`finish-readiness/v1` answers one question:
+`finish-readiness/v2` and `finish-receipt/v2` supersede v1. In v2:
+
+- Skipped and neutral checks keep their own non-blocking states and are no
+  longer counted in `checks.passing`.
+- Zero reported checks under a verified no-required-checks policy report
+  `checks.status=not_required`, `checks.missing=false`, and `checks.policy`;
+  checked-out local cleanup state is included in the receipt when
+  `--cleanup-local` is used.
+
+Consumers that pin `schema_version` must move to v2. Rendered issue-comment
+receipts remain human-readable and legacy v1 receipt comments remain recognized
+by goal finish evidence checks.
+
+## `finish-readiness/v2`
+
+`finish-readiness/v2` answers one question:
 
 ```text
 Can this ticket safely finish now?
@@ -108,7 +123,7 @@ Required top-level fields:
 
 | Field | Meaning |
 | --- | --- |
-| `schema_version` | Always `finish-readiness/v1`. |
+| `schema_version` | Always `finish-readiness/v2`. |
 | `repository` | Target repository in `OWNER/REPO` form. |
 | `issue` | Ticket issue summary. |
 | `pull_request` | Linked PR summary and merge/review state. |
@@ -329,16 +344,16 @@ diagnostics stay in the local command result and are omitted from the
 published receipt. The approval plan and dry-run next step preserve
 `--cleanup-local`.
 
-## `finish-receipt/v1`
+## `finish-receipt/v2`
 
-`finish-receipt/v1` is durable audit evidence written after an accepted finish.
+`finish-receipt/v2` is durable audit evidence written after an accepted finish.
 It is rendered as a GitHub issue comment and embedded in the apply JSON result.
 
 Required fields:
 
 | Field | Meaning |
 | --- | --- |
-| `schema_version` | Always `finish-receipt/v1`. |
+| `schema_version` | Always `finish-receipt/v2`. |
 | `finished_at` | UTC completion timestamp. |
 | `repository` | Target repository. |
 | `issue` | Ticket issue summary at finish time. |
@@ -387,7 +402,7 @@ Candidate future improvements should be filed as separate tickets if accepted:
 
 - expose unresolved review-thread counts when GitHub evidence is available;
 - split `review` blockers into more precise reason codes;
-- include branch-policy mismatch details directly in `finish-readiness/v1`;
+- include branch-policy mismatch details directly in `finish-readiness/v2`;
 - make receipt idempotency explicit for repeated finish attempts.
 
 These are follow-ups, not prerequisites for treating the current contracts as

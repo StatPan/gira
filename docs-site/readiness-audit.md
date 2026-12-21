@@ -61,10 +61,10 @@ packet as a static local review page.
 gira ticket finish --dry-run --json
 ```
 
-`finish-readiness/v1` is the final merge and closure gate. It verifies linked PR
+`finish-readiness/v2` is the final merge and closure gate. It verifies linked PR
 state, check status, review state, label normalization, closing-reference
 evidence, acceptance checklist counts, warnings, and blockers before merge or
-receipt posting. Apply posts a concise `finish-receipt/v1` comment after
+receipt posting. Apply posts a concise `finish-receipt/v2` comment after
 successful completion.
 
 ## Drift Audit

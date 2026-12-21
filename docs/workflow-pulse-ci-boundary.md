@@ -16,7 +16,7 @@ Gira can compute and expose signals that help operators and agents decide the ne
 
 | Signal family | Purpose | Source |
 | --- | --- | --- |
-| Finish readiness | Decide whether a ticket can be merged, closed, or receipted. | `finish-readiness/v1`, PR state, checks, reviews, labels, branch trust. |
+| Finish readiness | Decide whether a ticket can be merged, closed, or receipted. | `finish-readiness/v2`, PR state, checks, reviews, labels, branch trust. |
 | Failed-check attention | Identify work that needs correction before finish. | PR check conclusions and `workspace-queues/v1` failed/check lanes. |
 | Review movement | Distinguish waiting-for-review, requested-changes, approved, and stale review states. | GitHub PR reviews and `pr-readiness/v1`. |
 | Queue movement | Show whether work is ready, in progress, blocked, in review, finish-ready, failed, or waiting on a human. | `workspace-queues/v1` and queue views. |

@@ -41,7 +41,7 @@ MCP tools should preserve these CLI concepts:
 
 | Concept | Parity rule |
 | --- | --- |
-| Schema versions | MCP payloads should preserve underlying Gira schema names such as `ticket-status/v1`, `queue-handoff/v1`, `worker-handoff/v1`, and `finish-readiness/v1`. |
+| Schema versions | MCP payloads should preserve underlying Gira schema names such as `ticket-status/v1`, `queue-handoff/v1`, `worker-handoff/v1`, and `finish-readiness/v2`. |
 | Readiness | MCP must report CLI/Gira readiness fields, not reinterpret readiness locally. |
 | Blockers and stop reasons | MCP should preserve stable blocker and stop reason codes verbatim. |
 | Next actions | MCP may expose `next_action`, `next_step`, and `next_safe_command`, but those are recommendations over canonical Gira commands. |

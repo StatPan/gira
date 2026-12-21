@@ -52,9 +52,9 @@ The first pulse model must be derived from existing Gira/GitHub evidence:
 - GitHub issues, labels, milestones, PRs, reviews, checks, and closing links.
 - Gira status labels such as `status:ready`, `status:in-progress`,
   `status:in-review`, `status:done`, and `resolution:superseded`.
-- Gira receipts such as `finish-receipt/v1`, supersede comments, self-review
+- Gira receipts such as `finish-receipt/v2`, supersede comments, self-review
   notes, and handoff notes when present.
-- `ticket-status/v1`, `pr-readiness/v1`, and `finish-readiness/v1`.
+- `ticket-status/v1`, `pr-readiness/v1`, and `finish-readiness/v2`.
 - `workspace-queues/v1` for current queue pressure and next safe actions.
 - `dashboard_export/v1alpha1` and `workspace-dashboard/v1alpha1` as optional
   exported views, not canonical inputs.
@@ -68,7 +68,7 @@ Pulse should group evidence into named signals instead of one opaque score.
 
 | Signal | Counts When | Source Evidence |
 | --- | --- | --- |
-| `finished` | A ticket closes through a linked merged PR or finish receipt. | PR state, closing reference, issue state, `finish-receipt/v1`. |
+| `finished` | A ticket closes through a linked merged PR or finish receipt. | PR state, closing reference, issue state, `finish-receipt/v2`. |
 | `reviewed` | A PR receives review movement or becomes finish-ready with checks passing. | PR review decision, checks, `pr-readiness/v1`. |
 | `refined` | An unready issue becomes worker-handoff-ready with goal, scope, and acceptance. | label transition to `status:ready`, `ticket-readiness/v1`. |
 | `unblocked` | A blocked or human-decision item leaves that lane with evidence. | label/status transition, blocker list, decision note. |

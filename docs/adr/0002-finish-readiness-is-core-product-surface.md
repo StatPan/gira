@@ -52,9 +52,9 @@ gira ticket finish --apply
 
 The core contracts are:
 
-- `finish-readiness/v1`: computed readiness from ticket, branch, PR, review,
+- `finish-readiness/v2`: computed readiness from ticket, branch, PR, review,
   checks, closing-reference, mergeability, labels, and policy evidence.
-- `finish-receipt/v1`: durable completion evidence written after an accepted
+- `finish-receipt/v2`: durable completion evidence written after an accepted
   finish.
 - `gira-approval-plan/v1`: the dry-run/apply approval boundary for finish and
   other mutations.
@@ -96,7 +96,7 @@ implemented outside the core product path.
 
 - README, docs, and command contracts should emphasize safe finish and
   repository evidence over broad project-management language.
-- `finish-readiness/v1` and `finish-receipt/v1` should be treated as public
+- `finish-readiness/v2` and `finish-receipt/v2` should be treated as public
   control-plane contracts rather than incidental command output.
 - MCP work should start as read-only exposure of existing CLI JSON surfaces,
   especially ticket status, checks, finish plans, queues, and handoff.
@@ -111,7 +111,7 @@ implemented outside the core product path.
 
 - #720: add this ADR.
 - #721: update README positioning around safe finish and repository evidence.
-- #722: harden `finish-readiness/v1` as a public control-plane contract.
+- #722: harden `finish-readiness/v2` as a public control-plane contract.
 - #723: stabilize `worker-handoff/v1` for harness-independent agents.
 - #724: define workflow pulse and CI reliability boundaries.
 - #725: research an agent workflow completion benchmark.

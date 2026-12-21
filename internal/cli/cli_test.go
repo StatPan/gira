@@ -4817,10 +4817,37 @@ func TestTicketPRPassesFinalTitleAndBodyFile(t *testing.T) {
 }
 
 func TestTicketPRRejectsBodyAndBodyFileTogether(t *testing.T) {
-	var stdout, stderr bytes.Buffer
-	code := Run([]string{"ticket", "pr", "126", "--repo", "StatPan/gira", "--dry-run", "--body", "inline", "--body-file", "pr.md"}, &stdout, &stderr)
-	if code != 2 || !strings.Contains(stderr.String(), "either --body or --body-file") {
-		t.Fatalf("expected body option conflict exit 2, got code=%d stderr=%s", code, stderr.String())
+	for _, args := range [][]string{
+		{"ticket", "pr", "126", "--repo", "StatPan/gira", "--dry-run", "--body", "inline", "--body-file", "pr.md"},
+		{"ticket", "pr", "126", "--repo", "StatPan/gira", "--dry-run", "--body", "", "--body-file", "pr.md"},
+		{"work", "pr", "--repo", "StatPan/gira", "--issue", "126", "--dry-run", "--body", "", "--body-file", "pr.md"},
+	} {
+		var stdout, stderr bytes.Buffer
+		code := Run(args, &stdout, &stderr)
+		if code != 2 || !strings.Contains(stderr.String(), "either --body or --body-file") {
+			t.Fatalf("args=%v expected body option conflict exit 2, got code=%d stderr=%s", args, code, stderr.String())
+		}
+	}
+}
+
+func TestTicketAndWorkPRRejectBlankMetadataOverrides(t *testing.T) {
+	cases := []struct {
+		args []string
+		want string
+	}{
+		{args: []string{"ticket", "pr", "126", "--repo", "StatPan/gira", "--dry-run", "--title", ""}, want: "--title must not be empty"},
+		{args: []string{"ticket", "pr", "126", "--repo", "StatPan/gira", "--dry-run", "--body", ""}, want: "--body must not be empty"},
+		{args: []string{"ticket", "pr", "126", "--repo", "StatPan/gira", "--dry-run", "--body-file", ""}, want: "--body-file must not be empty"},
+		{args: []string{"work", "pr", "--repo", "StatPan/gira", "--issue", "126", "--dry-run", "--title", ""}, want: "--title must not be empty"},
+		{args: []string{"work", "pr", "--repo", "StatPan/gira", "--issue", "126", "--dry-run", "--body", ""}, want: "--body must not be empty"},
+		{args: []string{"work", "pr", "--repo", "StatPan/gira", "--issue", "126", "--dry-run", "--body-file", ""}, want: "--body-file must not be empty"},
+	}
+	for _, tc := range cases {
+		var stdout, stderr bytes.Buffer
+		code := Run(tc.args, &stdout, &stderr)
+		if code != 2 || !strings.Contains(stderr.String(), tc.want) {
+			t.Fatalf("args=%v expected %q exit 2, got code=%d stderr=%s", tc.args, tc.want, code, stderr.String())
+		}
 	}
 }
 

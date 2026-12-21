@@ -850,8 +850,8 @@ func OpenWorkPRWithOptions(repo RepoRef, issueNumber int, options WorkPROptions,
 	if err != nil {
 		return WorkPRResult{}, err
 	}
-	prTitle := strings.TrimSpace(options.Title)
-	customTitle := prTitle != ""
+	prTitle := options.Title
+	customTitle := strings.TrimSpace(prTitle) != ""
 	if !customTitle {
 		prTitle = fmt.Sprintf("feat: %s", issue.Title)
 	}

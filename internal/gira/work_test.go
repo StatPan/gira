@@ -576,7 +576,7 @@ func TestOpenWorkPRApplyDraftKeepsInProgress(t *testing.T) {
 func TestOpenWorkPRWithOptionsUsesFinalTitleAndBodyOnCreate(t *testing.T) {
 	repo := RepoRef{Owner: "StatPan", Name: "gira"}
 	issueJSON := []byte(`{"number":126,"title":"Work command","state":"open","labels":[{"name":"status:in-progress"}]}`)
-	title := "ABC-123: final PR title"
+	title := " ABC-123: final PR title "
 	body := "## Summary\n\nFinal body for the first CI run.\n\nCloses #126\n"
 	prListKey := "gh pr list --repo StatPan/gira --state all --search repo:StatPan/gira is:pr 126 --json number,title,body,state,url,reviewDecision,isDraft,mergeStateStatus,statusCheckRollup,headRefName,baseRefName,headRefOid,baseRefOid --limit 20"
 	createKey := "gh pr create --repo StatPan/gira --title " + title + " --body " + body + " --base main"

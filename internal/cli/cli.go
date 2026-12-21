@@ -6762,6 +6762,24 @@ func runTicketPR(args []string, stdout io.Writer, stderr io.Writer) int {
 		_, _ = io.WriteString(stdout, ticketHelp)
 		return 0
 	}
+	provided := map[string]bool{}
+	fs.Visit(func(f *flag.Flag) { provided[f.Name] = true })
+	if provided["body"] && provided["body-file"] {
+		fmt.Fprint(stderr, "use either --body or --body-file, not both\n")
+		return 2
+	}
+	if provided["title"] && strings.TrimSpace(*title) == "" {
+		fmt.Fprint(stderr, "--title must not be empty\n")
+		return 2
+	}
+	if provided["body"] && strings.TrimSpace(*body) == "" {
+		fmt.Fprint(stderr, "--body must not be empty\n")
+		return 2
+	}
+	if provided["body-file"] && strings.TrimSpace(*bodyFile) == "" {
+		fmt.Fprint(stderr, "--body-file must not be empty\n")
+		return 2
+	}
 	resolvedBody, err := readPRBody(*body, *bodyFile, os.Stdin)
 	if err != nil {
 		fmt.Fprintf(stderr, "%v\n", err)
@@ -6778,7 +6796,7 @@ func runTicketPR(args []string, stdout io.Writer, stderr io.Writer) int {
 		return 2
 	}
 	var result gira.WorkPRResult
-	if strings.TrimSpace(*title) != "" || strings.TrimSpace(resolvedBody) != "" {
+	if provided["title"] || provided["body"] || provided["body-file"] {
 		result, err = newWorkPRResultWithOptions(repo, ticketNumber, gira.WorkPROptions{DryRun: *dryRun, Draft: *draft, Title: *title, Body: resolvedBody})
 	} else {
 		result, err = newWorkPRResult(repo, ticketNumber, *dryRun, *draft)
@@ -7441,6 +7459,24 @@ func runWorkPR(args []string, stdout io.Writer, stderr io.Writer) int {
 		_, _ = io.WriteString(stdout, workHelp)
 		return 0
 	}
+	provided := map[string]bool{}
+	fs.Visit(func(f *flag.Flag) { provided[f.Name] = true })
+	if provided["body"] && provided["body-file"] {
+		fmt.Fprint(stderr, "use either --body or --body-file, not both\n")
+		return 2
+	}
+	if provided["title"] && strings.TrimSpace(*title) == "" {
+		fmt.Fprint(stderr, "--title must not be empty\n")
+		return 2
+	}
+	if provided["body"] && strings.TrimSpace(*body) == "" {
+		fmt.Fprint(stderr, "--body must not be empty\n")
+		return 2
+	}
+	if provided["body-file"] && strings.TrimSpace(*bodyFile) == "" {
+		fmt.Fprint(stderr, "--body-file must not be empty\n")
+		return 2
+	}
 	resolvedBody, err := readPRBody(*body, *bodyFile, os.Stdin)
 	if err != nil {
 		fmt.Fprintf(stderr, "%v\n", err)
@@ -7452,7 +7488,7 @@ func runWorkPR(args []string, stdout io.Writer, stderr io.Writer) int {
 		return 2
 	}
 	var result gira.WorkPRResult
-	if strings.TrimSpace(*title) != "" || strings.TrimSpace(resolvedBody) != "" {
+	if provided["title"] || provided["body"] || provided["body-file"] {
 		result, err = newWorkPRResultWithOptions(repo, *issue, gira.WorkPROptions{DryRun: *dryRun, Draft: *draft, Title: *title, Body: resolvedBody})
 	} else {
 		result, err = newWorkPRResult(repo, *issue, *dryRun, *draft)

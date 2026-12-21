@@ -227,8 +227,8 @@ func OpenDevPRWithCreateOptions(repo RepoRef, issueNumber int, options DevPRCrea
 	if err != nil {
 		return DevPROpenResult{}, err
 	}
-	title := strings.TrimSpace(options.Title)
-	if title == "" {
+	title := options.Title
+	if strings.TrimSpace(title) == "" {
 		title = fmt.Sprintf("feat: %s", issue.Title)
 	}
 	body := options.Body

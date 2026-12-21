@@ -58,7 +58,7 @@ func TestOpenDevPR(t *testing.T) {
 
 func TestOpenDevPRWithCustomTitleAndBody(t *testing.T) {
 	repo := RepoRef{Owner: "StatPan", Name: "gira"}
-	title := "ABC-123: final title"
+	title := " ABC-123: final title "
 	body := "## Summary\n\nBody from file\n\nCloses #60\n"
 	runner := devPRRunner{outputs: map[string][]byte{
 		"gh api repos/StatPan/gira/issues/60":                                                    []byte(`{"number":60,"title":"Add PR loop","state":"open","labels":[{"name":"status:ready"}]}`),

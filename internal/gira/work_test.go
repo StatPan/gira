@@ -671,6 +671,23 @@ func TestOpenWorkPRWithOptionsRejectsCustomBodyWithoutClosingReferenceBeforePush
 	}
 }
 
+func TestOpenWorkPRWithOptionsRejectsNULBodyBeforePush(t *testing.T) {
+	repo := RepoRef{Owner: "StatPan", Name: "gira"}
+	runner := &workRunner{outputs: map[string][]byte{
+		"gh api repos/StatPan/gira/issues/126": []byte(`{"number":126,"title":"Work command","state":"open","labels":[{"name":"status:in-progress"}]}`),
+		"gh pr list --repo StatPan/gira --state all --search repo:StatPan/gira is:pr 126 --json number,title,body,state,url,reviewDecision,isDraft,mergeStateStatus,statusCheckRollup,headRefName,baseRefName,headRefOid,baseRefOid --limit 20": []byte(`[]`),
+	}}
+	_, err := OpenWorkPRWithOptions(repo, 126, WorkPROptions{Body: "## Summary\n\nCloses #126\x00"}, runner)
+	if err == nil || !strings.Contains(err.Error(), "NUL") {
+		t.Fatalf("expected NUL body rejection, got %v", err)
+	}
+	for _, call := range runner.calls {
+		if strings.HasPrefix(call, "git push") || strings.HasPrefix(call, "gh pr create ") || strings.Contains(call, "/labels") {
+			t.Fatalf("NUL body must fail before mutation: %v", runner.calls)
+		}
+	}
+}
+
 func TestOpenWorkPRWithOptionsExistingPRDryRunDoesNotPreviewUnappliedMetadata(t *testing.T) {
 	repo := RepoRef{Owner: "StatPan", Name: "gira"}
 	runner := &workRunner{outputs: map[string][]byte{
@@ -693,6 +710,9 @@ func TestOpenWorkPRWithOptionsExistingPRDryRunDoesNotPreviewUnappliedMetadata(t 
 	formatted := FormatWorkPR(result)
 	if strings.Contains(formatted, "title:") || strings.Contains(formatted, "body:") {
 		t.Fatalf("existing PR human dry-run must not preview unapplied metadata:\n%s", formatted)
+	}
+	if !strings.Contains(formatted, "warning: existing_linked_pr_metadata_unchanged") {
+		t.Fatalf("existing PR human dry-run missing metadata warning:\n%s", formatted)
 	}
 }
 

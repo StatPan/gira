@@ -4783,7 +4783,7 @@ func TestTicketPRPassesFinalTitleAndBodyFile(t *testing.T) {
 		newWorkPRResult = restoreDefault
 		newWorkPRResultWithOptions = restoreOptions
 	})
-	path := filepath.Join(t.TempDir(), "pr-body.md")
+	path := filepath.Join(t.TempDir(), "pr-body.md ")
 	body := "\n## Summary\n\nFinal body from file\n\nCloses #126\n\n"
 	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
 		t.Fatal(err)
@@ -4826,6 +4826,23 @@ func TestTicketPRRejectsBodyAndBodyFileTogether(t *testing.T) {
 		code := Run(args, &stdout, &stderr)
 		if code != 2 || !strings.Contains(stderr.String(), "either --body or --body-file") {
 			t.Fatalf("args=%v expected body option conflict exit 2, got code=%d stderr=%s", args, code, stderr.String())
+		}
+	}
+}
+
+func TestTicketAndWorkPRRejectNULBodyFile(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "nul-body.md")
+	if err := os.WriteFile(path, []byte("## Summary\n\nCloses #126\x00"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, args := range [][]string{
+		{"ticket", "pr", "126", "--repo", "StatPan/gira", "--dry-run", "--body-file", path},
+		{"work", "pr", "--repo", "StatPan/gira", "--issue", "126", "--dry-run", "--body-file", path},
+	} {
+		var stdout, stderr bytes.Buffer
+		code := Run(args, &stdout, &stderr)
+		if code != 2 || !strings.Contains(stderr.String(), "NUL") {
+			t.Fatalf("args=%v expected NUL rejection exit 2, got code=%d stderr=%s", args, code, stderr.String())
 		}
 	}
 }

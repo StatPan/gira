@@ -7895,11 +7895,13 @@ func boolCount(values ...bool) int {
 }
 
 func readPRBody(body string, bodyFile string, stdin io.Reader) (string, error) {
-	bodyFile = strings.TrimSpace(bodyFile)
 	if strings.TrimSpace(body) != "" && bodyFile != "" {
 		return "", fmt.Errorf("use either --body or --body-file, not both")
 	}
 	if strings.TrimSpace(body) != "" {
+		if strings.ContainsRune(body, '\x00') {
+			return "", fmt.Errorf("PR body must not contain NUL bytes")
+		}
 		return body, nil
 	}
 	if bodyFile == "" {
@@ -7917,6 +7919,9 @@ func readPRBody(body string, bodyFile string, stdin io.Reader) (string, error) {
 	}
 	if strings.TrimSpace(string(content)) == "" {
 		return "", fmt.Errorf("--body-file is empty")
+	}
+	if strings.ContainsRune(string(content), '\x00') {
+		return "", fmt.Errorf("--body-file must not contain NUL bytes")
 	}
 	return string(content), nil
 }
@@ -8391,6 +8396,9 @@ func formatTicketPR(result gira.WorkPRResult) string {
 		if strings.TrimSpace(result.Body) != "" {
 			fmt.Fprintf(&out, "body:\n%s\n", strings.TrimRight(result.Body, "\n"))
 		}
+	}
+	for _, warning := range result.Warnings {
+		fmt.Fprintf(&out, "warning: %s\n", warning)
 	}
 	fmt.Fprintf(&out, "next step: %s\n", next)
 	return out.String()

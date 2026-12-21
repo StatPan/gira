@@ -864,6 +864,9 @@ func OpenWorkPRWithOptions(repo RepoRef, issueNumber int, options WorkPROptions,
 	} else {
 		prBody = releaseImpactPRBody(issueNumber, issue.Body)
 	}
+	if strings.ContainsRune(prTitle, '\x00') || strings.ContainsRune(prBody, '\x00') {
+		return WorkPRResult{}, fmt.Errorf("PR title and body must not contain NUL bytes")
+	}
 	result := WorkPRResult{
 		Repo:               repo.FullName(),
 		Issue:              issueNumber,
@@ -1884,6 +1887,9 @@ func FormatWorkPR(result WorkPRResult) string {
 		if strings.TrimSpace(result.Body) != "" {
 			fmt.Fprintf(&b, "body:\n%s\n", strings.TrimRight(result.Body, "\n"))
 		}
+	}
+	for _, warning := range result.Warnings {
+		fmt.Fprintf(&b, "warning: %s\n", warning)
 	}
 	fmt.Fprintf(&b, "next step: %s\n", next)
 	return b.String()

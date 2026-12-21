@@ -1420,12 +1420,13 @@ func CoreCommandSpecs() []CommandSpec {
 		},
 		{
 			Path:    []string{"ticket", "finish"},
-			Summary: "Merge when allowed; draft needs preview; zero checks OK if none required; --allow-no-checks only for unknown policy.",
-			Usage:   "gira ticket finish [TICKET] --dry-run|--apply [--repo OWNER/REPO] [--expect-head FULL_SHA] [--sync-local] [--allow-no-checks]",
+			Summary: "Merge when allowed; draft needs preview; zero checks OK if none required; cleanup opt-in.",
+			Usage:   "gira ticket finish [TICKET] --dry-run|--apply [--repo OWNER/REPO] [--expect-head FULL_SHA] [--sync-local] [--cleanup-local] [--allow-no-checks]",
 			Since:   "v1.0.0",
 			Flags: []FlagSpec{
 				{Name: "--expect-head", Summary: "Require this full 40-character PR head SHA through refresh, merge, and native reconciliation; this pins the head, not the base."},
 				{Name: "--sync-local", Summary: "Opt in to syncing the local PR base branch after finish."},
+				{Name: "--cleanup-local", Summary: "Opt in to post-merge local cleanup: remove the clean linked ticket worktree, delete the merged ticket branch, and fast-forward the base ref without checkout. Refuses dirty, unmerged, or non-fast-forward states without forcing."},
 				{Name: "--allow-no-checks", Summary: "Attest zero reported checks when required-check policy is unverified. Never bypasses required, failing, pending, or unavailable checks."},
 				{Name: "--dry-run", Summary: "Preview finish gates and planned mutations without applying them."},
 				{Name: "--apply", Summary: "Apply the ready transition or merge only after the current finish gates pass."},
@@ -1438,6 +1439,7 @@ func CoreCommandSpecs() []CommandSpec {
 				{Summary: "Preview finish", Command: "gira ticket finish --dry-run"},
 				{Summary: "Bind finish to a reviewed PR head", Command: "gira ticket finish 42 --expect-head 0123456789abcdef0123456789abcdef01234567 --dry-run"},
 				{Summary: "Finish a PR with zero checks when required-check policy is unverified", Command: "gira ticket finish 42 --allow-no-checks --dry-run"},
+				{Summary: "Plan local worktree, branch, and base cleanup after finish", Command: "gira ticket finish 42 --cleanup-local --dry-run"},
 			},
 		},
 		{

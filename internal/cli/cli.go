@@ -956,7 +956,7 @@ Usage:
   gira ticket transition [TICKET] --to STATUS --dry-run|--apply [--repo OWNER/REPO] [--json]
   gira ticket checks [TICKET] [--repo OWNER/REPO] [--detail] [--json]
   gira ticket wait [TICKET] [--repo OWNER/REPO] [--timeout 5m] [--interval 5s] [--detail] [--json]
-  gira ticket finish [TICKET] --dry-run|--apply [--repo OWNER/REPO] [--expect-head SHA] [--wait 0s] [--sync-local] [--allow-no-checks] [--json]
+  gira ticket finish [TICKET] --dry-run|--apply [--repo OWNER/REPO] [--expect-head SHA] [--wait 0s] [--sync-local] [--cleanup-local] [--allow-no-checks] [--json]
   gira ticket status [TICKET] [--repo OWNER/REPO] [--json|--html --output PATH]
 
 Commands:
@@ -1007,6 +1007,7 @@ Flags:
   --wait duration  Optional pending-check wait for ticket finish. Default: 0s
   --expect-head string Require this full 40-character PR head SHA throughout finish
   --allow-no-checks  Allow zero reported checks when the required-check policy could not be verified
+  --cleanup-local  Opt in to removing the clean ticket worktree and merged branch and fast-forwarding base without checkout
   --timeout duration  Pending-check wait timeout for ticket wait. Default: 5m
   --interval duration  Poll interval for ticket wait. Default: 5s
   --detail         Show the Actions run, attempt, and current or failed step
@@ -7156,6 +7157,7 @@ func runTicketFinish(args []string, stdout io.Writer, stderr io.Writer) int {
 	wait := fs.Duration("wait", 0, "Optional pending-check wait")
 	expectHead := fs.String("expect-head", "", "Require this full 40-character PR head SHA throughout finish")
 	syncLocal := fs.Bool("sync-local", false, "Opt in to syncing the local PR base branch after finish")
+	cleanupLocal := fs.Bool("cleanup-local", false, "Opt in to removing the clean ticket worktree and merged ticket branch and fast-forwarding the PR base without checkout")
 	allowNoChecks := fs.Bool("allow-no-checks", false, "Allow zero reported checks when the required-check policy could not be verified")
 	jsonOutput := fs.Bool("json", false, "Emit stable JSON output")
 	help := fs.Bool("help", false, "Show help")
@@ -7189,12 +7191,15 @@ func runTicketFinish(args []string, stdout io.Writer, stderr io.Writer) int {
 		_, _ = io.WriteString(stderr, ticketHelp)
 		return 2
 	}
-	result, err := newWorkFinishResult(repo, ticketNumber, *dryRun, *wait, gira.WorkFinishOptions{SyncLocal: *syncLocal, ExpectedHeadSHA: *expectHead, AllowNoChecks: *allowNoChecks})
+	result, err := newWorkFinishResult(repo, ticketNumber, *dryRun, *wait, gira.WorkFinishOptions{SyncLocal: *syncLocal, CleanupLocal: *cleanupLocal, ExpectedHeadSHA: *expectHead, AllowNoChecks: *allowNoChecks})
 	if result.Wait == "" {
 		result.Wait = wait.String()
 	}
 	if *syncLocal {
 		result.SyncLocal = true
+	}
+	if *cleanupLocal {
+		result.CleanupLocal = true
 	}
 	result = normalizeTicketFinishResult(result)
 	if result.OutcomeEvaluated || result.Readiness.SchemaVersion != "" || len(result.Blockers) > 0 {

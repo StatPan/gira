@@ -5551,6 +5551,29 @@ func TestTicketFinishSyncLocalFlagPassesOption(t *testing.T) {
 	}
 }
 
+func TestTicketFinishCleanupLocalFlagPassesOption(t *testing.T) {
+	restore := newWorkFinishResult
+	t.Cleanup(func() { newWorkFinishResult = restore })
+	newWorkFinishResult = func(repo gira.RepoRef, issue int, dryRun bool, wait time.Duration, options gira.WorkFinishOptions) (gira.WorkFinishResult, error) {
+		if repo.FullName() != "StatPan/gira" || issue != 219 || !dryRun || !options.CleanupLocal {
+			t.Fatalf("unexpected args repo=%s issue=%d dryRun=%t wait=%s options=%+v", repo.FullName(), issue, dryRun, wait, options)
+		}
+		return gira.WorkFinishResult{Repo: repo.FullName(), Issue: issue, DryRun: true, CleanupLocal: true, NextStep: "gira ticket finish --repo StatPan/gira --ticket 219 --cleanup-local --apply"}, nil
+	}
+	var stdout, stderr bytes.Buffer
+	code := Run([]string{"ticket", "finish", "219", "--repo", "StatPan/gira", "--dry-run", "--cleanup-local", "--json"}, &stdout, &stderr)
+	if code != 0 {
+		t.Fatalf("exit code = %d, want 0; stderr: %s", code, stderr.String())
+	}
+	var report gira.WorkFinishResult
+	if err := json.Unmarshal(stdout.Bytes(), &report); err != nil {
+		t.Fatalf("decode ticket finish cleanup-local JSON: %v\n%s", err, stdout.String())
+	}
+	if !report.CleanupLocal || report.Approval == nil || report.Approval.ApplyCommand != "gira ticket finish 219 --repo StatPan/gira --cleanup-local --apply" {
+		t.Fatalf("ticket finish approval should preserve cleanup-local: %+v", report.Approval)
+	}
+}
+
 func TestTicketFinishExpectHeadPassesOptionAndApprovalReplay(t *testing.T) {
 	const expectedHead = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
 	restore := newWorkFinishResult

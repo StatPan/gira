@@ -52,7 +52,7 @@ The expected head is immutable for that invocation. Gira checks it at intake,
 after a checks refresh or Draft ready transition, immediately before merge,
 and in native merged-state readback. The merge request and rate-limit REST
 fallback use that same SHA. Drift or unavailable native reconciliation blocks
-issue closure, Jira completion, receipt posting, and local sync. This pins the
+issue closure, Jira completion, receipt posting, local sync, and local cleanup. This pins the
 PR head; it does not atomically pin the target base branch.
 
 `ticket finish` always expresses terminal merge intent; it is not a ready-only
@@ -260,6 +260,74 @@ recorded-review lane also rechecks the base binding and current receipt
 immediately before merge. GitHub's merge API does
 not expose a corresponding base-SHA precondition, so Gira retains its existing
 base checks without claiming that the base is atomic.
+
+## Local Cleanup
+
+`--cleanup-local` is an explicit opt-in for local repository cleanup after a
+verified merge (and is planned in `--dry-run`). It is independent of
+`--sync-local`; when both are supplied, `--cleanup-local` owns base sync and
+the old checkout-based sync is skipped. Cleanup runs only after the PR is
+verified merged and never forces:
+
+- **Worktree**: remove the ticket branch's linked worktree only when the
+  branch has exactly one owner, it is not the current or primary worktree (path
+  or filesystem identity), it is not locked, and explicit `git status
+  --porcelain --untracked-files=all --ignored=matching` is clean and no index
+  entry has hidden assume-unchanged/skip-worktree flags (`git ls-files -v -z`).
+  Dirty/untracked (`dirty_worktree`), ignored (`ignored_files_present`),
+  hidden-flag (`hidden_index_flags`), locked (`locked_worktree`),
+  duplicate-owner (`multiple_worktrees`), and changed (`worktree_changed`)
+  states are refused. Worktree paths are parsed from NUL-delimited `git
+  worktree list --porcelain -z` output without trimming spaces or embedded
+  newlines (only the Git output record terminator is removed), and ownership
+  is rechecked immediately before removal.
+- **Branch**: delete the local PR head branch only when its non-symbolic ref
+  tip is an ancestor of the merged PR head (`git merge-base --is-ancestor`),
+  no worktree holds it, and no worktree reserves it through an active
+  bisect/rebase state (`BISECT_START`, `rebase-merge/head-name`,
+  `rebase-apply/head-name`, and refs listed in `rebase-merge/update-refs`).
+  Unparsable reservation state fails closed. Unmerged local commits are refused
+  (`unmerged_local_commits`) without removing the worktree; reserved branches
+  are refused (`branch_reserved`); symbolic refs are refused before mutation;
+  ancestry is proven against the captured branch tip SHA (the same immutable
+  SHA used by compare-and-swap deletion) with `--no-replace-objects` so local
+  replacement grafts cannot fake containment; an active legacy graft file makes
+  cleanup fail closed (`legacy_grafts_present`) before any mutation;
+  deletion rechecks ownership and reservation and uses a non-dereferencing
+  compare-and-swap `git update-ref --no-deref -d` bounded to the planned tip.
+  Stale `branch.<name>` config is removed after deletion.
+- **Base**: fast-forward the PR base branch to the remote base without
+  checkout. A clean worktree that has the base checked out is fast-forwarded in
+  place (`git -C PATH merge --ff-only`) after comparing the full symbolic HEAD
+  (`refs/heads/<base>`) so tag/branch name collisions do not false-refuse; an
+  unowned local base ref is updated directly with a compare-and-swap `git
+  update-ref --no-deref` after the old ref is verified. Apply fetches with
+  `--no-write-fetch-head --no-tags --refmap=` into no local refs, re-observes
+  the remote base head and refuses if it differs from the planned SHA
+  (`remote_base_changed`), verifies the planned remote commit object is
+  available, rechecks ancestry, ref state, worktree ownership, symbolic HEAD,
+  hidden index flags, cleanliness, ignored file conflicts, and active
+  bisect/rebase reservation immediately before mutation, and verifies the
+  resulting ref. Ancestry, diff, and checked-out fast-forward operations use
+  `--no-replace-objects` so local replacement grafts cannot fake containment.
+  Non-fast-forward divergence
+  (`non_fast_forward_base`), dirty base worktrees (`base_worktree_dirty`),
+  hidden index flags (`base_worktree_hidden_index_flags`), ignored files that
+  an incoming change would overwrite (`base_worktree_ignored_conflict`),
+  reserved base branches (`base_reserved`), remote/timing changes
+  (`remote_base_changed`, `base_changed_during_cleanup`,
+  `base_worktree_changed`), and symbolic refs are refused; nothing local is
+  updated. Dry-run does not fetch; when the remote base object is unavailable
+  locally it reports `planned` with reason `remote_fetch_required` as a
+  provisional plan.
+
+Each step reports `planned`, `applied`, `skipped`, `refused`, or `failed` in
+`local_cleanup` (actions `local:cleanup_worktree`, `local:cleanup_branch`,
+`local:cleanup_base`) and in the finish receipt's `- Local cleanup:` line. The
+finish receipt's cleanup record is sanitized: local paths and raw Git
+diagnostics stay in the local command result and are omitted from the
+published receipt. The approval plan and dry-run next step preserve
+`--cleanup-local`.
 
 ## `finish-receipt/v1`
 

@@ -117,6 +117,7 @@ type WorkFinishReceipt struct {
 	TelemetrySummary   *TicketStatusTelemetry      `json:"telemetry_summary,omitempty"`
 	LabelChanges       []string                    `json:"label_changes"`
 	FinalState         WorkFinishReceiptFinalState `json:"final_state"`
+	LocalCleanup       *WorkFinishLocalCleanup     `json:"local_cleanup,omitempty"`
 	Warnings           []string                    `json:"warnings,omitempty"`
 	Target             string                      `json:"target"`
 	RenderedBody       string                      `json:"rendered_body"`
@@ -174,6 +175,7 @@ type WorkFinishResult struct {
 	DryRun             bool                      `json:"dry_run"`
 	Wait               string                    `json:"wait"`
 	SyncLocal          bool                      `json:"sync_local,omitempty"`
+	CleanupLocal       bool                      `json:"cleanup_local,omitempty"`
 	AllowNoChecks      bool                      `json:"allow_no_checks,omitempty"`
 	ChecksPolicy       *DevPRChecksPolicy        `json:"checks_policy,omitempty"`
 	PRLookupAttempts   int                       `json:"pr_lookup_attempts,omitempty"`
@@ -191,6 +193,7 @@ type WorkFinishResult struct {
 	ReviewEvidence     FinishReviewEvidence      `json:"review_evidence,omitempty"`
 	HeadConstraint     *WorkFinishHeadConstraint `json:"head_constraint,omitempty"`
 	LocalSync          WorkFinishLocalSync       `json:"local_sync"`
+	LocalCleanup       *WorkFinishLocalCleanup   `json:"local_cleanup,omitempty"`
 	FinalStatus        WorkStatusResult          `json:"final_status"`
 	Readiness          WorkFinishReadinessReport `json:"readiness"`
 	Receipt            WorkFinishReceipt         `json:"receipt"`
@@ -203,6 +206,7 @@ type WorkFinishResult struct {
 
 type WorkFinishOptions struct {
 	SyncLocal       bool   `json:"sync_local"`
+	CleanupLocal    bool   `json:"cleanup_local,omitempty"`
 	ExpectedHeadSHA string `json:"expected_head_sha,omitempty"`
 	AllowNoChecks   bool   `json:"allow_no_checks,omitempty"`
 }
@@ -239,6 +243,7 @@ func FinishWorkWithOptions(repo RepoRef, issueNumber int, dryRun bool, wait time
 		DryRun:        dryRun,
 		Wait:          wait.String(),
 		SyncLocal:     options.SyncLocal,
+		CleanupLocal:  options.CleanupLocal,
 		Actions:       []WorkFinishAction{},
 		Blockers:      []string{},
 		Warnings:      []string{},
@@ -422,7 +427,7 @@ func FinishWorkWithOptions(repo RepoRef, issueNumber int, dryRun bool, wait time
 			result.Blockers = mergeBlockers(status.Blockers)
 			result.Blockers = appendUniqueStrings(result.Blockers, jiraDone.Blockers...)
 			appendJiraDoneBlockedAction(&result, jiraDone)
-			result.NextStep = fmt.Sprintf("%s; then rerun --dry-run before merge", workFinishCommandWithOptions(repo, issueNumber, options.ExpectedHeadSHA, "--apply", result.AllowNoChecks))
+			result.NextStep = fmt.Sprintf("%s; then rerun --dry-run before merge", workFinishCommandWithOptions(repo, issueNumber, options.ExpectedHeadSHA, "--apply", result.AllowNoChecks, result.CleanupLocal))
 			return finishWithStatus(repo, issueNumber, runner, result, &status, nil)
 		}
 		if _, err := runner.Run("gh", "pr", "ready", fmt.Sprintf("%d", status.PRNumber), "--repo", repo.FullName()); err != nil {
@@ -449,7 +454,7 @@ func FinishWorkWithOptions(repo RepoRef, issueNumber int, dryRun bool, wait time
 		}
 		result.Blockers = mergeBlockers(status.Blockers)
 		result.LocalSync = WorkFinishLocalSync{Skipped: true, Reason: "ready_transition_only"}
-		nextStep := workFinishCommandWithOptions(repo, issueNumber, options.ExpectedHeadSHA, "--dry-run", result.AllowNoChecks)
+		nextStep := workFinishCommandWithOptions(repo, issueNumber, options.ExpectedHeadSHA, "--dry-run", result.AllowNoChecks, result.CleanupLocal)
 		result.NextStep = nextStep
 		report, reportErr := finishWithStatus(repo, issueNumber, runner, result, &status, nil)
 		setWorkFinishNextStep(&report, nextStep)
@@ -540,7 +545,7 @@ func FinishWorkWithOptions(repo RepoRef, issueNumber int, dryRun bool, wait time
 		if jiraDone.Enabled {
 			result.Blockers = appendUniqueStrings(result.Blockers, "unmerged_pr")
 			appendJiraDoneBlockedAction(&result, jiraDone)
-			result.NextStep = workFinishCommandWithOptions(repo, issueNumber, options.ExpectedHeadSHA, "--apply", result.AllowNoChecks)
+			result.NextStep = workFinishCommandWithOptions(repo, issueNumber, options.ExpectedHeadSHA, "--apply", result.AllowNoChecks, result.CleanupLocal)
 		}
 		return finishWithLocalSync(repo, issueNumber, runner, result, true, &status, &status, options)
 	}
@@ -935,13 +940,16 @@ func workFinishCommandWithNoChecks(repo RepoRef, issueNumber int, expectedHeadSH
 	return workFinishCommandWithOptions(repo, issueNumber, expectedHeadSHA, mode, true)
 }
 
-func workFinishCommandWithOptions(repo RepoRef, issueNumber int, expectedHeadSHA string, mode string, allowNoChecks bool) string {
+func workFinishCommandWithOptions(repo RepoRef, issueNumber int, expectedHeadSHA string, mode string, allowNoChecks bool, cleanupLocal ...bool) string {
 	command := fmt.Sprintf("gira ticket finish --repo %s --ticket %d", repo.FullName(), issueNumber)
 	if expectedHeadSHA != "" {
 		command += " --expect-head " + expectedHeadSHA
 	}
 	if allowNoChecks {
 		command += " --allow-no-checks"
+	}
+	if len(cleanupLocal) > 0 && cleanupLocal[0] {
+		command += " --cleanup-local"
 	}
 	if strings.TrimSpace(mode) != "" {
 		command += " " + strings.TrimSpace(mode)
@@ -1227,9 +1235,17 @@ func appendJiraDoneBlockedAction(result *WorkFinishResult, gate jiraDoneTransiti
 }
 
 func finishWithLocalSync(repo RepoRef, issueNumber int, runner CommandRunner, result WorkFinishResult, mergePlanned bool, knownPRStatus *DevPRStatusResult, localSyncPRStatus *DevPRStatusResult, options WorkFinishOptions) (WorkFinishResult, error) {
-	local, actions := planLocalBaseSync(repo, runner, result.DryRun, localSyncPRStatus, options.SyncLocal)
-	result.LocalSync = local
-	result.Actions = append(result.Actions, actions...)
+	if options.CleanupLocal {
+		result.LocalSync = WorkFinishLocalSync{Skipped: true, Reason: "cleanup_local_selected"}
+		result.Actions = append(result.Actions, WorkFinishAction{Action: "local:sync_base", Status: "skipped", Detail: result.LocalSync.Reason})
+		cleanup, cleanupActions := runLocalCleanup(repo, runner, result.DryRun, result.Merged || result.AlreadyDone, knownPRStatus, true)
+		result.LocalCleanup = cleanup
+		result.Actions = append(result.Actions, cleanupActions...)
+	} else {
+		local, actions := planLocalBaseSync(repo, runner, result.DryRun, localSyncPRStatus, options.SyncLocal)
+		result.LocalSync = local
+		result.Actions = append(result.Actions, actions...)
+	}
 	if mergePlanned && len(result.Blockers) == 0 {
 		actions, err := convergeFinishedIssue(repo, issueNumber, result.Merged || result.AlreadyDone, result.DryRun, runner)
 		if err != nil {
@@ -1239,22 +1255,22 @@ func finishWithLocalSync(repo RepoRef, issueNumber int, runner CommandRunner, re
 		}
 		result.Actions = append(result.Actions, actions...)
 	}
-	if !result.DryRun && mergePlanned && local.Attempted && !local.Skipped {
-		if _, err := runner.Run("git", "checkout", local.TargetBranch); err != nil {
+	if !options.CleanupLocal && !result.DryRun && mergePlanned && result.LocalSync.Attempted && !result.LocalSync.Skipped {
+		if _, err := runner.Run("git", "checkout", result.LocalSync.TargetBranch); err != nil {
 			result.LocalSync.Reason = "checkout_failed"
-			result.Warnings = append(result.Warnings, fmt.Sprintf("local sync skipped after merge: checkout %s: %v", local.TargetBranch, err))
+			result.Warnings = append(result.Warnings, fmt.Sprintf("local sync skipped after merge: checkout %s: %v", result.LocalSync.TargetBranch, err))
 			setWorkFinishAction(result.Actions, "local:sync_base", "failed", result.LocalSync.Reason)
-		} else if _, err := runner.Run("git", "pull", "--ff-only", "origin", local.TargetBranch); err != nil {
+		} else if _, err := runner.Run("git", "pull", "--ff-only", "origin", result.LocalSync.TargetBranch); err != nil {
 			result.LocalSync.Reason = "pull_failed"
-			result.Warnings = append(result.Warnings, fmt.Sprintf("local sync skipped after merge: pull %s: %v", local.TargetBranch, err))
+			result.Warnings = append(result.Warnings, fmt.Sprintf("local sync skipped after merge: pull %s: %v", result.LocalSync.TargetBranch, err))
 			setWorkFinishAction(result.Actions, "local:sync_base", "failed", result.LocalSync.Reason)
 		} else {
-			setWorkFinishAction(result.Actions, "local:sync_base", "applied", "checkout "+local.TargetBranch+" and pull --ff-only")
+			setWorkFinishAction(result.Actions, "local:sync_base", "applied", "checkout "+result.LocalSync.TargetBranch+" and pull --ff-only")
 		}
 	}
 	report, err := finishWithStatus(repo, issueNumber, runner, result, knownPRStatus, nil)
 	if report.DryRun && mergePlanned && !report.AlreadyDone && len(report.Blockers) == 0 {
-		setWorkFinishNextStep(&report, workFinishCommandWithOptions(repo, issueNumber, options.ExpectedHeadSHA, "--apply", report.AllowNoChecks))
+		setWorkFinishNextStep(&report, workFinishCommandWithOptions(repo, issueNumber, options.ExpectedHeadSHA, "--apply", report.AllowNoChecks, report.CleanupLocal))
 	}
 	return report, err
 }
@@ -1450,7 +1466,7 @@ func finishWithStatus(repo RepoRef, issueNumber int, runner CommandRunner, resul
 				if result.HeadConstraint != nil && result.HeadConstraint.ExpectedSource == "caller" {
 					expectedHeadSHA = result.HeadConstraint.ExpectedHeadSHA
 				}
-				result.NextStep = workFinishCommandWithOptions(repo, issueNumber, expectedHeadSHA, "--apply", result.AllowNoChecks)
+				result.NextStep = workFinishCommandWithOptions(repo, issueNumber, expectedHeadSHA, "--apply", result.AllowNoChecks, result.CleanupLocal)
 				result.FinalStatus.NextStep = result.NextStep
 			} else {
 				result.NextStep = status.NextStep
@@ -1698,6 +1714,9 @@ func buildWorkFinishReceipt(result WorkFinishResult) WorkFinishReceipt {
 		Warnings: append([]string(nil), readiness.Warnings...),
 		Target:   fmt.Sprintf("issue#%d", result.Issue),
 	}
+	if result.LocalCleanup != nil {
+		receipt.LocalCleanup = sanitizedLocalCleanupReceipt(result.LocalCleanup)
+	}
 	if receipt.TelemetrySummary != nil {
 		receipt.Warnings = appendUniqueStrings(receipt.Warnings, receipt.TelemetrySummary.Warnings...)
 	}
@@ -1766,6 +1785,9 @@ func renderWorkFinishReceipt(receipt WorkFinishReceipt) string {
 	fmt.Fprintf(&b, "- Evidence: %s\n", evidence)
 	fmt.Fprintf(&b, "- AI Delivery Telemetry: %s\n", telemetry)
 	fmt.Fprintf(&b, "- Label changes: %s\n", labels)
+	if line := renderLocalCleanupReceipt(receipt.LocalCleanup); line != "" {
+		b.WriteString(line)
+	}
 	fmt.Fprintf(&b, "- Warnings: %s\n", warnings)
 	fmt.Fprintf(&b, "- Next: %s\n", valueOrUnknown(receipt.FinalState.NextStep))
 	return b.String()

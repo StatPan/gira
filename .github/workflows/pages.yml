@@ -1,9 +1,6 @@
 name: Docs site
 
 on:
-  pull_request:
-    branches:
-      - main
   push:
     branches:
       - main
@@ -30,11 +27,8 @@ jobs:
       - name: Install docs dependencies
         run: npm ci
 
-      - name: Validate docs contract
+      - name: Validate docs contract and build docs site
         run: sh scripts/check-docs-contract.sh .
-
-      - name: Build docs site
-        run: sh scripts/build-docs-site.sh docs-site site
 
       - name: Configure Pages
         id: configure-pages

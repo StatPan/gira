@@ -2304,10 +2304,20 @@ Discovery tier: `managed_delivery`.
 Usage:
 
 ```bash
-gira ticket pr [TICKET] --dry-run|--apply [--repo OWNER/REPO] [--draft]
+gira ticket pr [TICKET] --dry-run|--apply [--repo OWNER/REPO] [--draft] [--title TITLE] [--body TEXT|--body-file PATH|-]
 ```
 
 Since: `v1.0.0`
+
+Flags:
+
+- `--draft`: Create the PR as a draft.
+- `--title`: Final PR title. Default: feat: TICKET_TITLE.
+- `--body`: Final PR body. Mutually exclusive with --body-file.
+- `--body-file`: Read final PR body from file or stdin with -.
+- `--dry-run`: Preview PR creation or validation, including final title and body.
+- `--apply`: Create or validate the linked PR and move the ticket status.
+- `--json`: Emit stable JSON output.
 
 Examples:
 
@@ -2315,6 +2325,18 @@ Examples:
 
 ```bash
 gira ticket pr --apply --draft
+```
+
+- Preview final title and body before creating
+
+```bash
+gira ticket pr 42 --dry-run --title "ABC-123: final title" --body-file pr-body.md
+```
+
+- Create with final title and body in one call
+
+```bash
+gira ticket pr 42 --apply --title "ABC-123: final title" --body-file pr-body.md
 ```
 
 Documented in: `README.md`, `docs-site/ticket-workflow.md`, `docs/dogfood.md`

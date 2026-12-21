@@ -950,7 +950,7 @@ Usage:
   gira ticket review [TICKET] [--repo OWNER/REPO] [--pr N] [--diff-summary] [--include-diff] [--json|--html --output PATH]
   gira ticket self-review [TICKET] [--repo OWNER/REPO] [--pr N] [--diff-summary] --dry-run|--apply [--json]
   gira ticket start [TICKET|JIRA-KEY] --dry-run|--apply [--repo OWNER/REPO] [--base BRANCH] [--branch auto|new|current|NAME] [--create|--current|--adopt BRANCH] [--json]
-  gira ticket pr [TICKET] --dry-run|--apply [--repo OWNER/REPO] [--draft] [--json]
+  gira ticket pr [TICKET] --dry-run|--apply [--repo OWNER/REPO] [--draft] [--title TITLE] [--body TEXT|--body-file PATH|-] [--json]
   gira ticket note [TICKET] "BODY" --dry-run|--apply [--repo OWNER/REPO] [--kind progress|blocker|decision|handoff|summary|check] [--target auto|issue|pr|both] [--body TEXT|--body-file PATH|-] [--json]
   gira ticket supersede [TICKET] --replacement-title TITLE --body-file PATH|- --dry-run|--apply [--repo OWNER/REPO] [--close-draft-pr] [--json]
   gira ticket transition [TICKET] --to STATUS --dry-run|--apply [--repo OWNER/REPO] [--json]
@@ -1004,6 +1004,9 @@ Flags:
   --dry-run        Preview without mutation
   --apply          Apply branch, PR, and status label changes
   --draft          Create/keep PR as draft for ticket pr
+  --title string   Final PR title for ticket pr. Defaults to feat: <ticket title>
+  --body string    Final PR body for ticket pr
+  --body-file string Read final PR body from file, or "-" for stdin
   --wait duration  Optional pending-check wait for ticket finish. Default: 0s
   --expect-head string Require this full 40-character PR head SHA throughout finish
   --allow-no-checks  Allow zero reported checks when the required-check policy could not be verified
@@ -1222,7 +1225,7 @@ const workHelp = `Daily issue lifecycle command.
 Usage:
   gira start --repo OWNER/REPO --issue N --dry-run|--apply [--json]
   gira work start --repo OWNER/REPO --issue N --branch auto|new|current|NAME [--create|--current|--adopt BRANCH] --dry-run|--apply [--json]
-  gira work pr --repo OWNER/REPO --issue N --dry-run|--apply [--draft] [--json]
+  gira work pr --repo OWNER/REPO --issue N --dry-run|--apply [--draft] [--title TITLE] [--body TEXT|--body-file PATH|-] [--json]
   gira work status --repo OWNER/REPO --issue N [--json]
 
 Commands:
@@ -1238,6 +1241,9 @@ Flags:
   --dry-run      Preview without mutation
   --apply        Apply branch, PR, and status label changes
   --draft        Create/keep PR as draft for work pr
+  --title string Final PR title for work pr
+  --body string  Final PR body for work pr
+  --body-file string Read final PR body from file, or - for stdin
   --json         Emit stable JSON output
   -h, --help     Show help
 `
@@ -1674,6 +1680,10 @@ var newWorkStartResultWithOptions = func(repo gira.RepoRef, issue int, options g
 
 var newWorkPRResult = func(repo gira.RepoRef, issue int, dryRun bool, draft bool) (gira.WorkPRResult, error) {
 	return gira.OpenWorkPR(repo, issue, dryRun, draft, devCommandRunner)
+}
+
+var newWorkPRResultWithOptions = func(repo gira.RepoRef, issue int, options gira.WorkPROptions) (gira.WorkPRResult, error) {
+	return gira.OpenWorkPRWithOptions(repo, issue, options, devCommandRunner)
 }
 
 var newWorkStatusResult = func(repo gira.RepoRef, issue int) (gira.WorkStatusResult, error) {
@@ -6737,6 +6747,9 @@ func runTicketPR(args []string, stdout io.Writer, stderr io.Writer) int {
 	dryRun := fs.Bool("dry-run", false, "Preview without mutation")
 	apply := fs.Bool("apply", false, "Apply changes")
 	draft := fs.Bool("draft", false, "Create/keep PR as draft")
+	title := fs.String("title", "", "Final PR title; defaults to feat: <ticket title>")
+	body := fs.String("body", "", "Final PR body; defaults to Closes #N plus release impact")
+	bodyFile := fs.String("body-file", "", "Read final PR body from file, or - for stdin")
 	jsonOutput := fs.Bool("json", false, "Emit stable JSON output")
 	help := fs.Bool("help", false, "Show help")
 	fs.BoolVar(help, "h", false, "Show help")
@@ -6749,6 +6762,29 @@ func runTicketPR(args []string, stdout io.Writer, stderr io.Writer) int {
 		_, _ = io.WriteString(stdout, ticketHelp)
 		return 0
 	}
+	provided := map[string]bool{}
+	fs.Visit(func(f *flag.Flag) { provided[f.Name] = true })
+	if provided["body"] && provided["body-file"] {
+		fmt.Fprint(stderr, "use either --body or --body-file, not both\n")
+		return 2
+	}
+	if provided["title"] && strings.TrimSpace(*title) == "" {
+		fmt.Fprint(stderr, "--title must not be empty\n")
+		return 2
+	}
+	if provided["body"] && strings.TrimSpace(*body) == "" {
+		fmt.Fprint(stderr, "--body must not be empty\n")
+		return 2
+	}
+	if provided["body-file"] && strings.TrimSpace(*bodyFile) == "" {
+		fmt.Fprint(stderr, "--body-file must not be empty\n")
+		return 2
+	}
+	resolvedBody, err := readPRBody(*body, *bodyFile, os.Stdin)
+	if err != nil {
+		fmt.Fprintf(stderr, "%v\n", err)
+		return 2
+	}
 	repo, ok := parseTicketRequiredFlags(*repoValue, 1, *dryRun, *apply, true, stderr)
 	if !ok {
 		_, _ = io.WriteString(stderr, ticketHelp)
@@ -6759,7 +6795,12 @@ func runTicketPR(args []string, stdout io.Writer, stderr io.Writer) int {
 		_, _ = io.WriteString(stderr, ticketHelp)
 		return 2
 	}
-	result, err := newWorkPRResult(repo, ticketNumber, *dryRun, *draft)
+	var result gira.WorkPRResult
+	if provided["title"] || provided["body"] || provided["body-file"] {
+		result, err = newWorkPRResultWithOptions(repo, ticketNumber, gira.WorkPROptions{DryRun: *dryRun, Draft: *draft, Title: *title, Body: resolvedBody})
+	} else {
+		result, err = newWorkPRResult(repo, ticketNumber, *dryRun, *draft)
+	}
 	if err != nil {
 		if *jsonOutput {
 			out, _ := json.MarshalIndent(result, "", "  ")
@@ -6768,10 +6809,10 @@ func runTicketPR(args []string, stdout io.Writer, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "%v\n", err)
 		return 1
 	}
+	if *dryRun {
+		result.Approval = gira.WorkPRApprovalEvidence(result, "gira ticket pr")
+	}
 	if *jsonOutput {
-		if *dryRun {
-			result.Approval = gira.WorkPRApprovalEvidence(result, "gira ticket pr")
-		}
 		out, _ := json.MarshalIndent(result, "", "  ")
 		fmt.Fprintf(stdout, "%s\n", out)
 		return 0
@@ -7403,6 +7444,9 @@ func runWorkPR(args []string, stdout io.Writer, stderr io.Writer) int {
 	dryRun := fs.Bool("dry-run", false, "Preview without mutation")
 	apply := fs.Bool("apply", false, "Apply changes")
 	draft := fs.Bool("draft", false, "Create/keep PR as draft")
+	title := fs.String("title", "", "Final PR title; defaults to feat: <issue title>")
+	body := fs.String("body", "", "Final PR body; defaults to Closes #N plus release impact")
+	bodyFile := fs.String("body-file", "", "Read final PR body from file, or - for stdin")
 	jsonOutput := fs.Bool("json", false, "Emit stable JSON output")
 	help := fs.Bool("help", false, "Show help")
 	fs.BoolVar(help, "h", false, "Show help")
@@ -7415,12 +7459,40 @@ func runWorkPR(args []string, stdout io.Writer, stderr io.Writer) int {
 		_, _ = io.WriteString(stdout, workHelp)
 		return 0
 	}
+	provided := map[string]bool{}
+	fs.Visit(func(f *flag.Flag) { provided[f.Name] = true })
+	if provided["body"] && provided["body-file"] {
+		fmt.Fprint(stderr, "use either --body or --body-file, not both\n")
+		return 2
+	}
+	if provided["title"] && strings.TrimSpace(*title) == "" {
+		fmt.Fprint(stderr, "--title must not be empty\n")
+		return 2
+	}
+	if provided["body"] && strings.TrimSpace(*body) == "" {
+		fmt.Fprint(stderr, "--body must not be empty\n")
+		return 2
+	}
+	if provided["body-file"] && strings.TrimSpace(*bodyFile) == "" {
+		fmt.Fprint(stderr, "--body-file must not be empty\n")
+		return 2
+	}
+	resolvedBody, err := readPRBody(*body, *bodyFile, os.Stdin)
+	if err != nil {
+		fmt.Fprintf(stderr, "%v\n", err)
+		return 2
+	}
 	repo, ok := parseWorkRequiredFlags(*repoValue, *issue, *dryRun, *apply, stderr)
 	if !ok {
 		_, _ = io.WriteString(stderr, workHelp)
 		return 2
 	}
-	result, err := newWorkPRResult(repo, *issue, *dryRun, *draft)
+	var result gira.WorkPRResult
+	if provided["title"] || provided["body"] || provided["body-file"] {
+		result, err = newWorkPRResultWithOptions(repo, *issue, gira.WorkPROptions{DryRun: *dryRun, Draft: *draft, Title: *title, Body: resolvedBody})
+	} else {
+		result, err = newWorkPRResult(repo, *issue, *dryRun, *draft)
+	}
 	if err != nil {
 		if *jsonOutput {
 			out, _ := json.MarshalIndent(result, "", "  ")
@@ -7429,10 +7501,10 @@ func runWorkPR(args []string, stdout io.Writer, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "%v\n", err)
 		return 1
 	}
+	if *dryRun {
+		result.Approval = gira.WorkPRApprovalEvidence(result, "gira work pr")
+	}
 	if *jsonOutput {
-		if *dryRun {
-			result.Approval = gira.WorkPRApprovalEvidence(result, "gira work pr")
-		}
 		out, _ := json.MarshalIndent(result, "", "  ")
 		fmt.Fprintf(stdout, "%s\n", out)
 		return 0
@@ -7498,7 +7570,7 @@ func parseWorkRequiredFlags(repoValue string, issue int, dryRun bool, apply bool
 func extractTicketPositional(args []string, stderr io.Writer) ([]string, int, bool) {
 	cleaned := make([]string, 0, len(args))
 	positional := 0
-	valueFlags := map[string]struct{}{"--repo": {}, "--ticket": {}, "--issue": {}, "--wait": {}, "--expect-head": {}, "--timeout": {}, "--interval": {}, "--replacement-title": {}, "--body": {}, "--body-file": {}, "--milestone": {}, "--label": {}, "--output": {}, "--set": {}, "--branch": {}}
+	valueFlags := map[string]struct{}{"--repo": {}, "--ticket": {}, "--issue": {}, "--wait": {}, "--expect-head": {}, "--timeout": {}, "--interval": {}, "--replacement-title": {}, "--title": {}, "--body": {}, "--body-file": {}, "--milestone": {}, "--label": {}, "--output": {}, "--set": {}, "--branch": {}}
 	for i := 0; i < len(args); i++ {
 		arg := args[i]
 		cleaned = append(cleaned, arg)
@@ -7820,6 +7892,38 @@ func boolCount(values ...bool) int {
 		}
 	}
 	return count
+}
+
+func readPRBody(body string, bodyFile string, stdin io.Reader) (string, error) {
+	if strings.TrimSpace(body) != "" && bodyFile != "" {
+		return "", fmt.Errorf("use either --body or --body-file, not both")
+	}
+	if strings.TrimSpace(body) != "" {
+		if strings.ContainsRune(body, '\x00') {
+			return "", fmt.Errorf("PR body must not contain NUL bytes")
+		}
+		return body, nil
+	}
+	if bodyFile == "" {
+		return "", nil
+	}
+	var content []byte
+	var err error
+	if bodyFile == "-" {
+		content, err = io.ReadAll(stdin)
+	} else {
+		content, err = os.ReadFile(bodyFile)
+	}
+	if err != nil {
+		return "", fmt.Errorf("read --body-file: %w", err)
+	}
+	if strings.TrimSpace(string(content)) == "" {
+		return "", fmt.Errorf("--body-file is empty")
+	}
+	if strings.ContainsRune(string(content), '\x00') {
+		return "", fmt.Errorf("--body-file must not contain NUL bytes")
+	}
+	return string(content), nil
 }
 
 func readTicketNewBody(body string, bodyFile string, stdin io.Reader) (string, error) {
@@ -8260,9 +8364,13 @@ func formatTicketPR(result gira.WorkPRResult) string {
 	}
 	next := "gira ticket status"
 	if result.DryRun {
-		next = "gira ticket pr --apply"
-		if result.Draft {
-			next += " --draft"
+		if result.Approval != nil && (result.HasCustomPRMetadata() || strings.Contains(result.Approval.ApplyCommand, " --title ") || strings.Contains(result.Approval.ApplyCommand, " --body ")) && strings.TrimSpace(result.Approval.ApplyCommand) != "" {
+			next = result.Approval.ApplyCommand
+		} else {
+			next = "gira ticket pr --apply"
+			if result.Draft {
+				next += " --draft"
+			}
 		}
 	}
 	if result.Draft && !result.DryRun {
@@ -8279,7 +8387,21 @@ func formatTicketPR(result gira.WorkPRResult) string {
 			base += fmt.Sprintf(" actual_base=%s", result.ActualBase)
 		}
 	}
-	return fmt.Sprintf("ticket pr: ticket #%d pr=%s status=%s %s%s%s\nnext step: %s\n", result.Issue, url, result.NextStatus, created, branchPush, base, next)
+	var out strings.Builder
+	fmt.Fprintf(&out, "ticket pr: ticket #%d pr=%s status=%s %s%s%s\n", result.Issue, url, result.NextStatus, created, branchPush, base)
+	if result.DryRun {
+		if strings.TrimSpace(result.Title) != "" {
+			fmt.Fprintf(&out, "title: %s\n", result.Title)
+		}
+		if strings.TrimSpace(result.Body) != "" {
+			fmt.Fprintf(&out, "body:\n%s\n", strings.TrimRight(result.Body, "\n"))
+		}
+	}
+	for _, warning := range result.Warnings {
+		fmt.Fprintf(&out, "warning: %s\n", warning)
+	}
+	fmt.Fprintf(&out, "next step: %s\n", next)
+	return out.String()
 }
 
 func formatTicketStatus(result gira.WorkStatusResult) string {

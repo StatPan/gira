@@ -27,6 +27,8 @@ type DevPROpenResult struct {
 type DevPRCreateOptions struct {
 	Draft bool
 	Base  string
+	Title string
+	Body  string
 }
 
 type DevPRStatusResult struct {
@@ -225,8 +227,20 @@ func OpenDevPRWithCreateOptions(repo RepoRef, issueNumber int, options DevPRCrea
 	if err != nil {
 		return DevPROpenResult{}, err
 	}
-	title := fmt.Sprintf("feat: %s", issue.Title)
-	body := releaseImpactPRBody(issueNumber, issue.Body)
+	title := options.Title
+	if strings.TrimSpace(title) == "" {
+		title = fmt.Sprintf("feat: %s", issue.Title)
+	}
+	body := options.Body
+	if strings.TrimSpace(body) == "" {
+		body = releaseImpactPRBody(issueNumber, issue.Body)
+	}
+	if strings.ContainsRune(title, '\x00') || strings.ContainsRune(body, '\x00') {
+		return DevPROpenResult{}, fmt.Errorf("PR title and body must not contain NUL bytes")
+	}
+	if !hasClosingKeyword(body, issueNumber) {
+		return DevPROpenResult{}, fmt.Errorf("PR body must include a closing reference for issue #%d, such as `Closes #%d`", issueNumber, issueNumber)
+	}
 	args := []string{"pr", "create", "--repo", repo.FullName(), "--title", title, "--body", body}
 	base := strings.TrimSpace(options.Base)
 	if base != "" {

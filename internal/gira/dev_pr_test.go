@@ -56,6 +56,40 @@ func TestOpenDevPR(t *testing.T) {
 	}
 }
 
+func TestOpenDevPRWithCustomTitleAndBody(t *testing.T) {
+	repo := RepoRef{Owner: "StatPan", Name: "gira"}
+	title := " ABC-123: final title "
+	body := "## Summary\n\nBody from file\n\nCloses #60\n"
+	runner := devPRRunner{outputs: map[string][]byte{
+		"gh api repos/StatPan/gira/issues/60":                                                    []byte(`{"number":60,"title":"Add PR loop","state":"open","labels":[{"name":"status:ready"}]}`),
+		"gh pr create --repo StatPan/gira --title " + title + " --body " + body + " --base main": []byte("https://github.com/StatPan/gira/pull/99\n"),
+	}}
+	result, err := OpenDevPRWithCreateOptions(repo, 60, DevPRCreateOptions{Title: title, Body: body, Base: "main"}, runner)
+	if err != nil {
+		t.Fatalf("OpenDevPRWithCreateOptions err: %v", err)
+	}
+	if result.Title != title || result.Body != body || result.PRNumber != 99 {
+		t.Fatalf("unexpected custom PR result: %+v", result)
+	}
+}
+
+func TestOpenDevPRRejectsCustomBodyWithoutClosingReference(t *testing.T) {
+	repo := RepoRef{Owner: "StatPan", Name: "gira"}
+	calls := []string{}
+	runner := devPRRunner{calls: &calls, outputs: map[string][]byte{
+		"gh api repos/StatPan/gira/issues/60": []byte(`{"number":60,"title":"Add PR loop","state":"open","labels":[{"name":"status:ready"}]}`),
+	}}
+	_, err := OpenDevPRWithCreateOptions(repo, 60, DevPRCreateOptions{Title: "ABC-123: final title", Body: "## Summary\n\nMissing closing reference"}, runner)
+	if err == nil || !strings.Contains(err.Error(), "closing reference") || !strings.Contains(err.Error(), "Closes #60") {
+		t.Fatalf("expected missing closing reference error, got %v", err)
+	}
+	for _, call := range calls {
+		if strings.HasPrefix(call, "gh pr create ") {
+			t.Fatalf("invalid body must not create PR: %v", calls)
+		}
+	}
+}
+
 func TestHasClosingKeywordBoundaries(t *testing.T) {
 	for _, tt := range []struct {
 		body string

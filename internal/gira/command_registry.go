@@ -1321,15 +1321,26 @@ func CoreCommandSpecs() []CommandSpec {
 			},
 		},
 		{
-			Path:        []string{"ticket", "pr"},
-			Summary:     "Create or validate a linked PR with required issue closing text.",
-			Usage:       "gira ticket pr [TICKET] --dry-run|--apply [--repo OWNER/REPO] [--draft]",
-			Since:       "v1.0.0",
+			Path:    []string{"ticket", "pr"},
+			Summary: "Create or validate a linked PR with required issue closing text.",
+			Usage:   "gira ticket pr [TICKET] --dry-run|--apply [--repo OWNER/REPO] [--draft] [--title TITLE] [--body TEXT|--body-file PATH|-]",
+			Since:   "v1.0.0",
+			Flags: []FlagSpec{
+				{Name: "--draft", Summary: "Create the PR as a draft."},
+				{Name: "--title", Summary: "Final PR title. Default: feat: TICKET_TITLE."},
+				{Name: "--body", Summary: "Final PR body. Mutually exclusive with --body-file."},
+				{Name: "--body-file", Summary: "Read final PR body from file or stdin with -."},
+				{Name: "--dry-run", Summary: "Preview PR creation or validation, including final title and body."},
+				{Name: "--apply", Summary: "Create or validate the linked PR and move the ticket status."},
+				{Name: "--json", Summary: "Emit stable JSON output."},
+			},
 			Docs:        []string{"README.md", "docs-site/ticket-workflow.md", "docs/dogfood.md"},
 			GuideTopics: []string{"ticket", "agent"},
 			GuideOrder:  30,
 			Examples: []CommandExample{
 				{Summary: "Open a draft PR", Command: "gira ticket pr --apply --draft"},
+				{Summary: "Preview final title and body before creating", Command: "gira ticket pr 42 --dry-run --title \"ABC-123: final title\" --body-file pr-body.md"},
+				{Summary: "Create with final title and body in one call", Command: "gira ticket pr 42 --apply --title \"ABC-123: final title\" --body-file pr-body.md"},
 			},
 		},
 		{
@@ -1628,7 +1639,7 @@ func applyAdapterCapabilities(specs []CommandSpec) {
 		case "ticket start":
 			specs[i].Adapter = adapterApply("applies a branch strategy, records lifecycle state, and moves the issue to in-progress; --dry-run previews readiness", JSONSupportStable, "gira start")
 		case "ticket pr":
-			specs[i].Adapter = adapterApply("creates or validates a linked PR; --dry-run previews PR body and branch binding", JSONSupportStable)
+			specs[i].Adapter = adapterApply("creates or validates a linked PR with optional final title/body; --dry-run previews final title, body, and branch binding", JSONSupportStable)
 		case "ticket note":
 			specs[i].Adapter = adapterApply("posts issue or PR comments; --dry-run previews resolved targets and rendered note", JSONSupportStable)
 		case "ticket supersede":

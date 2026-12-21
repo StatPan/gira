@@ -103,8 +103,26 @@ type WorkPRResult struct {
 
 	Blockers    []string          `json:"blockers"`
 	Warnings    []string          `json:"warnings,omitempty"`
+	Title       string            `json:"title,omitempty"`
+	Body        string            `json:"body,omitempty"`
 	ClosingBody string            `json:"closing_body"`
 	Approval    *ApprovalEvidence `json:"approval,omitempty"`
+
+	customTitle bool
+	customBody  bool
+}
+
+// HasCustomPRMetadata reports whether the result was created with explicit
+// title or body options instead of the generated defaults.
+func (result WorkPRResult) HasCustomPRMetadata() bool {
+	return result.customTitle || result.customBody
+}
+
+type WorkPROptions struct {
+	DryRun bool
+	Draft  bool
+	Title  string
+	Body   string
 }
 
 type WorkStatusResult struct {
@@ -807,9 +825,14 @@ func partialWorkStartNextStep(repo string, issue int) string {
 }
 
 func OpenWorkPR(repo RepoRef, issueNumber int, dryRun bool, draft bool, runner CommandRunner) (WorkPRResult, error) {
+	return OpenWorkPRWithOptions(repo, issueNumber, WorkPROptions{DryRun: dryRun, Draft: draft}, runner)
+}
+
+func OpenWorkPRWithOptions(repo RepoRef, issueNumber int, options WorkPROptions, runner CommandRunner) (WorkPRResult, error) {
 	if runner == nil {
 		runner = ExecCommandRunner{}
 	}
+	dryRun, draft := options.DryRun, options.Draft
 	issue, err := fetchDevIssue(repo, issueNumber, runner)
 	if err != nil {
 		return WorkPRResult{}, err
@@ -827,6 +850,23 @@ func OpenWorkPR(repo RepoRef, issueNumber int, dryRun bool, draft bool, runner C
 	if err != nil {
 		return WorkPRResult{}, err
 	}
+	prTitle := options.Title
+	customTitle := strings.TrimSpace(prTitle) != ""
+	if !customTitle {
+		prTitle = fmt.Sprintf("feat: %s", issue.Title)
+	}
+	prBody := options.Body
+	customBody := strings.TrimSpace(prBody) != ""
+	if customBody {
+		if !hasClosingKeyword(prBody, issueNumber) {
+			return WorkPRResult{}, fmt.Errorf("PR body must include a closing reference for issue #%d, such as `Closes #%d`", issueNumber, issueNumber)
+		}
+	} else {
+		prBody = releaseImpactPRBody(issueNumber, issue.Body)
+	}
+	if strings.ContainsRune(prTitle, '\x00') || strings.ContainsRune(prBody, '\x00') {
+		return WorkPRResult{}, fmt.Errorf("PR title and body must not contain NUL bytes")
+	}
 	result := WorkPRResult{
 		Repo:               repo.FullName(),
 		Issue:              issueNumber,
@@ -837,7 +877,11 @@ func OpenWorkPR(repo RepoRef, issueNumber int, dryRun bool, draft bool, runner C
 		RecordedBase:       base.BaseBranch,
 		RecordedBaseSource: base.BaseSource,
 		Blockers:           []string{},
-		ClosingBody:        releaseImpactPRBody(issueNumber, issue.Body),
+		Title:              prTitle,
+		Body:               prBody,
+		ClosingBody:        prBody,
+		customTitle:        customTitle,
+		customBody:         customBody,
 	}
 
 	prStatus, err := DevPRStatus(repo, issueNumber, runner)
@@ -846,6 +890,14 @@ func OpenWorkPR(repo RepoRef, issueNumber int, dryRun bool, draft bool, runner C
 	}
 	applyDevPRBindingPolicy(&prStatus, issueNumber, devPRBindingPolicyFromIssue(issue, runner, repo))
 	if prStatus.PRNumber != 0 {
+		if customTitle || customBody {
+			result.Warnings = appendUniqueStrings(result.Warnings, "existing_linked_pr_metadata_unchanged")
+		}
+		result.Title = ""
+		result.Body = ""
+		result.ClosingBody = releaseImpactPRBody(issueNumber, issue.Body)
+		result.customTitle = false
+		result.customBody = false
 		actualDraft := hasWorkBlocker(prStatus.Blockers, "draft")
 		targetStatus = "In review"
 		if actualDraft {
@@ -970,10 +1022,20 @@ func OpenWorkPR(repo RepoRef, issueNumber int, dryRun bool, draft bool, runner C
 	result.LocalGit = push.LocalGit
 	result.Warnings = appendUniqueStrings(result.Warnings, push.Warnings...)
 
-	opened, err := OpenDevPRWithCreateOptions(repo, issueNumber, DevPRCreateOptions{Draft: draft, Base: base.BaseBranch}, runner)
+	createTitle, createBody := "", ""
+	if customTitle {
+		createTitle = prTitle
+	}
+	if customBody {
+		createBody = prBody
+	}
+	opened, err := OpenDevPRWithCreateOptions(repo, issueNumber, DevPRCreateOptions{Draft: draft, Base: base.BaseBranch, Title: createTitle, Body: createBody}, runner)
 	if err != nil {
 		return result, err
 	}
+	result.Title = opened.Title
+	result.Body = opened.Body
+	result.ClosingBody = opened.Body
 	result.PRNumber = opened.PRNumber
 	result.PRURL = opened.PRURL
 	result.ActualBase = opened.Base
@@ -1797,9 +1859,13 @@ func FormatWorkPR(result WorkPRResult) string {
 	}
 	next := fmt.Sprintf("gira work status --repo %s --issue %d", result.Repo, result.Issue)
 	if result.DryRun {
-		next = fmt.Sprintf("gira work pr --repo %s --issue %d --apply", result.Repo, result.Issue)
-		if result.Draft {
-			next += " --draft"
+		if result.Approval != nil && (result.HasCustomPRMetadata() || strings.Contains(result.Approval.ApplyCommand, " --title ") || strings.Contains(result.Approval.ApplyCommand, " --body ")) && strings.TrimSpace(result.Approval.ApplyCommand) != "" {
+			next = result.Approval.ApplyCommand
+		} else {
+			next = fmt.Sprintf("gira work pr --repo %s --issue %d --apply", result.Repo, result.Issue)
+			if result.Draft {
+				next += " --draft"
+			}
 		}
 	}
 	if result.Draft && !result.DryRun {
@@ -1812,7 +1878,21 @@ func FormatWorkPR(result WorkPRResult) string {
 			branchPush += fmt.Sprintf(" local_git=%q", result.LocalGit)
 		}
 	}
-	return fmt.Sprintf("work pr: issue #%d pr=%s status=%s %s%s\nnext step: %s\n", result.Issue, url, result.NextStatus, created, branchPush, next)
+	var b strings.Builder
+	fmt.Fprintf(&b, "work pr: issue #%d pr=%s status=%s %s%s\n", result.Issue, url, result.NextStatus, created, branchPush)
+	if result.DryRun {
+		if strings.TrimSpace(result.Title) != "" {
+			fmt.Fprintf(&b, "title: %s\n", result.Title)
+		}
+		if strings.TrimSpace(result.Body) != "" {
+			fmt.Fprintf(&b, "body:\n%s\n", strings.TrimRight(result.Body, "\n"))
+		}
+	}
+	for _, warning := range result.Warnings {
+		fmt.Fprintf(&b, "warning: %s\n", warning)
+	}
+	fmt.Fprintf(&b, "next step: %s\n", next)
+	return b.String()
 }
 
 func FormatWorkStatus(result WorkStatusResult) string {

@@ -6,6 +6,16 @@ Gira uses SemVer tags. The bump rule is in `docs/release-distribution.md` ("Vers
 
 ## Unreleased
 
+Added:
+
+- `ticket pr` and `work pr` accept optional `--title`, `--body`, and
+  `--body-file` values and pass the final PR title and body to the single
+  `gh pr create` call, avoiding a post-create edit and its failed first CI run.
+  Dry-run previews include the full planned title and body, and approval
+  commands preserve custom metadata. Custom bodies must retain a closing
+  reference such as `Closes #N`; omitting the options keeps the generated
+  default PR metadata and status transition (#1029).
+
 ## v4.1.0 - 2026-12-21
 
 Changed output formats:

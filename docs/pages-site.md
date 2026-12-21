@@ -21,9 +21,17 @@ npm run docs:dev
 
 ## Deployment
 
-Pull requests run the docs build. Pushes to `main` upload the generated `site/` artifact and deploy it with GitHub Pages.
+Pull requests do not run this workflow. Docs changes are validated by the `Go
+release` CI workflow's docs check (contract refresh/diff, docs-dependent Go
+tests, link check, and site build) when `docs/` or `docs-site/` changes. Pushes
+to `main` run this workflow to validate the docs contract, build `site/`, upload
+the Pages artifact, and deploy it with GitHub Pages.
 
-GitHub Pages is an enabled, required delivery path for pushes to `main`. Pages configuration or deployment failures fail the corresponding workflow job. The workflow emits an actionable error annotation before stopping; it does not convert a failed Pages operation into a successful run. Pull requests remain build-only and never configure or deploy Pages.
+GitHub Pages is an enabled, required delivery path for pushes to `main`. Pages
+configuration or deployment failures fail the corresponding workflow job. The
+workflow emits an actionable error annotation before stopping; it does not
+convert a failed Pages operation into a successful run. The Pages workflow is
+deploy-only on pushes to `main` and never runs on pull requests.
 
 ## Custom Domain
 

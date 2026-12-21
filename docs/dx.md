@@ -112,9 +112,41 @@ human-owned.
 Skills are runtime contracts for agents, not secondary prose. Before changing
 agent lifecycle behavior, run `sh scripts/check-docs-contract.sh .`; CI runs the
 same refresh-and-diff check and fails when generated guide, skill, command
-reference, or docs-site artifacts are not committed. Tagged releases also attach
-a `gira_VERSION_docs.tar.gz` snapshot so the skill/docs contract for that
-version remains inspectable after current docs move on.
+reference, or docs-site artifacts are not committed. That check also runs the
+Go tests that read `AGENTS.md`, `docs/`, and `docs-site/` contract files so a
+docs-only pull request still catches policy, budget, and workflow example drift.
+Tagged releases also attach a `gira_VERSION_docs.tar.gz` snapshot so the
+skill/docs contract for that version remains inspectable after current docs
+move on.
+
+## CI Selection
+
+Pull requests run only checks for the changed areas. `.github/workflows/release.yml`
+classifies changed files with `scripts/ci-changes.sh`:
+
+- Go sources, modules, commands, internals, and templates: Go tests on Linux,
+  cross-compilation to the other release targets, and the Linux archive build.
+- `docs/`, `docs-site/`, `README.md`, `AGENTS.md`, and `CHANGELOG.md`: docs
+  contract refresh/diff, docs-dependent Go tests, link check, and docs site
+  build.
+- `packages/npm/`, root Node dependency manifests, and
+  `scripts/check-security-deps.mjs`: npm wrapper tests and/or docs build.
+- `packages/pypi/`: PyPI wrapper tests and build/twine check.
+- `scripts/`: shell syntax checks, release-candidate and lifecycle harness
+  tests, and change-detection tests.
+
+Every pull request also runs the release-notes contract on the PR body and the
+always-on `CI required` gate. The full suite (all five platform builds and Go
+tests, archives, install/npm/PyPI smoke, docs, wrappers, and scripts) runs on
+pushes to `main`, the weekly schedule, a PR labeled `ci:full`,
+`workflow_dispatch` (no inputs runs a read-only CI pass; candidate/backfill
+inputs keep their release modes), and any PR that changes workflows, the CI
+helper, `install.sh`, or an unmapped path. `CI required` is the stable required
+status
+check on `main`; keep workflow-level path filters off and keep that job
+unconditional so required checks cannot remain pending when jobs are skipped.
+The docs site workflow deploys on pushes to `main`; docs validation on pull
+requests runs through the docs check above.
 
 ## Docs To Docs-Site Thin Copies
 

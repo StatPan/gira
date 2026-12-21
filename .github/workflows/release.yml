@@ -4,11 +4,19 @@ on:
   pull_request:
     branches:
       - main
+    types:
+      - opened
+      - synchronize
+      - reopened
+      - labeled
+      - unlabeled
   push:
     branches:
       - main
     tags:
       - "v*"
+  schedule:
+    - cron: "23 3 * * 1"
   workflow_dispatch:
     inputs:
       npm_tag:
@@ -28,6 +36,44 @@ permissions:
   contents: read
 
 jobs:
+  changes:
+    name: Detect changed areas
+    outputs:
+      full: ${{ steps.classify.outputs.full }}
+      go: ${{ steps.classify.outputs.go }}
+      docs: ${{ steps.classify.outputs.docs }}
+      npm: ${{ steps.classify.outputs.npm }}
+      pypi: ${{ steps.classify.outputs.pypi }}
+      scripts: ${{ steps.classify.outputs.scripts }}
+      matrix: ${{ steps.matrix.outputs.matrix }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v6.0.2
+        with:
+          fetch-depth: ${{ github.event_name == 'pull_request' && 0 || 1 }}
+
+      - id: classify
+        name: Classify changed files
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          PR_LABELS: ${{ join(github.event.pull_request.labels.*.name, ',') }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: bash scripts/ci-changes.sh
+
+      - id: matrix
+        name: Select build matrix
+        env:
+          FULL: ${{ steps.classify.outputs.full }}
+        run: |
+          set -euo pipefail
+          if [ "$FULL" = "true" ]; then
+            printf '%s\n' 'matrix={"include":[{"goos":"linux","goarch":"amd64","archive":"tar.gz"},{"goos":"linux","goarch":"arm64","archive":"tar.gz"},{"goos":"darwin","goarch":"amd64","archive":"tar.gz"},{"goos":"darwin","goarch":"arm64","archive":"tar.gz"},{"goos":"windows","goarch":"amd64","archive":"zip"}]}' >> "$GITHUB_OUTPUT"
+          else
+            printf '%s\n' 'matrix={"include":[{"goos":"linux","goarch":"amd64","archive":"tar.gz"}]}' >> "$GITHUB_OUTPUT"
+          fi
+
   validate:
     runs-on: ubuntu-latest
     outputs:
@@ -45,7 +91,9 @@ jobs:
           mode=ci
           version="${GITHUB_REF_NAME//\//-}"
           if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
-            if [[ -n "$NPM_TAG" && -z "$CANDIDATE_VERSION" && -z "$CANDIDATE_SHA" ]]; then
+            if [[ -z "$NPM_TAG" && -z "$CANDIDATE_VERSION" && -z "$CANDIDATE_SHA" ]]; then
+              mode=ci
+            elif [[ -n "$NPM_TAG" && -z "$CANDIDATE_VERSION" && -z "$CANDIDATE_SHA" ]]; then
               mode=backfill
               version="$NPM_TAG"
             elif [[ -z "$NPM_TAG" && "$GITHUB_REF" == refs/heads/main &&
@@ -53,7 +101,7 @@ jobs:
               mode=candidate
               version="$CANDIDATE_VERSION"
             else
-              echo 'Use either npm_tag alone, or candidate_version and exact candidate_sha on main.' >&2
+              echo 'Use no inputs for CI, npm_tag alone, or candidate_version and exact candidate_sha on main.' >&2
               exit 1
             fi
           elif [[ "$GITHUB_EVENT_NAME" == push && "$GITHUB_REF" == refs/tags/* ]]; then
@@ -67,28 +115,12 @@ jobs:
 
   build:
     name: Build ${{ matrix.goos }}/${{ matrix.goarch }}
-    needs: validate
+    needs: [changes, validate]
     if: needs.validate.outputs.mode != 'backfill'
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
-      matrix:
-        include:
-          - goos: linux
-            goarch: amd64
-            archive: tar.gz
-          - goos: linux
-            goarch: arm64
-            archive: tar.gz
-          - goos: darwin
-            goarch: amd64
-            archive: tar.gz
-          - goos: darwin
-            goarch: arm64
-            archive: tar.gz
-          - goos: windows
-            goarch: amd64
-            archive: zip
+      matrix: ${{ fromJSON(needs.changes.outputs.matrix || '{"include":[{"goos":"linux","goarch":"amd64","archive":"tar.gz"}]}') }}
 
     steps:
       - name: Check out repository
@@ -102,20 +134,53 @@ jobs:
       - name: Check install script
         run: sh -n install.sh
 
+      - name: Check shell scripts
+        if: matrix.goos == 'linux' && matrix.goarch == 'amd64' && needs.changes.outputs.scripts == 'true'
+        run: |
+          set -euo pipefail
+          for script in scripts/check-docs-contract.sh scripts/check-operational-contract.sh scripts/check-release-notes-contract.sh scripts/package-docs-snapshot.sh scripts/build-docs-site.sh; do
+            sh -n "$script"
+          done
+          for script in scripts/ci-changes.sh scripts/lifecycle-measure.sh scripts/require-release-candidate.sh scripts/set-pypi-release-version.sh scripts/test-ci-changes.sh scripts/test-lifecycle-measure.sh scripts/test-release-candidate.sh; do
+            bash -n "$script"
+          done
+
       - name: Run Go tests
+        if: needs.changes.outputs.go == 'true'
         run: go test ./...
 
+      - name: Cross-compile Go targets
+        if: matrix.goos == 'linux' && matrix.goarch == 'amd64' && needs.changes.outputs.go == 'true' && needs.changes.outputs.full != 'true'
+        run: |
+          set -euo pipefail
+          tmp="$(mktemp -d)"
+          trap 'rm -rf "$tmp"' EXIT
+          for target in linux/arm64 darwin/amd64 darwin/arm64 windows/amd64; do
+            goos="${target%/*}"
+            goarch="${target#*/}"
+            out="$tmp/gira"
+            if [ "$goos" = "windows" ]; then
+              out="$tmp/gira.exe"
+            fi
+            echo "building ${goos}/${goarch}"
+            CGO_ENABLED=0 GOOS="$goos" GOARCH="$goarch" go build -o "$out" ./cmd/gira
+          done
+
       - name: Validate docs contract
-        if: matrix.goos == 'linux' && matrix.goarch == 'amd64'
+        if: matrix.goos == 'linux' && matrix.goarch == 'amd64' && needs.changes.outputs.docs == 'true'
         run: sh scripts/check-docs-contract.sh .
 
       - name: Test release candidate gate
-        if: matrix.goos == 'linux' && matrix.goarch == 'amd64'
+        if: matrix.goos == 'linux' && matrix.goarch == 'amd64' && needs.changes.outputs.scripts == 'true'
         run: bash scripts/test-release-candidate.sh
 
       - name: Test lifecycle measurement harness
-        if: matrix.goos == 'linux' && matrix.goarch == 'amd64'
+        if: matrix.goos == 'linux' && matrix.goarch == 'amd64' && needs.changes.outputs.scripts == 'true'
         run: bash scripts/test-lifecycle-measure.sh
+
+      - name: Test change detection
+        if: matrix.goos == 'linux' && matrix.goarch == 'amd64' && needs.changes.outputs.scripts == 'true'
+        run: bash scripts/test-ci-changes.sh
 
       - name: Validate release-notes contract
         if: github.event_name == 'pull_request' && matrix.goos == 'linux' && matrix.goarch == 'amd64'
@@ -124,21 +189,21 @@ jobs:
         run: sh scripts/check-release-notes-contract.sh
 
       - name: Run npm wrapper tests
-        if: matrix.goos == 'linux' && matrix.goarch == 'amd64'
+        if: matrix.goos == 'linux' && matrix.goarch == 'amd64' && needs.changes.outputs.npm == 'true'
         run: npm test --prefix packages/npm
 
       - name: Set up Python
-        if: matrix.goos == 'linux' && matrix.goarch == 'amd64'
+        if: matrix.goos == 'linux' && matrix.goarch == 'amd64' && needs.changes.outputs.pypi == 'true'
         uses: actions/setup-python@v6.2.0
         with:
           python-version: "3.13"
 
       - name: Run PyPI wrapper tests
-        if: matrix.goos == 'linux' && matrix.goarch == 'amd64'
+        if: matrix.goos == 'linux' && matrix.goarch == 'amd64' && needs.changes.outputs.pypi == 'true'
         run: PYTHONPATH=packages/pypi/src python -m unittest discover -s packages/pypi/tests
 
       - name: Build PyPI wrapper package
-        if: matrix.goos == 'linux' && matrix.goarch == 'amd64'
+        if: matrix.goos == 'linux' && matrix.goarch == 'amd64' && needs.changes.outputs.pypi == 'true'
         env:
           MODE: ${{ needs.validate.outputs.mode }}
           VERSION: ${{ needs.validate.outputs.version }}
@@ -152,6 +217,7 @@ jobs:
           python -m twine check packages/pypi/dist/*
 
       - name: Build archive
+        if: needs.changes.outputs.go == 'true'
         env:
           GOOS: ${{ matrix.goos }}
           GOARCH: ${{ matrix.goarch }}
@@ -181,7 +247,7 @@ jobs:
           fi
 
       - name: Smoke install script against local archive
-        if: matrix.goos == 'linux' && matrix.goarch == 'amd64'
+        if: matrix.goos == 'linux' && matrix.goarch == 'amd64' && needs.changes.outputs.full == 'true'
         env:
           GOOS: ${{ matrix.goos }}
           GOARCH: ${{ matrix.goarch }}
@@ -244,6 +310,7 @@ jobs:
           check_version env "${version_env[@]}" GIRA_BASE_URL="file://${asset_dir}" GIRA_PYPI_CACHE_DIR="${py_project}/cache" "${py_project}/venv/bin/gira"
 
       - name: Upload build artifact
+        if: needs.changes.outputs.full == 'true'
         uses: actions/upload-artifact@v7.0.1
         with:
           name: gira-${{ matrix.goos }}-${{ matrix.goarch }}
@@ -619,3 +686,53 @@ jobs:
           fi
           git commit -m "gira ${GITHUB_REF_NAME}"
           git push
+
+  required:
+    name: CI required
+    if: always()
+    needs:
+      - changes
+      - validate
+      - build
+      - prepare
+      - release
+      - npm
+      - pypi
+      - homebrew
+    runs-on: ubuntu-latest
+    steps:
+      - name: Verify selected jobs succeeded
+        env:
+          CHANGES_RESULT: ${{ needs.changes.result }}
+          VALIDATE_RESULT: ${{ needs.validate.result }}
+          BUILD_RESULT: ${{ needs.build.result }}
+          PREPARE_RESULT: ${{ needs.prepare.result }}
+          RELEASE_RESULT: ${{ needs.release.result }}
+          NPM_RESULT: ${{ needs.npm.result }}
+          PYPI_RESULT: ${{ needs.pypi.result }}
+          HOMEBREW_RESULT: ${{ needs.homebrew.result }}
+        run: |
+          set -euo pipefail
+          failed=0
+          check() {
+            local name="$1" result="$2"
+            case "$result" in
+              success|skipped) ;;
+              *)
+                echo "${name} result: ${result}" >&2
+                failed=1
+                ;;
+            esac
+          }
+          check changes "$CHANGES_RESULT"
+          check validate "$VALIDATE_RESULT"
+          check build "$BUILD_RESULT"
+          check prepare "$PREPARE_RESULT"
+          check release "$RELEASE_RESULT"
+          check npm "$NPM_RESULT"
+          check pypi "$PYPI_RESULT"
+          check homebrew "$HOMEBREW_RESULT"
+          if [ "$failed" -ne 0 ]; then
+            exit 1
+          fi
+          echo "All selected CI jobs succeeded or were skipped."

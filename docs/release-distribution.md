@@ -9,7 +9,7 @@ Gira ships as one Go-built binary. Package-manager channels are wrappers around 
   names, refs, and PR content as untrusted input until the workflow has
   validated the tag shape.
 - Published release assets are immutable. Reusing a tag or replacing assets for the same version is a release defect; publish a new patch version instead.
-- Pull requests and `main` pushes run validation builds but do not publish stable package-manager releases.
+- Pull requests run affected validation checks; `main` pushes, the weekly schedule, and PRs labeled `ci:full` run the full validation suite. None publish stable package-manager releases.
 - Version bump rule (applies from v1 onward; agents decide without asking):
   - patch: fixes, docs and internal refactors only. No new command, flag,
     config key or JSON field.
@@ -167,11 +167,12 @@ Publishing requires `HOMEBREW_TAP_TOKEN`. If the secret is missing, the release 
 
 ## Workflow Trust Boundary
 
-Pull requests and `main` pushes run build and documentation validation without
-package-manager publish authority. GitHub Pages deploy permissions are granted
-only to the deploy job on `push`, not to the pull-request docs build. Package
-publish tokens are scoped to the token check and publish steps instead of the
-entire job.
+Pull requests run affected build and documentation validation without
+package-manager publish authority; `main` pushes, the weekly schedule, and PRs
+labeled `ci:full` run the full validation suite. GitHub Pages deploy permissions
+are granted only to the deploy job on `push`, not to the CI docs check on pull
+requests. Package publish tokens are scoped to the token check and publish steps
+instead of the entire job.
 
 Before publishing, the release workflow validates the tag name and passes release
 metadata to scripts as data through environment variables. Do not interpolate

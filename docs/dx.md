@@ -340,3 +340,5 @@ The PR template should stay short and enforce the essentials:
 - `gira ops sync --dry-run` is readable, but it currently lacks `--json`; automation should use `status --json` until a sync JSON contract is added.
 - The default issue forms previously referenced `type:bug`, `type:story`, and `type:spike` labels that were not in the sync label set; those labels are now part of desired metadata.
 - A real issue-to-branch-to-PR loop was exercised by implementing this spike from Issue #7 on `docs/issue-7-dx-workflow` and opening the resulting PR.
+
+<!-- ci selection verification: remove before merge -->

@@ -28,6 +28,7 @@ func TestTicketLifecycleNextStepPreservesAdoptIssueFlag(t *testing.T) {
 		State:      "open",
 		Status:     "null",
 		NextAction: "start_work",
+		Labels:     []string{"status:queued"},
 	}
 	got := ticketLifecycleNextStep(result)
 	want := "gira adopt issues --repo StatPan/gira --issue 760 --label status:ready --dry-run"

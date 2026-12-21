@@ -6,6 +6,18 @@ Gira uses SemVer tags. The bump rule is in `docs/release-distribution.md` ("Vers
 
 ## Unreleased
 
+Fixed:
+
+- `ticket start` now treats an open issue without any status label (for example
+  an issue created with `gh issue create`) as ready to start, writes the target
+  status label without deleting a nonexistent one, and keeps rejecting pull
+  requests and explicit blocked or non-ready statuses across operation
+  policies; dry-run apply guidance preserves branch selection and explicit
+  base. `ticket transition` resolves the same statusless open issue from a
+  valid declared start source and rejects pull requests, and status guidance
+  points to `ticket start` instead of an extra adopt step. `ticket transition`
+  also accepts space-separated `--to STATUS` arguments (#1030).
+
 Added:
 
 - `ticket pr` and `work pr` accept optional `--title`, `--body`, and

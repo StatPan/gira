@@ -183,7 +183,11 @@ func workStartApprovalActions(result WorkStartResult) []ApprovalPlannedAction {
 		actions = append(actions, ApprovalPlannedAction{Action: "branch_policy:record", Target: result.BaseBranch, Detail: "record lifecycle base branch evidence"})
 	}
 	if !strings.EqualFold(result.Status, "In progress") {
-		actions = append(actions, ApprovalPlannedAction{Action: "issue_status:update", Target: fmt.Sprintf("#%d", result.Issue), Detail: "move ticket to status:in-progress"})
+		target := strings.TrimSpace(result.nextStatusLabel)
+		if target == "" {
+			target = "status:in-progress"
+		}
+		actions = append(actions, ApprovalPlannedAction{Action: "issue_status:update", Target: fmt.Sprintf("#%d", result.Issue), Detail: fmt.Sprintf("move ticket to %s", target)})
 	}
 	return actions
 }

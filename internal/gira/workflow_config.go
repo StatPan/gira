@@ -209,6 +209,14 @@ type declaredStatusMove struct {
 }
 
 func resolveDeclaredStatusMove(w Workflow, command string, labels []string) declaredStatusMove {
+	return resolveDeclaredStatusMoveWithFrom(w, command, currentWorkflowStatus(w, labels))
+}
+
+func resolveDeclaredStatusMoveForIssue(w Workflow, command string, labels []string, issueState string) declaredStatusMove {
+	return resolveDeclaredStatusMoveWithFrom(w, command, currentWorkflowStatusForIssue(w, labels, issueState))
+}
+
+func resolveDeclaredStatusMoveWithFrom(w Workflow, command string, from string) declaredStatusMove {
 	fallback := map[string]string{
 		"start": "in-progress", "review": "in-review", "draft": "in-progress",
 		"finish": "done", "supersede": "done",
@@ -223,12 +231,62 @@ func resolveDeclaredStatusMove(w Workflow, command string, labels []string) decl
 	if command == "finish" && w.FinishTarget != "" {
 		move.to = w.FinishTarget
 	}
-	move.from = currentWorkflowStatus(w, labels)
+	move.from = from
 	return completeStatusMove(w, move)
 }
 
 // currentWorkflowStatus maps status labels onto declared statuses; several
 // labels resolve by the default priority, otherwise the first declared match.
+func currentWorkflowStatusForIssue(w Workflow, labels []string, issueState string) string {
+	from := currentWorkflowStatus(w, labels)
+	if from == "" && isStatuslessOpenIssue(issueState, labels) {
+		return workflowDefaultReadyStatus(w)
+	}
+	return from
+}
+
+func workflowDefaultReadyStatus(w Workflow) string {
+	if transition := workflowTransitionNamed(w, "start"); transition != nil {
+		return workflowPreferredToDoStatus(w, func(name string) bool {
+			for _, source := range transition.From {
+				if source == "any" || source == "global" || source == name {
+					return true
+				}
+			}
+			return false
+		})
+	}
+	return workflowPreferredToDoStatus(w, func(name string) bool {
+		move := resolveDeclaredStatusMoveWithFrom(w, "start", name)
+		return move.blocker == "" && move.label != ""
+	})
+}
+
+func workflowTransitionNamed(w Workflow, name string) *WorkflowTransition {
+	for i := range w.Transitions {
+		if w.Transitions[i].Name == name {
+			return &w.Transitions[i]
+		}
+	}
+	return nil
+}
+
+func workflowPreferredToDoStatus(w Workflow, allowed func(string) bool) string {
+	fallback := ""
+	for _, status := range w.Statuses {
+		if status.Category != statusCategoryToDo || !allowed(status.Name) {
+			continue
+		}
+		if strings.EqualFold(strings.TrimSpace(status.Name), "ready") {
+			return status.Name
+		}
+		if fallback == "" {
+			fallback = status.Name
+		}
+	}
+	return fallback
+}
+
 func currentWorkflowStatus(w Workflow, labels []string) string {
 	from := ""
 	var mapped []string
@@ -304,6 +362,14 @@ func loadWorkflowGate(repo RepoRef) (workflowGate, error) {
 // move resolves a command's status move; a missing path is a named error.
 func (g workflowGate) move(command string, labels []string) (declaredStatusMove, error) {
 	move := resolveDeclaredStatusMove(g.workflow, command, labels)
+	if move.blocker != "" {
+		return move, fmt.Errorf("%s: %s %s", move.blocker, command, move.detail)
+	}
+	return move, nil
+}
+
+func (g workflowGate) moveForIssue(command string, labels []string, issueState string) (declaredStatusMove, error) {
+	move := resolveDeclaredStatusMoveForIssue(g.workflow, command, labels, issueState)
 	if move.blocker != "" {
 		return move, fmt.Errorf("%s: %s %s", move.blocker, command, move.detail)
 	}

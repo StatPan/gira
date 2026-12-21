@@ -453,12 +453,301 @@ func TestStartWorkFailsMissingReady(t *testing.T) {
 	configureManagedRequiredPolicyTest(t)
 	repo := RepoRef{Owner: "StatPan", Name: "gira"}
 	runner := &workRunner{outputs: map[string][]byte{
-		"gh api repos/StatPan/gira/issues/126": []byte(`{"number":126,"title":"Work command","state":"open","labels":[{"name":"type:task"}]}`),
+		"gh api repos/StatPan/gira/issues/126": []byte(`{"number":126,"title":"Work command","state":"open","labels":[{"name":"type:task"},{"name":"status:blocked"}]}`),
 	}}
 
 	_, err := StartWork(repo, 126, true, runner)
-	if err == nil || !strings.Contains(err.Error(), "missing label status:ready") || !strings.Contains(err.Error(), "gira adopt issues --repo StatPan/gira --issue 126 --label status:ready --dry-run") {
-		t.Fatalf("expected missing ready error, got %v", err)
+	if err == nil || !strings.Contains(err.Error(), "missing label status:ready") || !strings.Contains(err.Error(), "status:ready") || strings.Contains(err.Error(), "gira adopt issues") {
+		t.Fatalf("expected missing ready error without conflicting adopt command, got %v", err)
+	}
+}
+
+func TestStartWorkRejectsPullRequestBeforeBranchSelection(t *testing.T) {
+	configureManagedRequiredPolicyTest(t)
+	repo := RepoRef{Owner: "StatPan", Name: "gira"}
+	runner := &workRunner{outputs: map[string][]byte{
+		"gh api repos/StatPan/gira/issues/126": []byte(`{"number":126,"title":"PR","state":"open","pull_request":{"url":"https://api.github.com/repos/StatPan/gira/pulls/126"},"labels":[{"name":"type:task"}]}`),
+	}}
+
+	_, err := StartWorkWithOptions(repo, 126, WorkStartOptions{DryRun: true, Branch: "current"}, runner)
+	if err == nil || !strings.Contains(err.Error(), "resolves to a pull request") {
+		t.Fatalf("expected pull request rejection, got %v", err)
+	}
+	if len(runner.calls) != 1 || runner.calls[0] != "gh api repos/StatPan/gira/issues/126" {
+		t.Fatalf("pull request rejected only after fetching: %v", runner.calls)
+	}
+}
+
+func TestStartWorkApplyStatuslessOpenIssueCreatesBranchAndMovesInProgress(t *testing.T) {
+	configureManagedRequiredPolicyTest(t)
+	repo := RepoRef{Owner: "StatPan", Name: "gira"}
+	issueJSON := []byte(`{"number":126,"title":"Work command","state":"open","labels":[{"name":"type:task"}]}`)
+	runner := &workRunner{outputs: map[string][]byte{
+		"gh api repos/StatPan/gira/issues/126":                                               issueJSON,
+		"git checkout -b issue-126-work-command origin/main":                                 nil,
+		"gh api repos/StatPan/gira/issues/126/labels -X POST -f labels[]=status:in-progress": nil,
+	}, errs: map[string]error{
+		"git show-ref --verify --quiet refs/heads/issue-126-work-command": fmt.Errorf("exit status 1"),
+		"git ls-remote --exit-code --heads origin issue-126-work-command": fmt.Errorf("exit status 2"),
+	}}
+
+	result, err := StartWork(repo, 126, false, runner)
+	if err != nil {
+		t.Fatalf("StartWork error: %v", err)
+	}
+	if result.Status != "In progress" || result.NextStatus != "In progress" || !result.CreatedBranch || !result.Started || result.ExecutionState != "applied" {
+		t.Fatalf("unexpected statusless start result: %+v", result)
+	}
+	if !containsCall(runner.calls, "gh api repos/StatPan/gira/issues/126/labels -X POST -f labels[]=status:in-progress") {
+		t.Fatalf("missing status in-progress write: %v", runner.calls)
+	}
+	for _, call := range runner.calls {
+		if strings.Contains(call, "labels/status:") && strings.Contains(call, "-X DELETE") {
+			t.Fatalf("statusless start must not delete a nonexistent status label: %v", runner.calls)
+		}
+	}
+}
+
+func TestStartWorkBlockedIssueStillRejected(t *testing.T) {
+	for _, labels := range []string{
+		`[{"name":"type:task"},{"name":"status:blocked"}]`,
+		`[{"name":"type:task"},{"name":"status:ready"},{"name":"status:blocked"}]`,
+		`[{"name":"type:task"},{"name":"status:in-progress"},{"name":"status:blocked"}]`,
+		`[{"name":"type:task"},{"name":"blocked"}]`,
+	} {
+		configureManagedRequiredPolicyTest(t)
+		repo := RepoRef{Owner: "StatPan", Name: "gira"}
+		runner := &workRunner{outputs: map[string][]byte{
+			"gh api repos/StatPan/gira/issues/126": []byte(`{"number":126,"title":"Work command","state":"open","labels":` + labels + `}`),
+		}}
+		result, err := StartWork(repo, 126, true, runner)
+		if err == nil || !strings.Contains(err.Error(), "missing label status:ready") || strings.Contains(err.Error(), "gira adopt issues") {
+			t.Fatalf("labels=%s expected blocked start rejection without conflicting adopt command, got %v", labels, err)
+		}
+		if result.NextStep == "" || strings.Contains(result.NextStep, "gira adopt issues") || !strings.Contains(result.NextStep, "resolve blockers") {
+			t.Fatalf("labels=%s expected blocker next step without adopt, got %q", labels, result.NextStep)
+		}
+		for _, call := range runner.calls {
+			if strings.HasPrefix(call, "git checkout") || strings.Contains(call, "/labels") {
+				t.Fatalf("labels=%s blocked issue start must not mutate: %v", labels, runner.calls)
+			}
+		}
+	}
+}
+
+func configureObservationPolicyTest(t *testing.T) {
+	t.Helper()
+	root := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(root, ".gira"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	config := "repo: StatPan/gira\noperation_mode: observation\nprofiles:\n  default:\n    labels: []\n    milestones: []\n    issue_templates: []\n"
+	if err := os.WriteFile(filepath.Join(root, ".gira", "config.yaml"), []byte(config), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(root)
+}
+
+func TestStartWorkRejectionPathDoesNotMutateOnSecondReadRace(t *testing.T) {
+	configureManagedRequiredPolicyTest(t)
+	repo := RepoRef{Owner: "StatPan", Name: "gira"}
+	issueKey := "gh api repos/StatPan/gira/issues/126"
+	runner := &workRunner{
+		queues: map[string][][]byte{
+			issueKey: {
+				[]byte(`{"number":126,"title":"Work command","state":"open","labels":[{"name":"status:blocked"}]}`),
+				[]byte(`{"number":126,"title":"Work command","state":"open","labels":[{"name":"type:task"}]}`),
+			},
+		},
+		errs: map[string]error{
+			"git show-ref --verify --quiet refs/heads/issue-126-work-command": fmt.Errorf("exit status 1"),
+			"git ls-remote --exit-code --heads origin issue-126-work-command": fmt.Errorf("exit status 2"),
+		},
+	}
+	result, err := StartWork(repo, 126, false, runner)
+	if err == nil || !strings.Contains(err.Error(), "blocked") {
+		t.Fatalf("expected initial blocked snapshot to reject, got result=%+v err=%v", result, err)
+	}
+	if result.ExecutionState != WorkStartExecutionBlockedBeforeMutation {
+		t.Fatalf("rejection path execution state = %q", result.ExecutionState)
+	}
+	for _, call := range runner.calls {
+		if strings.HasPrefix(call, "git checkout") || strings.Contains(call, "/labels") {
+			t.Fatalf("rejection path mutated after second read race: %v", runner.calls)
+		}
+	}
+}
+
+func TestStartWorkUsesFreshLabelsForStatusMutationAfterSecondRead(t *testing.T) {
+	configureManagedRequiredPolicyTest(t)
+	repo := RepoRef{Owner: "StatPan", Name: "gira"}
+	issueKey := "gh api repos/StatPan/gira/issues/126"
+	runner := &workRunner{
+		queues: map[string][][]byte{
+			issueKey: {
+				[]byte(`{"number":126,"title":"Work command","state":"open","labels":[{"name":"type:task"}]}`),
+				[]byte(`{"number":126,"title":"Work command","state":"open","body":"Concurrent edit","labels":[{"name":"status:ready"}]}`),
+			},
+		},
+		outputs: map[string][]byte{
+			"git checkout -b issue-126-work-command origin/main":                                 nil,
+			"gh api repos/StatPan/gira/issues/126/labels/status:ready -X DELETE":                 nil,
+			"gh api repos/StatPan/gira/issues/126/labels -X POST -f labels[]=status:in-progress": nil,
+		},
+		errs: map[string]error{
+			"git show-ref --verify --quiet refs/heads/issue-126-work-command": fmt.Errorf("exit status 1"),
+			"git ls-remote --exit-code --heads origin issue-126-work-command": fmt.Errorf("exit status 2"),
+		},
+	}
+	result, err := StartWork(repo, 126, false, runner)
+	if err != nil {
+		t.Fatalf("StartWork error: %v", err)
+	}
+	if !result.Started || !containsCall(runner.calls, "gh api repos/StatPan/gira/issues/126/labels/status:ready -X DELETE") || !containsCall(runner.calls, "gh api repos/StatPan/gira/issues/126/labels -X POST -f labels[]=status:in-progress") {
+		t.Fatalf("status mutation did not replace fresh status label: %+v calls=%v", result, runner.calls)
+	}
+	if !containsCallWith(runner.calls, "gh api repos/StatPan/gira/issues/126 -X PATCH -f body=", "Concurrent edit") {
+		t.Fatalf("lifecycle update did not preserve fresh body snapshot: %v", runner.calls)
+	}
+}
+
+func TestStartWorkUsesEmptyFreshLabelsAfterSecondReadClearsStatus(t *testing.T) {
+	configureManagedRequiredPolicyTest(t)
+	repo := RepoRef{Owner: "StatPan", Name: "gira"}
+	issueKey := "gh api repos/StatPan/gira/issues/126"
+	runner := &workRunner{
+		queues: map[string][][]byte{
+			issueKey: {
+				[]byte(`{"number":126,"title":"Work command","state":"open","labels":[{"name":"status:ready"}]}`),
+				[]byte(`{"number":126,"title":"Work command","state":"open","labels":[]}`),
+			},
+		},
+		outputs: map[string][]byte{
+			"git checkout -b issue-126-work-command origin/main":                                 nil,
+			"gh api repos/StatPan/gira/issues/126/labels -X POST -f labels[]=status:in-progress": nil,
+		},
+		errs: map[string]error{
+			"git show-ref --verify --quiet refs/heads/issue-126-work-command": fmt.Errorf("exit status 1"),
+			"git ls-remote --exit-code --heads origin issue-126-work-command": fmt.Errorf("exit status 2"),
+		},
+	}
+	result, err := StartWork(repo, 126, false, runner)
+	if err != nil {
+		t.Fatalf("StartWork error: %v", err)
+	}
+	if !result.Started || !containsCall(runner.calls, "gh api repos/StatPan/gira/issues/126/labels -X POST -f labels[]=status:in-progress") {
+		t.Fatalf("statusless fresh snapshot did not receive in-progress label: %+v calls=%v", result, runner.calls)
+	}
+	for _, call := range runner.calls {
+		if strings.Contains(call, "labels/status:ready") && strings.Contains(call, "-X DELETE") {
+			t.Fatalf("stale status label deletion attempted: %v", runner.calls)
+		}
+	}
+}
+
+func TestStartWorkObservationRejectsClosedFreshSnapshotOnSecondRead(t *testing.T) {
+	configureObservationPolicyTest(t)
+	repo := RepoRef{Owner: "StatPan", Name: "gira"}
+	issueKey := "gh api repos/StatPan/gira/issues/126"
+	runner := &workRunner{
+		queues: map[string][][]byte{
+			issueKey: {
+				[]byte(`{"number":126,"title":"Work command","state":"open","labels":[{"name":"type:task"}]}`),
+				[]byte(`{"number":126,"title":"Work command","state":"closed","labels":[]}`),
+			},
+		},
+		outputs: map[string][]byte{
+			"git branch --show-current": []byte("main\n"),
+		},
+		errs: map[string]error{
+			"git show-ref --verify --quiet refs/heads/issue-126-work-command": fmt.Errorf("exit status 1"),
+			"git ls-remote --exit-code --heads origin issue-126-work-command": fmt.Errorf("exit status 2"),
+		},
+	}
+	_, err := StartWork(repo, 126, false, runner)
+	if err == nil || !strings.Contains(err.Error(), "not open") {
+		t.Fatalf("expected closed fresh snapshot rejection, got %v", err)
+	}
+	for _, call := range runner.calls {
+		if strings.HasPrefix(call, "git checkout") || strings.Contains(call, "/labels") {
+			t.Fatalf("closed fresh snapshot mutated state: %v", runner.calls)
+		}
+	}
+}
+
+func TestStartWorkCurrentPathEnforcesFreshBlockerBeforeMutation(t *testing.T) {
+	configureManagedRequiredPolicyTest(t)
+	repo := RepoRef{Owner: "StatPan", Name: "gira"}
+	issueKey := "gh api repos/StatPan/gira/issues/126"
+	runner := &workRunner{
+		queues: map[string][][]byte{
+			issueKey: {
+				[]byte(`{"number":126,"title":"Work command","state":"open","labels":[{"name":"type:task"}]}`),
+				[]byte(`{"number":126,"title":"Work command","state":"open","labels":[{"name":"status:blocked"}]}`),
+			},
+		},
+		outputs: map[string][]byte{
+			"git branch --show-current": []byte("feature/fix\n"),
+		},
+	}
+	result, err := StartWorkWithOptions(repo, 126, WorkStartOptions{Branch: "current"}, runner)
+	if err == nil || !strings.Contains(err.Error(), "blocked") {
+		t.Fatalf("expected fresh blocker rejection, got result=%+v err=%v", result, err)
+	}
+	for _, call := range runner.calls {
+		if strings.HasPrefix(call, "git checkout") || strings.Contains(call, "/labels") || strings.Contains(call, " -X PATCH -f body=") {
+			t.Fatalf("current path mutated after fresh blocker: %v", runner.calls)
+		}
+	}
+}
+
+func TestStartWorkObservationDoesNotForcePastBlockerOnSecondRead(t *testing.T) {
+	configureObservationPolicyTest(t)
+	repo := RepoRef{Owner: "StatPan", Name: "gira"}
+	issueKey := "gh api repos/StatPan/gira/issues/126"
+	runner := &workRunner{
+		queues: map[string][][]byte{
+			issueKey: {
+				[]byte(`{"number":126,"title":"Work command","state":"open","labels":[{"name":"type:task"}]}`),
+				[]byte(`{"number":126,"title":"Work command","state":"open","labels":[{"name":"status:blocked"}]}`),
+			},
+		},
+		outputs: map[string][]byte{
+			"git branch --show-current": []byte("main\n"),
+		},
+	}
+	_, err := StartWork(repo, 126, false, runner)
+	if err == nil || !strings.Contains(err.Error(), "blocked") {
+		t.Fatalf("expected second-read blocker rejection, got %v", err)
+	}
+	for _, call := range runner.calls {
+		if strings.HasPrefix(call, "git checkout") || strings.Contains(call, "/labels") {
+			t.Fatalf("observation force bypassed blocker: %v", runner.calls)
+		}
+	}
+}
+
+func TestStartWorkBlockedIssueRejectedUnderObservationPolicy(t *testing.T) {
+	configureObservationPolicyTest(t)
+	for _, labels := range []string{
+		`[{"name":"type:task"},{"name":"status:blocked"}]`,
+		`[{"name":"type:task"},{"name":"status:ready"},{"name":"status:blocked"}]`,
+		`[{"name":"type:task"},{"name":"status:in-progress"},{"name":"status:blocked"}]`,
+		`[{"name":"type:task"},{"name":"blocked"}]`,
+	} {
+		repo := RepoRef{Owner: "StatPan", Name: "gira"}
+		runner := &workRunner{outputs: map[string][]byte{
+			"gh api repos/StatPan/gira/issues/126": []byte(`{"number":126,"title":"Work command","state":"open","labels":` + labels + `}`),
+		}}
+		_, err := StartWork(repo, 126, true, runner)
+		if err == nil || !strings.Contains(err.Error(), "missing label status:ready") {
+			t.Fatalf("labels=%s expected blocked start rejection under observation policy, got %v", labels, err)
+		}
+		for _, call := range runner.calls {
+			if strings.HasPrefix(call, "git checkout") || strings.Contains(call, "/labels") {
+				t.Fatalf("labels=%s blocked issue start must not mutate: %v", labels, runner.calls)
+			}
+		}
 	}
 }
 

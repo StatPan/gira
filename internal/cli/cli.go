@@ -7570,7 +7570,7 @@ func parseWorkRequiredFlags(repoValue string, issue int, dryRun bool, apply bool
 func extractTicketPositional(args []string, stderr io.Writer) ([]string, int, bool) {
 	cleaned := make([]string, 0, len(args))
 	positional := 0
-	valueFlags := map[string]struct{}{"--repo": {}, "--ticket": {}, "--issue": {}, "--wait": {}, "--expect-head": {}, "--timeout": {}, "--interval": {}, "--replacement-title": {}, "--title": {}, "--body": {}, "--body-file": {}, "--milestone": {}, "--label": {}, "--output": {}, "--set": {}, "--branch": {}}
+	valueFlags := map[string]struct{}{"--repo": {}, "--ticket": {}, "--issue": {}, "--wait": {}, "--expect-head": {}, "--timeout": {}, "--interval": {}, "--replacement-title": {}, "--title": {}, "--to": {}, "--body": {}, "--body-file": {}, "--milestone": {}, "--label": {}, "--output": {}, "--set": {}, "--branch": {}}
 	for i := 0; i < len(args); i++ {
 		arg := args[i]
 		cleaned = append(cleaned, arg)
@@ -7748,7 +7748,7 @@ func extractTicketIdentifierPositional(args []string, stderr io.Writer) ([]strin
 	cleaned := make([]string, 0, len(args))
 	var identifier ticketIdentifier
 	seen := false
-	valueFlags := map[string]struct{}{"--repo": {}, "--ticket": {}, "--issue": {}, "--role": {}, "--profile": {}, "--pr": {}, "--output": {}, "--base": {}, "--branch": {}}
+	valueFlags := map[string]struct{}{"--repo": {}, "--ticket": {}, "--issue": {}, "--role": {}, "--profile": {}, "--pr": {}, "--output": {}, "--base": {}, "--branch": {}, "--adopt": {}}
 	for i := 0; i < len(args); i++ {
 		arg := args[i]
 		cleaned = append(cleaned, arg)
@@ -8479,8 +8479,14 @@ func formatTicketFinish(result gira.WorkFinishResult) string {
 func ticketStatusNextStep(result gira.WorkStatusResult) string {
 	switch result.NextAction {
 	case "start_work":
-		if isMissingTicketStatus(result.Status) {
+		if gira.HasTicketBlockerLabel(result.Labels) {
+			return "resolve blockers, then set status:ready before starting work"
+		}
+		if isMissingTicketStatus(result.Status) && !gira.IsStatuslessOpenIssue(result.State, result.Labels) {
 			return readyTicketStatusNextStep(result.Repo, result.Issue)
+		}
+		if gira.IsStatuslessOpenIssue(result.State, result.Labels) && strings.TrimSpace(result.Repo) != "" {
+			return fmt.Sprintf("gira ticket start %d --repo %s --dry-run", result.Issue, result.Repo)
 		}
 		return fmt.Sprintf("gira ticket start %d --dry-run", result.Issue)
 	case "open_pr":
@@ -8512,15 +8518,102 @@ func ticketWorkStartNextStep(result gira.WorkStartResult) string {
 	if strings.HasPrefix(next, "gira adopt issues ") {
 		return next
 	}
-	next = strings.ReplaceAll(next, "gira work status", "gira ticket status")
-	next = strings.ReplaceAll(next, "gira work pr", "gira ticket pr")
-	next = strings.ReplaceAll(next, "gira work start", "gira ticket start")
-	next = strings.ReplaceAll(next, "--issue", "--ticket")
-	next = shortenTicketNextStep(next, result.Repo, result.Issue)
-	if strings.HasPrefix(next, "gira ticket start ") && result.Issue > 0 && !strings.Contains(next, strconv.Itoa(result.Issue)) {
-		next = strings.Replace(next, "gira ticket start ", fmt.Sprintf("gira ticket start %d ", result.Issue), 1)
+	tokens := tokenizeCommandLine(next)
+	out := make([]string, 0, len(tokens)+1)
+	for i := 0; i < len(tokens); i++ {
+		if tokens[i] == "gira" && i+2 < len(tokens) && tokens[i+1] == "work" {
+			switch tokens[i+2] {
+			case "start":
+				ticketNumber := result.Issue
+				args := make([]string, 0, len(tokens)-i-3)
+				for j := i + 3; j < len(tokens); j++ {
+					arg := tokens[j]
+					switch {
+					case arg == "--issue" || arg == "--ticket":
+						if j+1 < len(tokens) {
+							if n, err := strconv.Atoi(tokens[j+1]); err == nil && n > 0 {
+								ticketNumber = n
+							}
+							j++
+						}
+					case strings.HasPrefix(arg, "--issue="):
+						if n, err := strconv.Atoi(strings.TrimPrefix(arg, "--issue=")); err == nil && n > 0 {
+							ticketNumber = n
+						}
+					case strings.HasPrefix(arg, "--ticket="):
+						if n, err := strconv.Atoi(strings.TrimPrefix(arg, "--ticket=")); err == nil && n > 0 {
+							ticketNumber = n
+						}
+					default:
+						args = append(args, arg)
+					}
+				}
+				out = append(out, "gira", "ticket", "start")
+				if ticketNumber > 0 {
+					out = append(out, strconv.Itoa(ticketNumber))
+				}
+				out = append(out, args...)
+				return strings.Join(out, " ")
+			case "pr", "status":
+				out = append(out, "gira", "ticket", tokens[i+2])
+				i += 2
+				continue
+			}
+		}
+		if tokens[i] == "--issue" {
+			out = append(out, "--ticket")
+			continue
+		}
+		if strings.HasPrefix(tokens[i], "--issue=") {
+			out = append(out, "--ticket="+strings.TrimPrefix(tokens[i], "--issue="))
+			continue
+		}
+		out = append(out, tokens[i])
 	}
-	return next
+	return strings.Join(out, " ")
+}
+
+func tokenizeCommandLine(value string) []string {
+	tokens := []string{}
+	var current strings.Builder
+	flush := func() {
+		if current.Len() > 0 {
+			tokens = append(tokens, current.String())
+			current.Reset()
+		}
+	}
+	var quote rune
+	escaped := false
+	for _, r := range value {
+		if escaped {
+			current.WriteRune(r)
+			escaped = false
+			continue
+		}
+		if quote != 0 {
+			current.WriteRune(r)
+			if quote == '"' && r == '\\' {
+				escaped = true
+			} else if r == quote {
+				quote = 0
+			}
+			continue
+		}
+		switch r {
+		case ' ', '\t', '\n', '\r':
+			flush()
+		case '\'', '"':
+			quote = r
+			current.WriteRune(r)
+		case '\\':
+			current.WriteRune(r)
+			escaped = true
+		default:
+			current.WriteRune(r)
+		}
+	}
+	flush()
+	return tokens
 }
 
 func readyTicketStatusNextStep(repo string, issue int) string {

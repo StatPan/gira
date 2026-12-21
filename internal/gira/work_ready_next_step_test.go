@@ -1,17 +1,36 @@
 package gira
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 )
 
-func TestWorkStatusNextStepGuidesUnreadyIssueToAdoptReady(t *testing.T) {
+func TestWorkStatusNextStepStartsStatuslessOpenIssue(t *testing.T) {
 	result := WorkStatusResult{
 		Repo:       "StatPan/statpan-infra",
 		Issue:      33,
 		State:      "open",
 		Status:     "null",
 		NextAction: "start_work",
+		Labels:     []string{"type:task"},
+	}
+
+	got := workStatusNextStep(result)
+	want := "gira work start --repo StatPan/statpan-infra --issue 33 --dry-run"
+	if got != want {
+		t.Fatalf("next step = %q, want %q", got, want)
+	}
+}
+
+func TestWorkStatusNextStepGuidesUnknownStatusToAdoptReady(t *testing.T) {
+	result := WorkStatusResult{
+		Repo:       "StatPan/statpan-infra",
+		Issue:      33,
+		State:      "open",
+		Status:     "null",
+		NextAction: "start_work",
+		Labels:     []string{"type:task", "status:queued"},
 	}
 
 	got := workStatusNextStep(result)
@@ -32,6 +51,23 @@ func TestWorkStatusNextStepStartsReadyIssue(t *testing.T) {
 
 	got := workStatusNextStep(result)
 	want := "gira work start --repo StatPan/statpan-infra --issue 33 --dry-run"
+	if got != want {
+		t.Fatalf("next step = %q, want %q", got, want)
+	}
+}
+
+func TestWorkStatusNextStepDoesNotAdoptBareBlockedIssue(t *testing.T) {
+	result := WorkStatusResult{
+		Repo:       "StatPan/statpan-infra",
+		Issue:      33,
+		State:      "open",
+		Status:     "null",
+		NextAction: "start_work",
+		Labels:     []string{"type:task", "blocked"},
+	}
+
+	got := workStatusNextStep(result)
+	want := "resolve blockers, then set status:ready before starting work"
 	if got != want {
 		t.Fatalf("next step = %q, want %q", got, want)
 	}
@@ -68,19 +104,68 @@ func TestWorkStartDryRunGuidesToApplyBeforePR(t *testing.T) {
 	}
 }
 
-func TestStartWorkMissingReadyIncludesActionableNextStep(t *testing.T) {
-	repo := RepoRef{Owner: "StatPan", Name: "statpan-infra"}
+func TestStartWorkStatuslessOpenIssueDryRunGuidesToApply(t *testing.T) {
+	repo := RepoRef{Owner: "StatPan", Name: "gira"}
+	issueJSON := []byte(`{"number":33,"title":"RAG Docling","state":"open","labels":[{"name":"type:task"}]}`)
 	runner := &workRunner{outputs: map[string][]byte{
-		"gh api repos/StatPan/statpan-infra/issues/33": []byte(`{"number":33,"title":"RAG Docling","state":"open","labels":[{"name":"type:task"}]}`),
+		"gh api repos/StatPan/gira/issues/33": issueJSON,
+		"git branch --show-current":           []byte("main\n"),
+	}, errs: map[string]error{
+		"git show-ref --verify --quiet refs/heads/issue-33-rag-docling": fmt.Errorf("exit status 1"),
+		"git ls-remote --exit-code --heads origin issue-33-rag-docling": fmt.Errorf("exit status 2"),
 	}}
 
-	result, err := StartWork(repo, 33, false, runner)
-	if err == nil {
-		t.Fatal("expected missing ready error")
+	result, err := StartWorkWithOptions(repo, 33, WorkStartOptions{DryRun: true, Branch: "auto"}, runner)
+	if err != nil {
+		t.Fatalf("statusless open issue dry-run error: %v", err)
 	}
-	want := "gira adopt issues --repo StatPan/statpan-infra --issue 33 --label status:ready --dry-run"
+	want := "gira work start --repo StatPan/gira --issue 33 --branch new --apply"
 	if result.NextStep != want {
-		t.Fatalf("next step = %q, want %q", result.NextStep, want)
+		t.Fatalf("next step = %q, want %q (result=%+v)", result.NextStep, want, result)
+	}
+	if result.Approval == nil || result.Approval.ApplyCommand != want {
+		t.Fatalf("approval apply command = %+v, want %q", result.Approval, want)
+	}
+}
+
+func TestStartWorkStatuslessOpenIssueDryRunNextStepPreservesBranchAndBase(t *testing.T) {
+	repo := RepoRef{Owner: "StatPan", Name: "gira"}
+	issueJSON := []byte(`{"number":33,"title":"RAG Docling","state":"open","labels":[{"name":"type:task"}]}`)
+	runner := &workRunner{outputs: map[string][]byte{
+		"gh api repos/StatPan/gira/issues/33":              issueJSON,
+		"git branch --show-current":                        []byte("feature/current\n"),
+		"git ls-remote --exit-code --heads origin release": []byte("abc\trefs/heads/release\n"),
+	}}
+
+	result, err := StartWorkWithOptions(repo, 33, WorkStartOptions{DryRun: true, Branch: "current", BaseOverride: "release"}, runner)
+	if err != nil {
+		t.Fatalf("statusless open issue dry-run error: %v", err)
+	}
+	want := "gira work start --repo StatPan/gira --issue 33 --base release --branch current --apply"
+	if result.NextStep != want {
+		t.Fatalf("next step = %q, want %q (result=%+v)", result.NextStep, want, result)
+	}
+	if result.Approval == nil || result.Approval.ApplyCommand != want {
+		t.Fatalf("approval apply command = %+v, want %q", result.Approval, want)
+	}
+}
+
+func TestStartWorkStatuslessEarlyErrorNextStepDoesNotSuggestAdopt(t *testing.T) {
+	repo := RepoRef{Owner: "StatPan", Name: "gira"}
+	issueJSON := []byte(`{"number":33,"title":"RAG Docling","state":"open","labels":[{"name":"type:task"}]}`)
+	runner := &workRunner{outputs: map[string][]byte{
+		"gh api repos/StatPan/gira/issues/33":              issueJSON,
+		"git branch --show-current":                        []byte("release\n"),
+		"git ls-remote --exit-code --heads origin release": []byte("abc\trefs/heads/release\n"),
+	}}
+
+	result, err := StartWorkWithOptions(repo, 33, WorkStartOptions{DryRun: true, Branch: "current", BaseOverride: "release"}, runner)
+	if err == nil || !strings.Contains(err.Error(), "cannot use resolved base branch") {
+		t.Fatalf("expected invalid current branch error, got %v", err)
+	}
+	want := "gira work start --repo StatPan/gira --issue 33 --dry-run"
+	if result.NextStep != want || strings.Contains(result.NextStep, "gira adopt issues") {
+		t.Fatalf("next step = %q, want %q without adopt", result.NextStep, want)
 	}
 }
 

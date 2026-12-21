@@ -3581,7 +3581,7 @@ func TestTicketStartDryRunJSONPreservesApplyTicketNumber(t *testing.T) {
 	if code != 0 {
 		t.Fatalf("exit code = %d, want 0; stderr: %s", code, stderr.String())
 	}
-	want := `"next_step": "gira ticket start 33 --apply"`
+	want := `"next_step": "gira ticket start 33 --repo StatPan/statpan-infra --apply"`
 	if !strings.Contains(stdout.String(), want) {
 		t.Fatalf("ticket start dry-run JSON missing apply next step:\n%s", stdout.String())
 	}
@@ -5094,7 +5094,7 @@ func TestTicketLifecycleNextStepsShortenWorkCommands(t *testing.T) {
 		Issue:    126,
 		NextStep: "gira work start --repo StatPan/gira --issue 126 --apply",
 	})
-	if start != "gira ticket start 126 --apply" {
+	if start != "gira ticket start 126 --repo StatPan/gira --apply" {
 		t.Fatalf("start next step = %q", start)
 	}
 
@@ -6058,6 +6058,114 @@ func TestTicketStatusJSONGuidesMissingStatusToAdoptReady(t *testing.T) {
 	want := `"next_step": "gira adopt issues --repo StatPan/statpan-infra --issue 33 --label status:ready --dry-run"`
 	if !strings.Contains(stdout.String(), want) {
 		t.Fatalf("ticket status JSON missing adopt next step:\n%s", stdout.String())
+	}
+}
+
+func TestTicketStatusJSONShowsStartForStatuslessOpenIssue(t *testing.T) {
+	restore := newWorkStatusResult
+	t.Cleanup(func() { newWorkStatusResult = restore })
+	newWorkStatusResult = func(repo gira.RepoRef, issue int) (gira.WorkStatusResult, error) {
+		return gira.WorkStatusResult{
+			Repo:       repo.FullName(),
+			Issue:      issue,
+			State:      "open",
+			Status:     "null",
+			Labels:     []string{"type:task"},
+			NextAction: "start_work",
+			NextStep:   "gira work start --repo " + repo.FullName() + " --issue 33 --dry-run",
+		}, nil
+	}
+
+	var stdout, stderr bytes.Buffer
+	code := Run([]string{"ticket", "status", "--repo", "StatPan/gira", "--ticket", "33", "--json"}, &stdout, &stderr)
+	if code != 0 {
+		t.Fatalf("exit code = %d, want 0; stderr: %s", code, stderr.String())
+	}
+	if !strings.Contains(stdout.String(), `"next_step": "gira ticket start 33 --repo StatPan/gira --dry-run"`) {
+		t.Fatalf("statusless ticket status JSON missing start next step:\n%s", stdout.String())
+	}
+	if strings.Contains(stdout.String(), "gira adopt issues") {
+		t.Fatalf("statusless ticket status JSON should not require adopt:\n%s", stdout.String())
+	}
+}
+
+func TestTicketStatusJSONDoesNotAdoptBareBlockedIssue(t *testing.T) {
+	restore := newWorkStatusResult
+	t.Cleanup(func() { newWorkStatusResult = restore })
+	newWorkStatusResult = func(repo gira.RepoRef, issue int) (gira.WorkStatusResult, error) {
+		return gira.WorkStatusResult{
+			Repo:       repo.FullName(),
+			Issue:      issue,
+			State:      "open",
+			Status:     "null",
+			Labels:     []string{"type:task", "blocked"},
+			NextAction: "start_work",
+		}, nil
+	}
+
+	var stdout, stderr bytes.Buffer
+	code := Run([]string{"ticket", "status", "--repo", "StatPan/gira", "--ticket", "33", "--json"}, &stdout, &stderr)
+	if code != 0 {
+		t.Fatalf("exit code = %d, want 0; stderr: %s", code, stderr.String())
+	}
+	if !strings.Contains(stdout.String(), `"next_step": "resolve blockers, then set status:ready before starting work"`) {
+		t.Fatalf("bare blocked ticket status JSON missing blocker guidance:\n%s", stdout.String())
+	}
+	if strings.Contains(stdout.String(), "gira adopt issues") {
+		t.Fatalf("bare blocked ticket status JSON should not suggest adopt:\n%s", stdout.String())
+	}
+}
+
+func TestTicketWorkStartNextStepKeepsIssueWhenBranchContainsDigits(t *testing.T) {
+	got := ticketWorkStartNextStep(gira.WorkStartResult{
+		Repo:     "StatPan/gira",
+		Issue:    33,
+		NextStep: "gira work start --repo StatPan/gira --issue 33 --base release --branch fix--issue-33 --apply",
+	})
+	want := "gira ticket start 33 --repo StatPan/gira --base release --branch fix--issue-33 --apply"
+	if got != want {
+		t.Fatalf("next step = %q, want %q", got, want)
+	}
+}
+
+func TestTicketWorkStartNextStepPreservesAdoptFlag(t *testing.T) {
+	got := ticketWorkStartNextStep(gira.WorkStartResult{
+		Repo:     "StatPan/gira",
+		Issue:    33,
+		NextStep: "gira work start --repo StatPan/gira --issue 33 --adopt feature/example --apply",
+	})
+	want := "gira ticket start 33 --repo StatPan/gira --adopt feature/example --apply"
+	if got != want {
+		t.Fatalf("next step = %q, want %q", got, want)
+	}
+}
+
+func TestTicketStartAcceptsReplayWithAdoptFlagValue(t *testing.T) {
+	restore := newWorkStartResultWithOptions
+	t.Cleanup(func() { newWorkStartResultWithOptions = restore })
+	newWorkStartResultWithOptions = func(repo gira.RepoRef, issue int, options gira.WorkStartOptions) (gira.WorkStartResult, error) {
+		if repo.FullName() != "StatPan/gira" || issue != 33 || !options.DryRun || options.AdoptBranch != "feature/example" {
+			t.Fatalf("unexpected args repo=%s issue=%d options=%+v", repo.FullName(), issue, options)
+		}
+		return gira.WorkStartResult{Repo: repo.FullName(), Issue: issue, Branch: "feature/example", DryRun: true, NextStatus: "In progress"}, nil
+	}
+
+	var stdout, stderr bytes.Buffer
+	code := Run([]string{"ticket", "start", "33", "--repo", "StatPan/gira", "--adopt", "feature/example", "--dry-run", "--json"}, &stdout, &stderr)
+	if code != 0 {
+		t.Fatalf("exit code = %d, want 0; stderr: %s", code, stderr.String())
+	}
+}
+
+func TestTicketWorkStartNextStepPreservesEmbeddedCommandAndTicket(t *testing.T) {
+	got := ticketWorkStartNextStep(gira.WorkStartResult{
+		Repo:     "StatPan/gira",
+		Issue:    126,
+		NextStep: "resolve blockers and set status:ready, then gira work start --repo StatPan/gira --issue 126 --dry-run",
+	})
+	want := "resolve blockers and set status:ready, then gira ticket start 126 --repo StatPan/gira --dry-run"
+	if got != want {
+		t.Fatalf("next step = %q, want %q", got, want)
 	}
 }
 
@@ -10030,6 +10138,37 @@ func (r devCLIRunner) Run(name string, args ...string) ([]byte, error) {
 		return out, nil
 	}
 	return nil, fmt.Errorf("unexpected call: %s", key)
+}
+
+func TestTicketTransitionAcceptsSpaceSeparatedTo(t *testing.T) {
+	original := transitionTicket
+	t.Cleanup(func() { transitionTicket = original })
+	var captured gira.TicketTransitionInput
+	transitionTicket = func(input gira.TicketTransitionInput) (gira.TicketTransitionReport, error) {
+		captured = input
+		return gira.TicketTransitionReport{
+			SchemaVersion: gira.TicketTransitionReportSchemaVersion,
+			Repo:          input.Repo.FullName(),
+			Ticket:        input.Ticket,
+			DryRun:        input.DryRun,
+			From:          "ready",
+			To:            input.To,
+			Actions:       []gira.TicketTransitionAction{{Action: "status:set", Status: "planned", Detail: "status:in-review"}},
+			Blockers:      []string{},
+		}, nil
+	}
+
+	var stdout, stderr bytes.Buffer
+	code := Run([]string{"ticket", "transition", "126", "--repo", "StatPan/gira", "--to", "in-review", "--dry-run", "--json"}, &stdout, &stderr)
+	if code != 0 {
+		t.Fatalf("exit code = %d, want 0; stderr: %s", code, stderr.String())
+	}
+	if captured.Ticket != 126 || captured.To != "in-review" || !captured.DryRun {
+		t.Fatalf("unexpected transition input: %+v", captured)
+	}
+	if !strings.Contains(stdout.String(), `"to": "in-review"`) || !strings.Contains(stdout.String(), `"from": "ready"`) {
+		t.Fatalf("unexpected transition output: %s", stdout.String())
+	}
 }
 
 func TestDevStartJSONDryRun(t *testing.T) {

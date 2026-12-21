@@ -57,6 +57,7 @@ type DevStartOptions struct {
 	DryRun               bool
 	Force                bool
 	RequireCleanWorktree bool
+	validate             func(devStartIssue) error
 }
 
 type devStartIssue struct {
@@ -97,6 +98,11 @@ func StartDevBranchWithOptions(repo RepoRef, issueNumber int, options DevStartOp
 		return DevStartResult{}, fmt.Errorf("invalid work branch: %w", err)
 	}
 	result := DevStartResult{Repo: repo.FullName(), Issue: issue.Number, Title: issue.Title, Branch: branch, Base: base, DryRun: options.DryRun, Checked: map[string]bool{}, Failures: map[string]string{}}
+	if options.validate != nil {
+		if err := options.validate(issue); err != nil {
+			return result, err
+		}
+	}
 
 	result.Checked["issue_exists"] = true
 	if issue.IsPR {
@@ -108,10 +114,14 @@ func StartDevBranchWithOptions(repo RepoRef, issueNumber int, options DevStartOp
 		result.Failures["issue_open"] = "not_open"
 		return result, fmt.Errorf("issue #%d is not open", issue.Number)
 	}
+	if hasTicketReadinessBlockedLabel(issue.Labels) {
+		result.Failures["ready_label"] = "blocked"
+		return result, fmt.Errorf("issue #%d is not ready for start: blocked; missing label status:ready; resolve blockers and set its status to status:ready before retrying", issue.Number)
+	}
 	result.Checked["ready_label"] = hasReadyLabel(issue.Labels)
-	if !result.Checked["ready_label"] && !options.Force {
+	if !result.Checked["ready_label"] && !options.Force && !isStatuslessOpenIssue(issue.State, issue.Labels) {
 		result.Failures["ready_label"] = "missing_status:ready"
-		return result, fmt.Errorf("issue #%d is not ready for start: missing label status:ready; try `gira adopt issues --repo %s --issue %d --label status:ready --dry-run` after confirming the issue is executable", issue.Number, repo.FullName(), issue.Number)
+		return result, fmt.Errorf("issue #%d is not ready for start: missing label status:ready; resolve blockers and set its status to status:ready before retrying", issue.Number)
 	}
 
 	if base != "" {
@@ -286,6 +296,33 @@ func hasReadyLabel(labels []string) bool {
 		}
 	}
 	return false
+}
+
+func hasAnyStatusLabel(labels []string) bool {
+	for _, label := range labels {
+		if strings.HasPrefix(strings.ToLower(strings.TrimSpace(label)), "status:") {
+			return true
+		}
+	}
+	return false
+}
+
+// isStatuslessOpenIssue treats an open issue created outside Gira without any
+// status label as ready to start. Explicit status labels such as status:blocked
+// still require their normal workflow path.
+func isStatuslessOpenIssue(issueState string, labels []string) bool {
+	return strings.EqualFold(strings.TrimSpace(issueState), "open") && !hasAnyStatusLabel(labels) && !hasTicketReadinessBlockedLabel(labels)
+}
+
+// IsStatuslessOpenIssue reports whether an open issue has no status or blocker
+// label and may therefore use the normal ready-to-start path.
+func IsStatuslessOpenIssue(issueState string, labels []string) bool {
+	return isStatuslessOpenIssue(issueState, labels)
+}
+
+// HasTicketBlockerLabel reports whether labels include legacy or managed blocker labels.
+func HasTicketBlockerLabel(labels []string) bool {
+	return hasTicketReadinessBlockedLabel(labels)
 }
 
 var nonAlnum = regexp.MustCompile(`[^a-z0-9]+`)

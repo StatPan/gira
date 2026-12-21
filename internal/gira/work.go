@@ -49,6 +49,8 @@ type WorkStartResult struct {
 	BranchReuse       *DevStartBranchReuseCheck  `json:"branch_reuse,omitempty"`
 	Preflight         *DevStartWorktreePreflight `json:"preflight,omitempty"`
 	Approval          *ApprovalEvidence          `json:"approval,omitempty"`
+
+	nextStatusLabel string
 }
 
 func EnsureWorkStartResultSchema(result *WorkStartResult) {
@@ -467,6 +469,9 @@ func StartWorkWithOptions(repo RepoRef, issueNumber int, options WorkStartOption
 	if err != nil {
 		return WorkStartResult{}, err
 	}
+	if issue.IsPR {
+		return WorkStartResult{}, fmt.Errorf("issue #%d resolves to a pull request", issueNumber)
+	}
 	operationPolicy, err := ResolveRepoOperationPolicy(repo, runner)
 	if err != nil {
 		return WorkStartResult{}, fmt.Errorf("resolve operation policy for %s before ticket start: %w", repo.FullName(), err)
@@ -481,14 +486,29 @@ func StartWorkWithOptions(repo RepoRef, issueNumber int, options WorkStartOption
 	if err != nil {
 		return WorkStartResult{}, err
 	}
+	statuslessReady := isStatuslessOpenIssue(issue.State, issue.Labels)
+	nextStatusLabel := "status:in-progress"
 	var startMove declaredStatusMove
 	if gate.declared {
-		if startMove, err = gate.move("start", issue.Labels); err != nil {
+		if startMove, err = gate.moveForIssue("start", issue.Labels, issue.State); err != nil {
+			if statuslessReady {
+				return WorkStartResult{}, fmt.Errorf("%w; configure a declared start transition from a ready status in .gira/config.yaml before retrying", err)
+			}
 			return WorkStartResult{}, err
 		}
+		if strings.TrimSpace(startMove.label) != "" {
+			nextStatusLabel = startMove.label
+		}
 	}
-	if !alreadyStarted && (!strings.EqualFold(issue.State, "open") || (!hasReadyLabel(issue.Labels) && operationPolicy.RequiresManagedDelivery())) {
-		start, err := StartDevBranchWithOptions(repo, issueNumber, DevStartOptions{Pattern: DefaultDevBranchPattern, DryRun: options.DryRun}, runner)
+	initialNextStep := func(st string) string {
+		if statuslessReady && isMissingWorkStatus(st) {
+			return fmt.Sprintf("gira work start --repo %s --issue %d --dry-run", repo.FullName(), issueNumber)
+		}
+		return workStartNextStep(repo.FullName(), issueNumber, issue.State, st, options.DryRun)
+	}
+	explicitBlocked := hasTicketReadinessBlockedLabel(issue.Labels)
+	if explicitBlocked || (!alreadyStarted && (!strings.EqualFold(issue.State, "open") || ((!hasReadyLabel(issue.Labels) && !statuslessReady) && operationPolicy.RequiresManagedDelivery()))) {
+		start, startErr := StartDevBranchWithOptions(repo, issueNumber, DevStartOptions{Pattern: DefaultDevBranchPattern, DryRun: true}, runner)
 		result := WorkStartResult{
 			SchemaVersion:   WorkStartResultSchemaVersion,
 			Repo:            repo.FullName(),
@@ -498,18 +518,32 @@ func StartWorkWithOptions(repo RepoRef, issueNumber int, options WorkStartOption
 			DryRun:          options.DryRun,
 			Status:          status,
 			NextStatus:      status,
-			NextStep:        workStartNextStep(repo.FullName(), issueNumber, issue.State, status, options.DryRun),
+			NextStep:        initialNextStep(status),
 			Checks:          start.Checked,
 			Preflight:       start.Preflight,
 			ExecutionState:  WorkStartExecutionBlockedBeforeMutation,
 			Policy:          &operationPolicy,
 			TicketReadiness: &ticketReadiness,
+			nextStatusLabel: nextStatusLabel,
 		}
-		if options.DryRun && err == nil {
-			result.ExecutionState = WorkStartExecutionPlanned
+		if startErr != nil {
+			err = startErr
+		} else {
+			switch {
+			case explicitBlocked:
+				err = fmt.Errorf("issue #%d is not ready for start: blocked; missing label status:ready; resolve blockers and set its status to status:ready before retrying", issueNumber)
+			case !strings.EqualFold(issue.State, "open"):
+				err = fmt.Errorf("issue #%d is not open", issue.Number)
+			default:
+				err = fmt.Errorf("issue #%d is not ready for start: missing label status:ready; resolve blockers and set its status to status:ready before retrying", issueNumber)
+			}
 		}
-		if err != nil && !strings.HasPrefix(strings.TrimSpace(result.NextStep), "gira adopt issues ") {
-			result.NextStep = retryWorkStartNextStep(repo.FullName(), issueNumber)
+		if err != nil {
+			if explicitBlocked {
+				result.NextStep = fmt.Sprintf("resolve blockers and set status:ready, then gira work start --repo %s --issue %d --dry-run", repo.FullName(), issueNumber)
+			} else if !strings.HasPrefix(strings.TrimSpace(result.NextStep), "gira adopt issues ") {
+				result.NextStep = retryWorkStartNextStep(repo.FullName(), issueNumber)
+			}
 		}
 		return result, err
 	}
@@ -542,11 +576,12 @@ func StartWorkWithOptions(repo RepoRef, issueNumber int, options WorkStartOption
 		DryRun:          options.DryRun,
 		Status:          status,
 		NextStatus:      status,
-		NextStep:        workStartNextStep(repo.FullName(), issueNumber, issue.State, status, options.DryRun),
+		NextStep:        initialNextStep(status),
 		Checks:          map[string]bool{"issue_exists": true, "issue_open": true, "ready_label": hasReadyLabel(issue.Labels)},
 		ExecutionState:  WorkStartExecutionBlockedBeforeMutation,
 		Policy:          &operationPolicy,
 		TicketReadiness: &ticketReadiness,
+		nextStatusLabel: nextStatusLabel,
 	}
 	result.BranchSelection = strings.TrimSpace(options.Branch)
 	if base.WorkBranch == "" && base.StartMode == BranchStartModeExplicit && strings.TrimSpace(options.Branch) == "" && !options.Create && !options.Current && strings.TrimSpace(options.AdoptBranch) == "" {
@@ -578,6 +613,39 @@ func StartWorkWithOptions(repo RepoRef, issueNumber int, options WorkStartOption
 
 	var start DevStartResult
 	branchSource := strings.TrimSpace(base.WorkBranchSource)
+	statusLabels := append([]string{}, issue.Labels...)
+	lifecycleBody := issue.Body
+	validateFreshIssue := func(fresh devStartIssue) error {
+		if fresh.IsPR {
+			return fmt.Errorf("issue #%d resolves to a pull request", fresh.Number)
+		}
+		if !strings.EqualFold(fresh.State, "open") {
+			return fmt.Errorf("issue #%d is not open", fresh.Number)
+		}
+		statusLabels = append([]string{}, fresh.Labels...)
+		if hasTicketReadinessBlockedLabel(fresh.Labels) {
+			return fmt.Errorf("issue #%d is not ready for start: blocked; missing label status:ready; resolve blockers and set its status to status:ready before retrying", fresh.Number)
+		}
+		if !gate.declared && operationPolicy.RequiresManagedDelivery() && !strings.EqualFold(displayStatus(deriveStatus(fresh.Labels).managed), "In progress") && !hasReadyLabel(fresh.Labels) && !isStatuslessOpenIssue(fresh.State, fresh.Labels) {
+			return fmt.Errorf("issue #%d is not ready for start: missing label status:ready; resolve blockers and set its status to status:ready before retrying", fresh.Number)
+		}
+		if gate.declared {
+			freshMove, moveErr := gate.moveForIssue("start", fresh.Labels, fresh.State)
+			if moveErr != nil {
+				if isStatuslessOpenIssue(fresh.State, fresh.Labels) {
+					return fmt.Errorf("%w; configure a declared start transition from a ready status in .gira/config.yaml before retrying", moveErr)
+				}
+				return moveErr
+			}
+			startMove = freshMove
+			if label := strings.TrimSpace(freshMove.label); label != "" {
+				nextStatusLabel = label
+				result.nextStatusLabel = label
+			}
+		}
+		lifecycleBody = fresh.Body
+		return nil
+	}
 	switch strategy {
 	case "current":
 		branch, err := currentWorkBranch(runner)
@@ -606,7 +674,7 @@ func StartWorkWithOptions(repo RepoRef, issueNumber int, options WorkStartOption
 		result.BranchSource = "adopted"
 		branchSource = "adopted"
 	default:
-		start, err = StartDevBranchWithOptions(repo, issueNumber, DevStartOptions{Pattern: pattern, Branch: base.WorkBranch, Base: base.BaseBranch, DryRun: options.DryRun, Force: alreadyStarted || (!operationPolicy.RequiresManagedDelivery() && strings.EqualFold(issue.State, "open")), RequireCleanWorktree: true}, runner)
+		start, err = StartDevBranchWithOptions(repo, issueNumber, DevStartOptions{Pattern: pattern, Branch: base.WorkBranch, Base: base.BaseBranch, DryRun: options.DryRun, Force: alreadyStarted || (!operationPolicy.RequiresManagedDelivery() && strings.EqualFold(issue.State, "open") && !explicitBlocked), RequireCleanWorktree: true, validate: validateFreshIssue}, runner)
 		result.Title = start.Title
 		result.Branch = start.Branch
 		result.CreatedBranch = start.Created
@@ -628,13 +696,30 @@ func StartWorkWithOptions(repo RepoRef, issueNumber int, options WorkStartOption
 		}
 		return result, err
 	}
+	if strategy == "current" || strategy == "adopt" {
+		freshIssue, freshErr := fetchDevIssue(repo, issueNumber, runner)
+		if freshErr != nil {
+			return result, freshErr
+		}
+		if err := validateFreshIssue(freshIssue); err != nil {
+			if hasTicketReadinessBlockedLabel(freshIssue.Labels) {
+				result.NextStep = fmt.Sprintf("resolve blockers and set status:ready, then gira work start --repo %s --issue %d --dry-run", repo.FullName(), issueNumber)
+			} else {
+				result.NextStep = retryWorkStartNextStep(repo.FullName(), issueNumber)
+			}
+			return result, err
+		}
+	}
 	if options.DryRun {
 		result.ExecutionState = WorkStartExecutionPlanned
 		result.NextStatus = "In progress"
+		if statuslessReady && isMissingWorkStatus(result.Status) {
+			result.NextStep = workStartApprovalCommand(result, "gira work start", "--apply")
+		}
 		result.Approval = WorkStartApprovalEvidence(result, "gira work start")
 		return result, nil
 	}
-	if err := recordTicketLifecycleState(repo, issueNumber, issue.Body, TicketLifecycleState{
+	if err := recordTicketLifecycleState(repo, issueNumber, lifecycleBody, TicketLifecycleState{
 		BaseBranch:       base.BaseBranch,
 		BaseSource:       base.BaseSource,
 		BranchPolicyMode: base.PolicyMode,
@@ -648,9 +733,9 @@ func StartWorkWithOptions(repo RepoRef, issueNumber int, options WorkStartOption
 		result.NextStep = partialWorkStartNextStep(repo.FullName(), issueNumber)
 		return result, err
 	}
-	setStatus := func() error { return setIssueStatus(repo, issueNumber, issue.Labels, "status:in-progress", runner) }
+	setStatus := func() error { return setIssueStatus(repo, issueNumber, statusLabels, "status:in-progress", runner) }
 	if gate.declared {
-		setStatus = func() error { return gate.setStatus(repo, issueNumber, issue.Labels, startMove, runner) }
+		setStatus = func() error { return gate.setStatus(repo, issueNumber, statusLabels, startMove, runner) }
 	}
 	if err := setStatus(); err != nil {
 		result.ExecutionState = WorkStartExecutionPartiallyApplied
@@ -1939,7 +2024,10 @@ func workStartNextStep(repo string, issue int, issueState string, status string,
 func workStatusNextStep(result WorkStatusResult) string {
 	switch result.NextAction {
 	case "start_work":
-		if isMissingWorkStatus(result.Status) {
+		if hasTicketReadinessBlockedLabel(result.Labels) {
+			return "resolve blockers, then set status:ready before starting work"
+		}
+		if isMissingWorkStatus(result.Status) && !isStatuslessOpenIssue(result.State, result.Labels) {
 			return readyStatusNextStep(result.Repo, result.Issue)
 		}
 		return fmt.Sprintf("gira work start --repo %s --issue %d --dry-run", result.Repo, result.Issue)

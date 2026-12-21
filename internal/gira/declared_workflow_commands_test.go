@@ -91,6 +91,161 @@ func TestStartWorkDeclaredWorkflowMissingTransitionBlocksBeforeMutation(t *testi
 	}
 }
 
+func TestStartWorkDeclaredWorkflowStatuslessOpenIssueStartsFromReady(t *testing.T) {
+	chdirDeclaredWorkflow(t, customLabelWorkflow)
+	runner := declaredStartRunner(map[string][]byte{
+		"gh api repos/StatPan/gira/issues/126":                                         []byte(`{"number":126,"title":"Work command","state":"open","labels":[{"name":"type:task"}]}`),
+		"gh api repos/StatPan/gira/issues/126/labels -X POST -f labels[]=status:doing": nil,
+	})
+	result, err := StartWork(RepoRef{Owner: "StatPan", Name: "gira"}, 126, false, runner)
+	if err != nil {
+		t.Fatalf("StartWork statusless declared workflow error: %v", err)
+	}
+	if !result.Started || result.Status != "In progress" || !containsCall(runner.calls, "gh api repos/StatPan/gira/issues/126/labels -X POST -f labels[]=status:doing") {
+		t.Fatalf("declared statusless start did not write status:doing: %+v calls=%v", result, runner.calls)
+	}
+}
+
+func TestStartWorkDeclaredWorkflowDryRunApprovalNamesCustomStatus(t *testing.T) {
+	chdirDeclaredWorkflow(t, customLabelWorkflow)
+	runner := declaredStartRunner(map[string][]byte{
+		"gh api repos/StatPan/gira/issues/126": []byte(`{"number":126,"title":"Work command","state":"open","labels":[{"name":"type:task"}]}`),
+	})
+	result, err := StartWork(RepoRef{Owner: "StatPan", Name: "gira"}, 126, true, runner)
+	if err != nil {
+		t.Fatalf("StartWork dry-run error: %v", err)
+	}
+	if result.Approval == nil {
+		t.Fatalf("missing dry-run approval: %+v", result)
+	}
+	found := false
+	for _, action := range result.Approval.PlannedActions {
+		if action.Action != "issue_status:update" {
+			continue
+		}
+		found = true
+		if action.Detail != "move ticket to status:doing" {
+			t.Fatalf("approval status detail = %q, want status:doing", action.Detail)
+		}
+	}
+	if !found {
+		t.Fatalf("approval missing issue_status:update action: %+v", result.Approval.PlannedActions)
+	}
+}
+
+func TestStartWorkDeclaredWorkflowStatuslessMissingTransitionDoesNotSuggestAdopt(t *testing.T) {
+	chdirDeclaredWorkflow(t, `  statuses:
+    - { name: ready, category: to_do }
+    - { name: doing, category: in_progress }
+    - { name: done, category: done }
+  transitions:
+    - { name: finish, from: ready, to: done }
+  finish_target: done
+`)
+	runner := declaredStartRunner(map[string][]byte{
+		"gh api repos/StatPan/gira/issues/126": []byte(`{"number":126,"title":"Work command","state":"open","labels":[{"name":"type:task"}]}`),
+	})
+	_, err := StartWork(RepoRef{Owner: "StatPan", Name: "gira"}, 126, false, runner)
+	if err == nil || !strings.Contains(err.Error(), "missing_transition") || !strings.Contains(err.Error(), ".gira/config.yaml") || strings.Contains(err.Error(), "gira adopt issues") {
+		t.Fatalf("expected statusless missing_transition without futile adopt command, got %v", err)
+	}
+	assertNoStatusMutation(t, runner.calls)
+}
+
+func TestWorkflowDefaultReadyStatusUsesNamedStartSource(t *testing.T) {
+	w := mustDeclaredWorkflow(t, `  statuses:
+    - { name: backup, category: to_do }
+    - { name: ready, category: to_do }
+    - { name: triage, category: to_do }
+    - { name: doing, category: in_progress }
+    - { name: done, category: done }
+  transitions:
+    - { name: prepare, from: backup, to: triage }
+    - { name: start, from: triage, to: doing }
+    - { name: expedite, from: ready, to: doing }
+    - { name: finish, from: doing, to: done }
+  finish_target: done
+`)
+	if got := workflowDefaultReadyStatus(w); got != "triage" {
+		t.Fatalf("workflowDefaultReadyStatus = %q, want triage (named start source)", got)
+	}
+	if got := currentWorkflowStatusForIssue(w, []string{"type:task"}, "open"); got != "triage" {
+		t.Fatalf("currentWorkflowStatusForIssue = %q, want triage", got)
+	}
+}
+
+func TestStartWorkDeclaredWorkflowRejectsFreshInvalidStartSourceBeforeMutation(t *testing.T) {
+	chdirDeclaredWorkflow(t, `  statuses:
+    - { name: ready, category: to_do }
+    - { name: triage, category: to_do }
+    - { name: doing, category: in_progress }
+    - { name: done, category: done }
+  transitions:
+    - { name: start, from: triage, to: doing }
+    - { name: reject, from: ready, to: done }
+    - { name: finish, from: doing, to: done }
+  finish_target: done
+`)
+	repo := RepoRef{Owner: "StatPan", Name: "gira"}
+	issueKey := "gh api repos/StatPan/gira/issues/126"
+	runner := &workRunner{
+		queues: map[string][][]byte{
+			issueKey: {
+				[]byte(`{"number":126,"title":"Work command","state":"open","labels":[{"name":"type:task"}]}`),
+				[]byte(`{"number":126,"title":"Work command","state":"open","labels":[{"name":"status:ready"}]}`),
+			},
+		},
+		outputs: map[string][]byte{
+			"git checkout -b issue-126-work-command origin/main":                           nil,
+			"gh api repos/StatPan/gira/issues/126/labels/status:ready -X DELETE":           nil,
+			"gh api repos/StatPan/gira/issues/126/labels -X POST -f labels[]=status:doing": nil,
+		},
+		errs: map[string]error{
+			"git show-ref --verify --quiet refs/heads/issue-126-work-command": fmt.Errorf("exit status 1"),
+			"git ls-remote --exit-code --heads origin issue-126-work-command": fmt.Errorf("exit status 2"),
+		},
+	}
+	_, err := StartWork(repo, 126, false, runner)
+	if err == nil || !strings.Contains(err.Error(), "missing_transition") {
+		t.Fatalf("expected fresh source transition rejection, got %v", err)
+	}
+	for _, call := range runner.calls {
+		if strings.HasPrefix(call, "git checkout") || strings.Contains(call, "/labels") {
+			t.Fatalf("fresh invalid source mutated state: %v", runner.calls)
+		}
+	}
+}
+
+func TestStartWorkDeclaredWorkflowStatuslessOpenIssueUsesValidStartSource(t *testing.T) {
+	chdirDeclaredWorkflow(t, `  statuses:
+    - { name: backlog, category: to_do }
+    - { name: ready, category: to_do }
+    - { name: triage, category: to_do }
+    - { name: doing, category: in_progress }
+    - { name: done, category: done }
+  transitions:
+    - { name: prepare, from: backlog, to: triage }
+    - { name: start, from: triage, to: doing }
+    - { name: expedite, from: ready, to: doing }
+    - { name: finish, from: doing, to: done }
+  finish_target: done
+`)
+	runner := declaredStartRunner(map[string][]byte{
+		"gh api repos/StatPan/gira/issues/126":                                         []byte(`{"number":126,"title":"Work command","state":"open","labels":[{"name":"type:task"}]}`),
+		"gh api repos/StatPan/gira/issues/126/labels -X POST -f labels[]=status:doing": nil,
+	})
+	result, err := StartWork(RepoRef{Owner: "StatPan", Name: "gira"}, 126, false, runner)
+	if err != nil {
+		t.Fatalf("StartWork statusless declared workflow error: %v", err)
+	}
+	if !result.Started || result.Status != "In progress" || !containsCall(runner.calls, "gh api repos/StatPan/gira/issues/126/labels -X POST -f labels[]=status:doing") {
+		t.Fatalf("declared statusless start did not use valid start source: %+v calls=%v", result, runner.calls)
+	}
+	if containsCall(runner.calls, "gh api repos/StatPan/gira/issues/126/labels -X POST -f labels[]=status:backlog") {
+		t.Fatalf("statusless start used unrelated first to_do status: %v", runner.calls)
+	}
+}
+
 func TestStartWorkDeclaredWorkflowInvalidBlocks(t *testing.T) {
 	chdirDeclaredWorkflow(t, "  statuses: [{name: ready}]\n  finish_target: ready\n")
 	runner := declaredStartRunner(nil)

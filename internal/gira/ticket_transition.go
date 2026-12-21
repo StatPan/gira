@@ -76,9 +76,12 @@ func TransitionTicket(input TicketTransitionInput, runner CommandRunner) (Ticket
 	if err != nil {
 		return report, err
 	}
+	if issue.IsPR {
+		return report, fmt.Errorf("issue #%d resolves to a pull request", input.Ticket)
+	}
 	closed := strings.EqualFold(issue.State, "closed")
 	report.OutcomeEvaluated = true
-	report.From = currentWorkflowStatus(gate.workflow, issue.Labels)
+	report.From = currentWorkflowStatusForIssue(gate.workflow, issue.Labels, issue.State)
 	if report.From == "" && closed {
 		report.From = firstStatusInCategory(gate.workflow, statusCategoryDone)
 	}

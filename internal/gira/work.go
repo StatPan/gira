@@ -615,6 +615,9 @@ func StartWorkWithOptions(repo RepoRef, issueNumber int, options WorkStartOption
 	branchSource := strings.TrimSpace(base.WorkBranchSource)
 	statusLabels := append([]string{}, issue.Labels...)
 	validateFreshIssue := func(fresh devStartIssue) error {
+		if !strings.EqualFold(fresh.State, "open") {
+			return fmt.Errorf("issue #%d is not open", fresh.Number)
+		}
 		statusLabels = append([]string{}, fresh.Labels...)
 		if gate.declared {
 			freshMove, moveErr := gate.moveForIssue("start", fresh.Labels, fresh.State)

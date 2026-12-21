@@ -642,6 +642,36 @@ func TestStartWorkUsesEmptyFreshLabelsAfterSecondReadClearsStatus(t *testing.T) 
 	}
 }
 
+func TestStartWorkObservationRejectsClosedFreshSnapshotOnSecondRead(t *testing.T) {
+	configureObservationPolicyTest(t)
+	repo := RepoRef{Owner: "StatPan", Name: "gira"}
+	issueKey := "gh api repos/StatPan/gira/issues/126"
+	runner := &workRunner{
+		queues: map[string][][]byte{
+			issueKey: {
+				[]byte(`{"number":126,"title":"Work command","state":"open","labels":[{"name":"type:task"}]}`),
+				[]byte(`{"number":126,"title":"Work command","state":"closed","labels":[]}`),
+			},
+		},
+		outputs: map[string][]byte{
+			"git branch --show-current": []byte("main\n"),
+		},
+		errs: map[string]error{
+			"git show-ref --verify --quiet refs/heads/issue-126-work-command": fmt.Errorf("exit status 1"),
+			"git ls-remote --exit-code --heads origin issue-126-work-command": fmt.Errorf("exit status 2"),
+		},
+	}
+	_, err := StartWork(repo, 126, false, runner)
+	if err == nil || !strings.Contains(err.Error(), "not open") {
+		t.Fatalf("expected closed fresh snapshot rejection, got %v", err)
+	}
+	for _, call := range runner.calls {
+		if strings.HasPrefix(call, "git checkout") || strings.Contains(call, "/labels") {
+			t.Fatalf("closed fresh snapshot mutated state: %v", runner.calls)
+		}
+	}
+}
+
 func TestStartWorkObservationDoesNotForcePastBlockerOnSecondRead(t *testing.T) {
 	configureObservationPolicyTest(t)
 	repo := RepoRef{Owner: "StatPan", Name: "gira"}

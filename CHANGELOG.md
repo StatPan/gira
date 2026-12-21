@@ -12,9 +12,13 @@ Added:
   remove the clean linked ticket worktree, delete the local ticket branch only
   when its tip is contained in the merged PR head, and fast-forward the PR base
   ref without checkout (updating a clean checked-out base worktree or the ref
-  directly). Dirty worktrees, unmerged local commits, and non-fast-forward or
-  dirty base worktrees are reported and refused without forcing; per-step
-  cleanup state is recorded in actions and the finish receipt (#1026).
+  directly). Dirty, untracked, ignored, locked, current, primary, or ambiguous
+  worktrees, unmerged local commits, symbolic refs, and non-fast-forward or
+  dirty/conflicting base worktrees are reported and refused without forcing;
+  deletion uses exact-ref compare-and-swap and clears stale branch config.
+  Dry-run plans without mutation (marking a remote base fetch as provisional),
+  and the published finish receipt records cleanup state without local paths or
+  raw diagnostics (#1026).
 - `ticket finish` now allows PRs with zero reported checks when the PR base
   branch confirms no required checks are configured (both classic protection
   and all ruleset pages validly report none), records the `no_required_checks`

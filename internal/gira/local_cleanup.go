@@ -1,8 +1,9 @@
 package gira
 
 import (
+	"errors"
 	"fmt"
-	"path/filepath"
+	"os/exec"
 	"strings"
 )
 
@@ -42,9 +43,6 @@ func runLocalCleanup(repo RepoRef, runner CommandRunner, dryRun bool, merged boo
 	}
 	cleanup := &WorkFinishLocalCleanup{Attempted: true}
 	actions := []WorkFinishAction{}
-	finish := func() (*WorkFinishLocalCleanup, []WorkFinishAction) {
-		return cleanup, actions
-	}
 	skipAll := func(reason string) (*WorkFinishLocalCleanup, []WorkFinishAction) {
 		cleanup.Attempted = false
 		cleanup.Skipped = true
@@ -57,7 +55,7 @@ func runLocalCleanup(repo RepoRef, runner CommandRunner, dryRun bool, merged boo
 			WorkFinishAction{Action: "local:cleanup_branch", Status: "skipped", Detail: reason},
 			WorkFinishAction{Action: "local:cleanup_base", Status: "skipped", Detail: reason},
 		)
-		return finish()
+		return cleanup, actions
 	}
 	if !dryRun && !merged {
 		return skipAll("merge_not_verified")
@@ -98,8 +96,8 @@ func runLocalCleanup(repo RepoRef, runner CommandRunner, dryRun bool, merged boo
 	if err != nil {
 		return skipAll("current_worktree_unavailable")
 	}
-	currentWorktree := filepath.Clean(strings.TrimSpace(string(toplevelOut)))
-	worktreesOut, err := runner.Run("git", "worktree", "list", "--porcelain")
+	currentWorktree := trimGitLineOutput(toplevelOut)
+	worktreesOut, err := runner.Run("git", "worktree", "list", "--porcelain", "-z")
 	if err != nil {
 		return skipAll("worktree_list_unavailable")
 	}
@@ -107,139 +105,160 @@ func runLocalCleanup(repo RepoRef, runner CommandRunner, dryRun bool, merged boo
 	if len(records) == 0 {
 		return skipAll("worktree_list_unavailable")
 	}
-	var ticketWorktree *localWorktreeRecord
-	ticketWorktreeIndex := -1
-	var baseWorktree *localWorktreeRecord
-	for index := range records {
-		if records[index].Branch == ticketBranch {
-			ticketWorktree = &records[index]
-			ticketWorktreeIndex = index
-		}
-		if records[index].Branch == baseBranch {
-			baseWorktree = &records[index]
-		}
-	}
+	ticketOwners := localWorktreeOwners(records, ticketBranch)
+	baseOwners := localWorktreeOwners(records, baseBranch)
 
 	// Branch preflight determines whether the local ticket branch is safe to
 	// delete and whether a clean linked worktree can be removed with it.
 	branchStep := WorkFinishLocalCleanupStep{Status: "skipped", Target: ticketBranch}
+	branchDeleteEligible := false
 	branchTipSHA := ""
 	worktreeBlockReason := ""
-	if _, err := runner.Run("git", "show-ref", "--verify", "--quiet", "refs/heads/"+ticketBranch); err != nil {
+	if symbolic, symErr := localRefIsSymbolic(runner, "refs/heads/"+ticketBranch); symErr != nil {
+		branchStep = WorkFinishLocalCleanupStep{Status: "failed", Reason: "symbolic_ref_check_failed", Target: ticketBranch, Detail: symErr.Error()}
+		worktreeBlockReason = "branch_lookup_failed"
+	} else if symbolic {
+		branchStep = WorkFinishLocalCleanupStep{Status: "refused", Reason: "symbolic_ticket_ref", Target: ticketBranch}
+		worktreeBlockReason = "symbolic_ticket_ref"
+	} else if len(ticketOwners) > 1 {
+		branchStep = WorkFinishLocalCleanupStep{Status: "refused", Reason: "multiple_worktrees", Target: ticketBranch}
+		worktreeBlockReason = "multiple_worktrees"
+	} else if _, err := runner.Run("git", "show-ref", "--verify", "--quiet", "refs/heads/"+ticketBranch); err != nil {
 		if localGitExitStatus(err, 1) {
 			branchStep.Reason = "local_branch_missing"
 		} else {
 			branchStep = WorkFinishLocalCleanupStep{Status: "failed", Reason: "branch_lookup_failed", Target: ticketBranch, Detail: err.Error()}
 			worktreeBlockReason = "branch_lookup_failed"
 		}
+	} else if tipOut, tipErr := runner.Run("git", "rev-parse", "refs/heads/"+ticketBranch); tipErr != nil {
+		branchStep = WorkFinishLocalCleanupStep{Status: "failed", Reason: "branch_lookup_failed", Target: ticketBranch, Detail: tipErr.Error()}
+		worktreeBlockReason = "branch_lookup_failed"
 	} else {
-		tipOut, tipErr := runner.Run("git", "rev-parse", "refs/heads/"+ticketBranch)
-		if tipErr != nil {
-			branchStep = WorkFinishLocalCleanupStep{Status: "failed", Reason: "branch_lookup_failed", Target: ticketBranch, Detail: tipErr.Error()}
+		branchTipSHA = strings.TrimSpace(string(tipOut))
+		if !IsFullCommitSHA(branchTipSHA) {
+			branchStep = WorkFinishLocalCleanupStep{Status: "failed", Reason: "branch_lookup_failed", Target: ticketBranch, Detail: "branch tip is not a full commit SHA"}
 			worktreeBlockReason = "branch_lookup_failed"
-		} else {
-			branchTipSHA = strings.TrimSpace(string(tipOut))
-			if !IsFullCommitSHA(branchTipSHA) {
-				branchStep = WorkFinishLocalCleanupStep{Status: "failed", Reason: "branch_lookup_failed", Target: ticketBranch, Detail: "branch tip is not a full commit SHA"}
-				worktreeBlockReason = "branch_lookup_failed"
-			} else if _, err := runner.Run("git", "merge-base", "--is-ancestor", "refs/heads/"+ticketBranch, prHeadSHA); err != nil {
-				if localGitExitStatus(err, 1) {
-					branchStep = WorkFinishLocalCleanupStep{Status: "refused", Reason: "unmerged_local_commits", Target: ticketBranch, Detail: fmt.Sprintf("branch tip %s is not contained in merged PR head %s", branchTipSHA, prHeadSHA)}
-					worktreeBlockReason = "unmerged_local_commits"
-				} else {
-					branchStep = WorkFinishLocalCleanupStep{Status: "failed", Reason: "ancestry_check_failed", Target: ticketBranch, Detail: err.Error()}
-					worktreeBlockReason = "ancestry_check_failed"
-				}
+		} else if _, err := runner.Run("git", "merge-base", "--is-ancestor", "refs/heads/"+ticketBranch, prHeadSHA); err != nil {
+			if localGitExitStatus(err, 1) {
+				branchStep = WorkFinishLocalCleanupStep{Status: "refused", Reason: "unmerged_local_commits", Target: ticketBranch, Detail: fmt.Sprintf("branch tip %s is not contained in merged PR head %s", branchTipSHA, prHeadSHA)}
+				worktreeBlockReason = "unmerged_local_commits"
 			} else {
-				branchStep.Reason = "branch_contained_in_pr_head"
+				branchStep = WorkFinishLocalCleanupStep{Status: "failed", Reason: "ancestry_check_failed", Target: ticketBranch, Detail: err.Error()}
+				worktreeBlockReason = "ancestry_check_failed"
 			}
+		} else {
+			branchDeleteEligible = true
 		}
 	}
 
 	// Worktree step.
 	worktreeStep := WorkFinishLocalCleanupStep{Status: "skipped", Target: ticketBranch}
-	if ticketWorktree == nil {
+	if len(ticketOwners) == 0 {
 		worktreeStep.Reason = "no_linked_worktree"
+	} else if len(ticketOwners) > 1 {
+		worktreeStep.Status = "refused"
+		worktreeStep.Reason = "multiple_worktrees"
 	} else {
-		worktreePath := filepath.Clean(ticketWorktree.Path)
-		worktreeStep.Path = worktreePath
+		ownerIndex := ticketOwners[0]
+		owner := records[ownerIndex]
+		worktreeStep.Path = owner.Path
 		switch {
-		case ticketWorktreeIndex == 0:
+		case ownerIndex == 0:
 			worktreeStep.Status = "refused"
 			worktreeStep.Reason = "primary_worktree"
-		case worktreePath == currentWorktree:
+		case owner.Path == currentWorktree:
 			worktreeStep.Status = "refused"
 			worktreeStep.Reason = "current_worktree"
+		case owner.Locked:
+			worktreeStep.Status = "refused"
+			worktreeStep.Reason = "locked_worktree"
 		case worktreeBlockReason != "":
 			worktreeStep.Status = "refused"
 			worktreeStep.Reason = worktreeBlockReason
 		default:
-			statusOut, statusErr := runner.Run("git", "-C", worktreePath, "status", "--porcelain")
+			statusOut, statusErr := runner.Run("git", "-C", owner.Path, "status", "--porcelain", "--untracked-files=all", "--ignored=matching")
 			if statusErr != nil {
 				worktreeStep.Status = "failed"
 				worktreeStep.Reason = "worktree_status_unavailable"
 				worktreeStep.Detail = statusErr.Error()
-			} else if strings.TrimSpace(string(statusOut)) != "" {
+			} else if reason := localWorktreeCleanlinessReason(string(statusOut)); reason != "" {
 				worktreeStep.Status = "refused"
-				worktreeStep.Reason = "dirty_worktree"
+				worktreeStep.Reason = reason
 			} else if dryRun {
 				worktreeStep.Status = "planned"
-				worktreeStep.Detail = "remove clean linked worktree " + worktreePath
+				worktreeStep.Detail = "remove clean linked worktree " + owner.Path
+			} else if refreshed, refreshErr := runner.Run("git", "worktree", "list", "--porcelain", "-z"); refreshErr != nil {
+				worktreeStep.Status = "failed"
+				worktreeStep.Reason = "worktree_list_unavailable"
+				worktreeStep.Detail = refreshErr.Error()
 			} else {
-				if _, err := runner.Run("git", "worktree", "remove", worktreePath); err != nil {
+				currentRecords := parseLocalWorktreePorcelain(string(refreshed))
+				currentOwners := localWorktreeOwners(currentRecords, ticketBranch)
+				if len(currentOwners) != 1 || currentRecords[currentOwners[0]].Path != owner.Path {
+					worktreeStep.Status = "refused"
+					worktreeStep.Reason = "worktree_changed"
+				} else if _, err := runner.Run("git", "worktree", "remove", owner.Path); err != nil {
 					worktreeStep.Status = "failed"
 					worktreeStep.Reason = "worktree_remove_failed"
 					worktreeStep.Detail = err.Error()
 				} else {
 					worktreeStep.Status = "applied"
-					worktreeStep.Detail = "removed clean linked worktree " + worktreePath
+					worktreeStep.Detail = "removed clean linked worktree " + owner.Path
 				}
 			}
 		}
 	}
 
 	// Branch deletion can proceed only if the branch is not left checked out.
-	if branchStep.Status == "" || (branchStep.Status == "skipped" && branchStep.Reason == "branch_contained_in_pr_head") {
-		if ticketWorktree != nil && worktreeStep.Status != "planned" && worktreeStep.Status != "applied" {
+	if branchDeleteEligible {
+		if len(ticketOwners) > 0 && worktreeStep.Status != "planned" && worktreeStep.Status != "applied" {
 			branchStep = WorkFinishLocalCleanupStep{Status: "refused", Reason: "worktree_not_removed", Target: ticketBranch}
 		} else if dryRun {
 			branchStep.Status = "planned"
 			branchStep.Detail = fmt.Sprintf("delete local branch %s at %s contained in merged PR head %s", ticketBranch, branchTipSHA, prHeadSHA)
+		} else if refreshed, refreshErr := runner.Run("git", "worktree", "list", "--porcelain", "-z"); refreshErr != nil {
+			branchStep = WorkFinishLocalCleanupStep{Status: "failed", Reason: "worktree_list_unavailable", Target: ticketBranch, Detail: refreshErr.Error()}
+		} else if len(localWorktreeOwners(parseLocalWorktreePorcelain(string(refreshed)), ticketBranch)) > 0 {
+			branchStep = WorkFinishLocalCleanupStep{Status: "refused", Reason: "branch_checked_out", Target: ticketBranch}
+		} else if symbolic, symErr := localRefIsSymbolic(runner, "refs/heads/"+ticketBranch); symErr != nil {
+			branchStep = WorkFinishLocalCleanupStep{Status: "failed", Reason: "symbolic_ref_check_failed", Target: ticketBranch, Detail: symErr.Error()}
+		} else if symbolic {
+			branchStep = WorkFinishLocalCleanupStep{Status: "refused", Reason: "symbolic_ticket_ref", Target: ticketBranch}
+		} else if _, err := runner.Run("git", "update-ref", "--no-deref", "-d", "refs/heads/"+ticketBranch, branchTipSHA); err != nil {
+			branchStep = WorkFinishLocalCleanupStep{Status: "failed", Reason: "branch_delete_failed", Target: ticketBranch, Detail: err.Error()}
 		} else {
-			if _, err := runner.Run("git", "update-ref", "-d", "refs/heads/"+ticketBranch, branchTipSHA); err != nil {
-				branchStep.Status = "failed"
-				branchStep.Reason = "branch_delete_failed"
-				branchStep.Detail = err.Error()
-			} else {
-				branchStep.Status = "applied"
-				branchStep.Detail = fmt.Sprintf("deleted local branch %s at %s", ticketBranch, branchTipSHA)
+			branchStep = WorkFinishLocalCleanupStep{Status: "applied", Target: ticketBranch, Detail: fmt.Sprintf("deleted local branch %s at %s", ticketBranch, branchTipSHA)}
+			if _, cfgErr := runner.Run("git", "config", "--local", "--remove-section", "branch."+ticketBranch); cfgErr != nil && !strings.Contains(cfgErr.Error(), "no such section") {
+				branchStep.Detail += "; branch config cleanup failed: " + cfgErr.Error()
 			}
 		}
-	}
-	if branchStep.Status == "skipped" && branchStep.Reason == "branch_contained_in_pr_head" {
-		branchStep.Detail = "branch contained in merged PR head but no deletion was planned"
 	}
 	cleanup.Worktree = worktreeStep
 	cleanup.Branch = branchStep
 
 	// Base fast-forward step without requiring checkout.
 	baseStep := WorkFinishLocalCleanupStep{Status: "skipped", Target: baseBranch}
-	if _, err := runner.Run("git", "show-ref", "--verify", "--quiet", "refs/heads/"+baseBranch); err != nil {
+	baseEligible := false
+	if symbolic, symErr := localRefIsSymbolic(runner, "refs/heads/"+baseBranch); symErr != nil {
+		baseStep = WorkFinishLocalCleanupStep{Status: "failed", Reason: "symbolic_ref_check_failed", Target: baseBranch, Detail: symErr.Error()}
+	} else if symbolic {
+		baseStep = WorkFinishLocalCleanupStep{Status: "refused", Reason: "symbolic_base_ref", Target: baseBranch}
+	} else if _, err := runner.Run("git", "show-ref", "--verify", "--quiet", "refs/heads/"+baseBranch); err != nil {
 		if localGitExitStatus(err, 1) {
 			baseStep.Reason = "local_base_missing"
 		} else {
 			baseStep = WorkFinishLocalCleanupStep{Status: "failed", Reason: "base_lookup_failed", Target: baseBranch, Detail: err.Error()}
 		}
+	} else if localBaseOut, localBaseErr := runner.Run("git", "rev-parse", "refs/heads/"+baseBranch); localBaseErr != nil {
+		baseStep = WorkFinishLocalCleanupStep{Status: "failed", Reason: "base_lookup_failed", Target: baseBranch, Detail: localBaseErr.Error()}
+	} else if localBaseSHA := strings.TrimSpace(string(localBaseOut)); !IsFullCommitSHA(localBaseSHA) {
+		baseStep = WorkFinishLocalCleanupStep{Status: "failed", Reason: "base_lookup_failed", Target: baseBranch, Detail: "local base SHA is not a full commit SHA"}
+	} else if len(baseOwners) > 1 {
+		baseStep = WorkFinishLocalCleanupStep{Status: "refused", Reason: "multiple_base_worktrees", Target: baseBranch}
 	} else {
-		localBaseOut, localBaseErr := runner.Run("git", "rev-parse", "refs/heads/"+baseBranch)
-		localBaseSHA := strings.TrimSpace(string(localBaseOut))
 		remoteBaseOut, remoteBaseErr := runner.Run("git", "ls-remote", "--exit-code", "--heads", "origin", "refs/heads/"+baseBranch)
 		remoteBaseSHA := parseLSRemoteHeadSHA(string(remoteBaseOut), "refs/heads/"+baseBranch)
 		switch {
-		case localBaseErr != nil:
-			baseStep = WorkFinishLocalCleanupStep{Status: "failed", Reason: "base_lookup_failed", Target: baseBranch, Detail: localBaseErr.Error()}
-		case !IsFullCommitSHA(localBaseSHA):
-			baseStep = WorkFinishLocalCleanupStep{Status: "failed", Reason: "base_lookup_failed", Target: baseBranch, Detail: "local base SHA is not a full commit SHA"}
 		case remoteBaseErr != nil || !IsFullCommitSHA(remoteBaseSHA):
 			baseStep.Reason = "remote_base_unavailable"
 			if remoteBaseErr != nil {
@@ -247,92 +266,71 @@ func runLocalCleanup(repo RepoRef, runner CommandRunner, dryRun bool, merged boo
 			}
 		case localBaseSHA == remoteBaseSHA:
 			baseStep.Reason = "already_synced"
-		case true:
+		default:
 			baseStep.FromSHA = localBaseSHA
 			baseStep.ToSHA = remoteBaseSHA
-			if _, err := runner.Run("git", "merge-base", "--is-ancestor", localBaseSHA, remoteBaseSHA); err != nil {
-				if localGitExitStatus(err, 1) {
-					baseStep.Status = "refused"
-					baseStep.Reason = "non_fast_forward_base"
-					baseStep.Detail = fmt.Sprintf("local base %s is not an ancestor of remote base %s", localBaseSHA, remoteBaseSHA)
-				} else {
-					baseStep.Status = "failed"
-					baseStep.Reason = "ancestry_check_failed"
-					baseStep.Detail = err.Error()
-				}
-			} else {
-				blockReason := ""
-				if baseWorktree != nil {
-					baseStep.Path = filepath.Clean(baseWorktree.Path)
-					statusOut, statusErr := runner.Run("git", "-C", baseStep.Path, "status", "--porcelain")
+			baseEligible = true
+		}
+		if baseEligible {
+			var baseOwner *localWorktreeRecord
+			if len(baseOwners) == 1 {
+				owner := records[baseOwners[0]]
+				baseOwner = &owner
+				baseStep.Path = owner.Path
+			}
+			if dryRun {
+				var baseIgnored []string
+				if baseOwner != nil {
+					statusOut, statusErr := runner.Run("git", "-C", baseOwner.Path, "status", "--porcelain", "-z", "--untracked-files=all", "--ignored=matching")
 					if statusErr != nil {
 						baseStep.Status = "failed"
 						baseStep.Reason = "base_worktree_status_unavailable"
 						baseStep.Detail = statusErr.Error()
-						blockReason = baseStep.Reason
-					} else if strings.TrimSpace(string(statusOut)) != "" {
+					} else if dirty, ignored := parseWorktreePorcelainStatusZ(string(statusOut)); dirty {
 						baseStep.Status = "refused"
 						baseStep.Reason = "base_worktree_dirty"
-					}
-				}
-				if baseStep.Status == "skipped" && blockReason == "" {
-					if dryRun {
-						baseStep.Status = "planned"
-						if baseWorktree != nil {
-							baseStep.Detail = fmt.Sprintf("fast-forward base %s in %s without checkout from %s to %s", baseBranch, baseStep.Path, localBaseSHA, remoteBaseSHA)
-						} else {
-							baseStep.Detail = fmt.Sprintf("fast-forward base %s without checkout from %s to %s", baseBranch, localBaseSHA, remoteBaseSHA)
-						}
 					} else {
-						applyBaseStep := &baseStep
-						if _, fetchErr := runner.Run("git", "fetch", "origin", baseBranch); fetchErr != nil {
-							applyBaseStep.Status = "failed"
-							applyBaseStep.Reason = "fetch_failed"
-							applyBaseStep.Detail = fetchErr.Error()
-						} else if fetchedOut, revErr := runner.Run("git", "rev-parse", "--verify", "FETCH_HEAD^{commit}"); revErr != nil {
-							applyBaseStep.Status = "failed"
-							applyBaseStep.Reason = "fetch_failed"
-							applyBaseStep.Detail = revErr.Error()
-						} else if fetchedSHA := strings.TrimSpace(string(fetchedOut)); !IsFullCommitSHA(fetchedSHA) {
-							applyBaseStep.Status = "failed"
-							applyBaseStep.Reason = "fetch_failed"
-							applyBaseStep.Detail = "fetched base SHA is not a full commit SHA"
-						} else if fetchedSHA == localBaseSHA {
-							applyBaseStep.Status = "skipped"
-							applyBaseStep.Reason = "already_synced"
-						} else if _, err := runner.Run("git", "merge-base", "--is-ancestor", localBaseSHA, fetchedSHA); err != nil {
-							if localGitExitStatus(err, 1) {
-								applyBaseStep.Status = "refused"
-								applyBaseStep.Reason = "non_fast_forward_base"
-								applyBaseStep.Detail = fmt.Sprintf("local base %s is not an ancestor of fetched base %s", localBaseSHA, fetchedSHA)
-							} else {
-								applyBaseStep.Status = "failed"
-								applyBaseStep.Reason = "ancestry_check_failed"
-								applyBaseStep.Detail = err.Error()
-							}
-						} else if baseWorktree != nil {
-							if _, err := runner.Run("git", "-C", baseStep.Path, "merge", "--ff-only", fetchedSHA); err != nil {
-								applyBaseStep.Status = "failed"
-								applyBaseStep.Reason = "fast_forward_failed"
-								applyBaseStep.Detail = err.Error()
-							} else {
-								applyBaseStep.Status = "applied"
-								applyBaseStep.ToSHA = fetchedSHA
-								applyBaseStep.Detail = fmt.Sprintf("fast-forwarded base %s in %s without checkout to %s", baseBranch, baseStep.Path, fetchedSHA)
-							}
-						} else {
-							if _, err := runner.Run("git", "update-ref", "refs/heads/"+baseBranch, fetchedSHA, localBaseSHA); err != nil {
-								applyBaseStep.Status = "failed"
-								applyBaseStep.Reason = "base_update_failed"
-								applyBaseStep.Detail = err.Error()
-							} else {
-								applyBaseStep.Status = "applied"
-								applyBaseStep.ToSHA = fetchedSHA
-								applyBaseStep.Detail = fmt.Sprintf("fast-forwarded base %s without checkout to %s", baseBranch, fetchedSHA)
-							}
-						}
+						baseIgnored = ignored
 					}
 				}
+				if baseStep.Status == "skipped" {
+					if _, catErr := runner.Run("git", "cat-file", "-e", remoteBaseSHA+"^{commit}"); catErr != nil {
+						baseStep.Status = "planned"
+						baseStep.Reason = "remote_fetch_required"
+						baseStep.Detail = fmt.Sprintf("remote base %s must be fetched before verifying fast-forward from %s", remoteBaseSHA, localBaseSHA)
+					} else if _, err := runner.Run("git", "merge-base", "--is-ancestor", localBaseSHA, remoteBaseSHA); err != nil {
+						if localGitExitStatus(err, 1) {
+							baseStep.Status = "refused"
+							baseStep.Reason = "non_fast_forward_base"
+							baseStep.Detail = fmt.Sprintf("local base %s is not an ancestor of remote base %s", localBaseSHA, remoteBaseSHA)
+						} else {
+							baseStep.Status = "failed"
+							baseStep.Reason = "ancestry_check_failed"
+							baseStep.Detail = err.Error()
+						}
+					} else if baseOwner != nil && len(baseIgnored) > 0 {
+						conflict, diffErr := localIgnoredConflict(runner, localBaseSHA, remoteBaseSHA, baseIgnored)
+						if diffErr != nil {
+							baseStep.Status = "failed"
+							baseStep.Reason = "base_worktree_diff_unavailable"
+							baseStep.Detail = diffErr.Error()
+						} else if conflict {
+							baseStep.Status = "refused"
+							baseStep.Reason = "base_worktree_ignored_conflict"
+						} else {
+							baseStep.Status = "planned"
+							baseStep.Detail = fmt.Sprintf("fast-forward base %s in checked-out worktree without checkout from %s to %s", baseBranch, localBaseSHA, remoteBaseSHA)
+						}
+					} else if baseOwner != nil {
+						baseStep.Status = "planned"
+						baseStep.Detail = fmt.Sprintf("fast-forward base %s in checked-out worktree without checkout from %s to %s", baseBranch, localBaseSHA, remoteBaseSHA)
+					} else {
+						baseStep.Status = "planned"
+						baseStep.Detail = fmt.Sprintf("fast-forward base %s without checkout from %s to %s", baseBranch, localBaseSHA, remoteBaseSHA)
+					}
+				}
+			} else {
+				baseStep = applyLocalBaseFastForward(runner, baseBranch, localBaseSHA, remoteBaseSHA, baseOwner, &baseStep)
 			}
 		}
 	}
@@ -352,7 +350,169 @@ func runLocalCleanup(repo RepoRef, runner CommandRunner, dryRun bool, merged boo
 		}
 		actions = append(actions, WorkFinishAction{Action: entry.action, Status: entry.step.Status, Detail: detail})
 	}
-	return finish()
+	return cleanup, actions
+}
+
+func applyLocalBaseFastForward(runner CommandRunner, baseBranch string, localBaseSHA string, remoteBaseSHA string, baseOwner *localWorktreeRecord, step *WorkFinishLocalCleanupStep) WorkFinishLocalCleanupStep {
+	fetchRef := "refs/remotes/origin/" + baseBranch
+	if _, err := runner.Run("git", "fetch", "--no-write-fetch-head", "origin", "refs/heads/"+baseBranch+":"+fetchRef); err != nil {
+		step.Status = "failed"
+		step.Reason = "fetch_failed"
+		step.Detail = err.Error()
+		return *step
+	}
+	fetchedOut, err := runner.Run("git", "rev-parse", "--verify", fetchRef+"^{commit}")
+	if err != nil {
+		step.Status = "failed"
+		step.Reason = "fetch_failed"
+		step.Detail = err.Error()
+		return *step
+	}
+	fetchedSHA := strings.TrimSpace(string(fetchedOut))
+	if !IsFullCommitSHA(fetchedSHA) {
+		step.Status = "failed"
+		step.Reason = "fetch_failed"
+		step.Detail = "fetched base SHA is not a full commit SHA"
+		return *step
+	}
+	if fetchedSHA != remoteBaseSHA {
+		step.Status = "refused"
+		step.Reason = "remote_base_changed"
+		step.Detail = fmt.Sprintf("fetched base %s does not match planned remote base %s", fetchedSHA, remoteBaseSHA)
+		return *step
+	}
+	if _, err := runner.Run("git", "merge-base", "--is-ancestor", localBaseSHA, fetchedSHA); err != nil {
+		if localGitExitStatus(err, 1) {
+			step.Status = "refused"
+			step.Reason = "non_fast_forward_base"
+			step.Detail = fmt.Sprintf("local base %s is not an ancestor of fetched base %s", localBaseSHA, fetchedSHA)
+		} else {
+			step.Status = "failed"
+			step.Reason = "ancestry_check_failed"
+			step.Detail = err.Error()
+		}
+		return *step
+	}
+	if symbolic, symErr := localRefIsSymbolic(runner, "refs/heads/"+baseBranch); symErr != nil {
+		step.Status = "failed"
+		step.Reason = "symbolic_ref_check_failed"
+		step.Detail = symErr.Error()
+		return *step
+	} else if symbolic {
+		step.Status = "refused"
+		step.Reason = "symbolic_base_ref"
+		return *step
+	}
+	refreshed, err := runner.Run("git", "worktree", "list", "--porcelain", "-z")
+	if err != nil {
+		step.Status = "failed"
+		step.Reason = "worktree_list_unavailable"
+		step.Detail = err.Error()
+		return *step
+	}
+	nowOwners := localWorktreeOwners(parseLocalWorktreePorcelain(string(refreshed)), baseBranch)
+	if baseOwner != nil {
+		if len(nowOwners) != 1 {
+			step.Status = "refused"
+			step.Reason = "base_worktree_changed"
+			return *step
+		}
+		records := parseLocalWorktreePorcelain(string(refreshed))
+		if records[nowOwners[0]].Path != baseOwner.Path {
+			step.Status = "refused"
+			step.Reason = "base_worktree_changed"
+			return *step
+		}
+		headOut, headErr := runner.Run("git", "-C", baseOwner.Path, "symbolic-ref", "--quiet", "--short", "HEAD")
+		if headErr != nil {
+			step.Status = "failed"
+			step.Reason = "base_worktree_head_unavailable"
+			step.Detail = headErr.Error()
+			return *step
+		}
+		if strings.TrimSpace(string(headOut)) != baseBranch {
+			step.Status = "refused"
+			step.Reason = "base_worktree_changed"
+			return *step
+		}
+		statusOut, statusErr := runner.Run("git", "-C", baseOwner.Path, "status", "--porcelain", "-z", "--untracked-files=all", "--ignored=matching")
+		if statusErr != nil {
+			step.Status = "failed"
+			step.Reason = "base_worktree_status_unavailable"
+			step.Detail = statusErr.Error()
+			return *step
+		}
+		dirty, ignored := parseWorktreePorcelainStatusZ(string(statusOut))
+		if dirty {
+			step.Status = "refused"
+			step.Reason = "base_worktree_dirty"
+			return *step
+		}
+		if len(ignored) > 0 {
+			conflict, diffErr := localIgnoredConflict(runner, localBaseSHA, fetchedSHA, ignored)
+			if diffErr != nil {
+				step.Status = "failed"
+				step.Reason = "base_worktree_diff_unavailable"
+				step.Detail = diffErr.Error()
+				return *step
+			}
+			if conflict {
+				step.Status = "refused"
+				step.Reason = "base_worktree_ignored_conflict"
+				return *step
+			}
+		}
+	} else if len(nowOwners) != 0 {
+		step.Status = "refused"
+		step.Reason = "base_worktree_changed"
+		return *step
+	}
+	curOut, curErr := runner.Run("git", "rev-parse", "refs/heads/"+baseBranch)
+	if curErr != nil {
+		step.Status = "failed"
+		step.Reason = "base_lookup_failed"
+		step.Detail = curErr.Error()
+		return *step
+	}
+	if strings.TrimSpace(string(curOut)) != localBaseSHA {
+		step.Status = "refused"
+		step.Reason = "base_changed_during_cleanup"
+		return *step
+	}
+	if baseOwner != nil {
+		if _, err := runner.Run("git", "-C", baseOwner.Path, "merge", "--ff-only", fetchedSHA); err != nil {
+			step.Status = "failed"
+			step.Reason = "fast_forward_failed"
+			step.Detail = err.Error()
+			return *step
+		}
+	} else if _, err := runner.Run("git", "update-ref", "--no-deref", "refs/heads/"+baseBranch, fetchedSHA, localBaseSHA); err != nil {
+		step.Status = "failed"
+		step.Reason = "base_update_failed"
+		step.Detail = err.Error()
+		return *step
+	}
+	verifyOut, verifyErr := runner.Run("git", "rev-parse", "refs/heads/"+baseBranch)
+	if verifyErr != nil {
+		step.Status = "failed"
+		step.Reason = "base_verification_failed"
+		step.Detail = verifyErr.Error()
+		return *step
+	}
+	if strings.TrimSpace(string(verifyOut)) != fetchedSHA {
+		step.Status = "failed"
+		step.Reason = "base_verification_failed"
+		step.Detail = fmt.Sprintf("base ref is %s after cleanup, expected %s", strings.TrimSpace(string(verifyOut)), fetchedSHA)
+		return *step
+	}
+	step.Status = "applied"
+	step.ToSHA = fetchedSHA
+	if baseOwner != nil {
+		step.Detail = fmt.Sprintf("fast-forwarded base %s in checked-out worktree without checkout to %s", baseBranch, fetchedSHA)
+	} else {
+		step.Detail = fmt.Sprintf("fast-forwarded base %s without checkout to %s", baseBranch, fetchedSHA)
+	}
+	return *step
 }
 
 func parseLocalWorktreePorcelain(output string) []localWorktreeRecord {
@@ -360,39 +520,70 @@ func parseLocalWorktreePorcelain(output string) []localWorktreeRecord {
 	var current localWorktreeRecord
 	flush := func() {
 		if current.Path != "" {
-			current.Path = strings.TrimSpace(current.Path)
 			records = append(records, current)
 		}
 		current = localWorktreeRecord{}
 	}
-	for _, rawLine := range strings.Split(output, "\n") {
-		line := strings.TrimSpace(rawLine)
-		if line == "" {
+	for _, field := range strings.Split(output, "\x00") {
+		if field == "" {
 			flush()
 			continue
 		}
-		if value, ok := strings.CutPrefix(line, "worktree "); ok {
+		if value, ok := strings.CutPrefix(field, "worktree "); ok {
 			if current.Path != "" {
 				flush()
 			}
-			current.Path = strings.TrimSpace(value)
+			current.Path = value
 			continue
 		}
-		if value, ok := strings.CutPrefix(line, "branch refs/heads/"); ok {
-			current.Branch = strings.TrimSpace(value)
+		if value, ok := strings.CutPrefix(field, "branch refs/heads/"); ok {
+			current.Branch = value
 			continue
 		}
-		switch line {
-		case "bare":
+		switch {
+		case field == "bare":
 			current.Bare = true
-		case "detached":
+		case field == "detached":
 			current.Detached = true
-		case "locked":
+		case field == "locked" || strings.HasPrefix(field, "locked "):
 			current.Locked = true
 		}
 	}
 	flush()
 	return records
+}
+
+func localWorktreeOwners(records []localWorktreeRecord, branch string) []int {
+	owners := []int{}
+	for index := range records {
+		if records[index].Branch == branch {
+			owners = append(owners, index)
+		}
+	}
+	return owners
+}
+
+func localWorktreeCleanlinessReason(output string) string {
+	hasDirty := false
+	hasIgnored := false
+	for _, rawLine := range strings.Split(output, "\n") {
+		line := strings.TrimRight(rawLine, "\r")
+		if line == "" {
+			continue
+		}
+		if strings.HasPrefix(line, "!!") {
+			hasIgnored = true
+		} else {
+			hasDirty = true
+		}
+	}
+	if hasDirty {
+		return "dirty_worktree"
+	}
+	if hasIgnored {
+		return "ignored_files_present"
+	}
+	return ""
 }
 
 func parseLSRemoteHeadSHA(output string, ref string) string {
@@ -405,11 +596,93 @@ func parseLSRemoteHeadSHA(output string, ref string) string {
 	return ""
 }
 
+func parseWorktreePorcelainStatusZ(output string) (bool, []string) {
+	dirty := false
+	ignored := []string{}
+	records := strings.Split(output, "\x00")
+	for index := 0; index < len(records); index++ {
+		record := records[index]
+		if record == "" {
+			continue
+		}
+		if len(record) < 4 || record[2] != ' ' {
+			dirty = true
+			continue
+		}
+		code := record[:2]
+		path := record[3:]
+		if code == "!!" {
+			ignored = append(ignored, path)
+			continue
+		}
+		dirty = true
+		if strings.ContainsAny(code, "RC") {
+			index++
+		}
+	}
+	return dirty, ignored
+}
+
+func localIgnoredConflict(runner CommandRunner, oldSHA string, newSHA string, ignored []string) (bool, error) {
+	diffOut, err := runner.Run("git", "diff", "--name-only", "-z", oldSHA, newSHA)
+	if err != nil {
+		return false, err
+	}
+	changed := []string{}
+	for _, path := range strings.Split(string(diffOut), "\x00") {
+		if path != "" {
+			changed = append(changed, path)
+		}
+	}
+	for _, rawIgnored := range ignored {
+		ignoredPath := strings.TrimSuffix(rawIgnored, "/")
+		if ignoredPath == "" {
+			continue
+		}
+		for _, changedPath := range changed {
+			if changedPath == ignoredPath || strings.HasPrefix(changedPath, ignoredPath+"/") || strings.HasPrefix(ignoredPath, changedPath+"/") {
+				return true, nil
+			}
+		}
+	}
+	return false, nil
+}
+
+func trimGitLineOutput(output []byte) string {
+	return strings.TrimRight(string(output), "\r\n")
+}
+
 func localGitExitStatus(err error, status int) bool {
 	if err == nil {
 		return false
 	}
-	return strings.Contains(err.Error(), fmt.Sprintf("exit status %d", status))
+	var exitErr *exec.ExitError
+	if errors.As(err, &exitErr) {
+		return exitErr.ExitCode() == status
+	}
+	return strings.TrimSpace(err.Error()) == fmt.Sprintf("exit status %d", status)
+}
+
+func localRefIsSymbolic(runner CommandRunner, ref string) (bool, error) {
+	if _, err := runner.Run("git", "symbolic-ref", "--quiet", ref); err != nil {
+		if localGitExitStatus(err, 1) {
+			return false, nil
+		}
+		return false, err
+	}
+	return true, nil
+}
+
+func sanitizedLocalCleanupReceipt(cleanup *WorkFinishLocalCleanup) *WorkFinishLocalCleanup {
+	if cleanup == nil {
+		return nil
+	}
+	copyValue := *cleanup
+	for _, step := range []*WorkFinishLocalCleanupStep{&copyValue.Worktree, &copyValue.Branch, &copyValue.Base} {
+		step.Path = ""
+		step.Detail = ""
+	}
+	return &copyValue
 }
 
 func renderLocalCleanupReceipt(cleanup *WorkFinishLocalCleanup) string {
@@ -424,17 +697,11 @@ func renderLocalCleanupReceipt(cleanup *WorkFinishLocalCleanup) string {
 		if value.Reason != "" {
 			text += " reason=" + value.Reason
 		}
-		if value.Path != "" {
-			text += " path=" + value.Path
-		}
 		if value.Target != "" {
 			text += " target=" + value.Target
 		}
 		if value.FromSHA != "" || value.ToSHA != "" {
 			text += " from=" + valueOrUnknown(value.FromSHA) + " to=" + valueOrUnknown(value.ToSHA)
-		}
-		if value.Detail != "" {
-			text += " detail=" + value.Detail
 		}
 		return text
 	}

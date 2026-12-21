@@ -269,25 +269,45 @@ verified merge (and is planned in `--dry-run`). It is independent of
 the old checkout-based sync is skipped. Cleanup runs only after the PR is
 verified merged and never forces:
 
-- **Worktree**: remove the ticket branch's linked worktree only when it is not
-  the current or primary worktree and `git status --porcelain` is clean. Dirty
-  worktrees are refused (`dirty_worktree`).
-- **Branch**: delete the local PR head branch only when its tip is an ancestor
-  of the merged PR head (`git merge-base --is-ancestor`) and the worktree no
-  longer holds it. Unmerged local commits are refused
-  (`unmerged_local_commits`) without removing the worktree, and deletion uses a
-  compare-and-swap ref update rather than a force delete.
+- **Worktree**: remove the ticket branch's linked worktree only when the
+  branch has exactly one owner, it is not the current or primary worktree, it
+  is not locked, and explicit `git status --porcelain --untracked-files=all
+  --ignored=matching` is clean. Dirty/untracked (`dirty_worktree`), ignored
+  (`ignored_files_present`), locked (`locked_worktree`), duplicate-owner
+  (`multiple_worktrees`), and changed (`worktree_changed`) states are refused.
+  Worktree paths are parsed from NUL-delimited `git worktree list --porcelain
+  -z` output without trimming, and ownership is rechecked immediately before
+  removal.
+- **Branch**: delete the local PR head branch only when its non-symbolic ref
+  tip is an ancestor of the merged PR head (`git merge-base --is-ancestor`) and
+  no worktree holds it. Unmerged local commits are refused
+  (`unmerged_local_commits`) without removing the worktree; symbolic refs are
+  refused before mutation; deletion rechecks ownership and uses a
+  non-dereferencing compare-and-swap `git update-ref --no-deref -d` bounded to
+  the planned tip. Stale `branch.<name>` config is removed after deletion.
 - **Base**: fast-forward the PR base branch to the remote base without
   checkout. A clean worktree that has the base checked out is fast-forwarded in
   place (`git -C PATH merge --ff-only`); an unowned local base ref is updated
-  directly after fetch when the old ref is an ancestor of the remote base.
-  Non-fast-forward divergence (`non_fast_forward_base`) and dirty base
-  worktrees (`base_worktree_dirty`) are refused; nothing is updated.
+  directly with a compare-and-swap `git update-ref --no-deref` after the old
+  ref is verified. Apply fetches the base with `--no-write-fetch-head` into the
+  explicit remote-tracking ref, verifies the fetched SHA equals the planned
+  remote SHA, rechecks ancestry, ref state, worktree ownership, symbolic HEAD,
+  and cleanliness immediately before mutation, and verifies the resulting ref.
+  Non-fast-forward divergence (`non_fast_forward_base`), dirty base worktrees
+  (`base_worktree_dirty`), ignored files that an incoming change would
+  overwrite (`base_worktree_ignored_conflict`), remote/timing changes
+  (`remote_base_changed`, `base_changed_during_cleanup`,
+  `base_worktree_changed`), and symbolic refs are refused; nothing is updated.
+  Dry-run does not fetch; when the remote base object is unavailable locally it
+  reports `planned` with reason `remote_fetch_required` as a provisional plan.
 
 Each step reports `planned`, `applied`, `skipped`, `refused`, or `failed` in
 `local_cleanup` (actions `local:cleanup_worktree`, `local:cleanup_branch`,
 `local:cleanup_base`) and in the finish receipt's `- Local cleanup:` line. The
-approval plan and dry-run next step preserve `--cleanup-local`.
+finish receipt's cleanup record is sanitized: local paths and raw Git
+diagnostics stay in the local command result and are omitted from the
+published receipt. The approval plan and dry-run next step preserve
+`--cleanup-local`.
 
 ## `finish-receipt/v1`
 

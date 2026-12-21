@@ -1715,8 +1715,7 @@ func buildWorkFinishReceipt(result WorkFinishResult) WorkFinishReceipt {
 		Target:   fmt.Sprintf("issue#%d", result.Issue),
 	}
 	if result.LocalCleanup != nil {
-		cleanupCopy := *result.LocalCleanup
-		receipt.LocalCleanup = &cleanupCopy
+		receipt.LocalCleanup = sanitizedLocalCleanupReceipt(result.LocalCleanup)
 	}
 	if receipt.TelemetrySummary != nil {
 		receipt.Warnings = appendUniqueStrings(receipt.Warnings, receipt.TelemetrySummary.Warnings...)

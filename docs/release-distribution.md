@@ -9,7 +9,7 @@ Gira ships as one Go-built binary. Package-manager channels are wrappers around 
   names, refs, and PR content as untrusted input until the workflow has
   validated the tag shape.
 - Published release assets are immutable. Reusing a tag or replacing assets for the same version is a release defect; publish a new patch version instead.
-- Pull requests run affected validation checks; `main` pushes, the weekly schedule, and PRs labeled `ci:full` run the full validation suite. None publish stable package-manager releases.
+- Pull requests run affected validation checks; `main` pushes, the weekly schedule, and PRs labeled `ci:full` run the full validation suite. A no-input workflow dispatch runs a read-only CI pass, candidate dispatch validates without publishing, and `npm_tag` dispatch backfills npm without the build matrix. None of these automatically create a stable release.
 - Version bump rule (applies from v1 onward; agents decide without asking):
   - patch: fixes, docs and internal refactors only. No new command, flag,
     config key or JSON field.

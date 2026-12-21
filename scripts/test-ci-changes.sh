@@ -91,12 +91,23 @@ out=$(run_pr scripts-only)
 expect scripts-only false false false false false true "$out"
 
 # Docs tooling and refresh generator affect docs and their own areas.
-commit_changes docs-script scripts/check-docs-contract.sh scripts/check-docs-links.mjs scripts/build-docs-site.sh
+commit_changes docs-script scripts/check-docs-contract.sh scripts/check-docs-links.mjs scripts/build-docs-site.sh scripts/check-generated-docs.sh scripts/test-generated-docs.sh
 out=$(run_pr docs-script)
 expect docs-script false false true false false true "$out"
 commit_changes refresh-docs scripts/refresh-docs-contract.go
 out=$(run_pr refresh-docs)
 expect refresh-docs false true true false false false "$out"
+commit_changes docs-generator internal/gira/docs_contract.go internal/gira/command_registry.go internal/gira/agent_guidance.go
+out=$(run_pr docs-generator)
+expect docs-generator false true true false false false "$out"
+
+# Nested Node manifests keep their original area and add npm checks.
+commit_changes nested-manifest templates/default/package.json
+out=$(run_pr nested-manifest)
+expect nested-manifest false true false true false false "$out"
+commit_changes docs-manifest docs-site/package.json
+out=$(run_pr docs-manifest)
+expect docs-manifest false false true true false false "$out"
 
 # Workflow, CI helper, install script and unknown paths force the full suite.
 for case_name in workflow ci-install unknown; do

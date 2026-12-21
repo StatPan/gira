@@ -8,6 +8,7 @@ on:
       - opened
       - synchronize
       - reopened
+      - edited
       - labeled
       - unlabeled
   push:
@@ -106,6 +107,7 @@ jobs:
           if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
             if [[ -z "$NPM_TAG" && -z "$CANDIDATE_VERSION" && -z "$CANDIDATE_SHA" ]]; then
               mode=ci
+              version="ci-${GITHUB_SHA:0:12}"
             elif [[ -n "$NPM_TAG" && -z "$CANDIDATE_VERSION" && -z "$CANDIDATE_SHA" ]]; then
               mode=backfill
               version="$NPM_TAG"
@@ -151,10 +153,13 @@ jobs:
         if: matrix.goos == 'linux' && matrix.goarch == 'amd64' && needs.changes.outputs.scripts == 'true'
         run: |
           set -euo pipefail
-          for script in scripts/check-docs-contract.sh scripts/check-operational-contract.sh scripts/check-release-notes-contract.sh scripts/package-docs-snapshot.sh scripts/build-docs-site.sh; do
-            sh -n "$script"
+          for script in scripts/check-docs-contract.sh scripts/check-docs-links.mjs scripts/check-operational-contract.sh scripts/check-release-notes-contract.sh scripts/package-docs-snapshot.sh scripts/build-docs-site.sh scripts/check-generated-docs.sh; do
+            case "$script" in
+              *.mjs) node --check "$script" ;;
+              *) sh -n "$script" ;;
+            esac
           done
-          for script in scripts/ci-changes.sh scripts/lifecycle-measure.sh scripts/require-release-candidate.sh scripts/set-pypi-release-version.sh scripts/test-ci-changes.sh scripts/test-lifecycle-measure.sh scripts/test-release-candidate.sh; do
+          for script in scripts/ci-changes.sh scripts/lifecycle-measure.sh scripts/require-release-candidate.sh scripts/set-pypi-release-version.sh scripts/test-ci-changes.sh scripts/test-generated-docs.sh scripts/test-lifecycle-measure.sh scripts/test-release-candidate.sh; do
             bash -n "$script"
           done
 
@@ -195,6 +200,10 @@ jobs:
         if: matrix.goos == 'linux' && matrix.goarch == 'amd64' && needs.changes.outputs.scripts == 'true'
         run: bash scripts/test-ci-changes.sh
 
+      - name: Test generated docs verification
+        if: matrix.goos == 'linux' && matrix.goarch == 'amd64' && needs.changes.outputs.scripts == 'true'
+        run: bash scripts/test-generated-docs.sh
+
       - name: Validate release-notes contract
         if: github.event_name == 'pull_request' && matrix.goos == 'linux' && matrix.goarch == 'amd64'
         env:
@@ -230,7 +239,7 @@ jobs:
           python -m twine check packages/pypi/dist/*
 
       - name: Build archive
-        if: needs.changes.outputs.go == 'true'
+        if: needs.changes.outputs.go == 'true' || needs.changes.outputs.npm == 'true' || needs.changes.outputs.pypi == 'true'
         env:
           GOOS: ${{ matrix.goos }}
           GOARCH: ${{ matrix.goarch }}
@@ -260,7 +269,7 @@ jobs:
           fi
 
       - name: Smoke install script against local archive
-        if: matrix.goos == 'linux' && matrix.goarch == 'amd64' && needs.changes.outputs.full == 'true'
+        if: matrix.goos == 'linux' && matrix.goarch == 'amd64' && needs.changes.outputs.go == 'true'
         env:
           GOOS: ${{ matrix.goos }}
           GOARCH: ${{ matrix.goarch }}
@@ -299,6 +308,25 @@ jobs:
           fi
           test -d "$fixture/v0.0.0"
 
+      - name: Smoke npm wrapper against local archive
+        if: matrix.goos == 'linux' && matrix.goarch == 'amd64' && needs.changes.outputs.npm == 'true'
+        env:
+          GOOS: ${{ matrix.goos }}
+          GOARCH: ${{ matrix.goarch }}
+          VERSION: ${{ needs.validate.outputs.version }}
+          MODE: ${{ needs.validate.outputs.mode }}
+        run: |
+          set -euo pipefail
+          version="$VERSION"
+          check_version() {
+            "$@" version --json | jq -e --arg version "$version" --arg sha "$GITHUB_SHA" '.version == $version and .commit == $sha' >/dev/null
+          }
+          name="gira_${version}_${GOOS}_${GOARCH}"
+          archive="${name}.tar.gz"
+          asset_dir="$(mktemp -d)"
+          cp "release-assets/${archive}" "${asset_dir}/${archive}"
+          (cd "${asset_dir}" && sha256sum "${archive}" > checksums.txt)
+
           npm_project="$(mktemp -d)"
           npm_stage="$(mktemp -d)"
           cp -R packages/npm/. "$npm_stage/"
@@ -317,6 +345,30 @@ jobs:
             check_version ./node_modules/.bin/gira
           )
 
+      - name: Smoke PyPI wrapper against local archive
+        if: matrix.goos == 'linux' && matrix.goarch == 'amd64' && needs.changes.outputs.pypi == 'true'
+        env:
+          GOOS: ${{ matrix.goos }}
+          GOARCH: ${{ matrix.goarch }}
+          VERSION: ${{ needs.validate.outputs.version }}
+          MODE: ${{ needs.validate.outputs.mode }}
+        run: |
+          set -euo pipefail
+          version="$VERSION"
+          check_version() {
+            "$@" version --json | jq -e --arg version "$version" --arg sha "$GITHUB_SHA" '.version == $version and .commit == $sha' >/dev/null
+          }
+          name="gira_${version}_${GOOS}_${GOARCH}"
+          archive="${name}.tar.gz"
+          asset_dir="$(mktemp -d)"
+          cp "release-assets/${archive}" "${asset_dir}/${archive}"
+          (cd "${asset_dir}" && sha256sum "${archive}" > checksums.txt)
+
+          version_env=()
+          unset GIRA_VERSION
+          if [[ "$MODE" == ci ]]; then
+            version_env=("GIRA_VERSION=$version")
+          fi
           py_project="$(mktemp -d)"
           python -m venv "${py_project}/venv"
           "${py_project}/venv/bin/python" -m pip install packages/pypi/dist/*.whl
@@ -716,6 +768,9 @@ jobs:
     steps:
       - name: Verify selected jobs succeeded
         env:
+          EVENT_NAME: ${{ github.event_name }}
+          REF: ${{ github.ref }}
+          MODE: ${{ needs.validate.outputs.mode }}
           CHANGES_RESULT: ${{ needs.changes.result }}
           VALIDATE_RESULT: ${{ needs.validate.result }}
           BUILD_RESULT: ${{ needs.build.result }}
@@ -727,7 +782,14 @@ jobs:
         run: |
           set -euo pipefail
           failed=0
-          check() {
+          require_success() {
+            local name="$1" result="$2"
+            if [ "$result" != "success" ]; then
+              echo "${name} result: ${result} (required success)" >&2
+              failed=1
+            fi
+          }
+          allow_skip() {
             local name="$1" result="$2"
             case "$result" in
               success|skipped) ;;
@@ -737,15 +799,34 @@ jobs:
                 ;;
             esac
           }
-          check changes "$CHANGES_RESULT"
-          check validate "$VALIDATE_RESULT"
-          check build "$BUILD_RESULT"
-          check prepare "$PREPARE_RESULT"
-          check release "$RELEASE_RESULT"
-          check npm "$NPM_RESULT"
-          check pypi "$PYPI_RESULT"
-          check homebrew "$HOMEBREW_RESULT"
+          require_success changes "$CHANGES_RESULT"
+          require_success validate "$VALIDATE_RESULT"
+          if [ "$MODE" = "backfill" ]; then
+            allow_skip build "$BUILD_RESULT"
+          else
+            require_success build "$BUILD_RESULT"
+          fi
+          case "$MODE" in
+            candidate|release) require_success prepare "$PREPARE_RESULT" ;;
+            *) allow_skip prepare "$PREPARE_RESULT" ;;
+          esac
+          if [ "$MODE" = "release" ]; then
+            require_success release "$RELEASE_RESULT"
+          else
+            allow_skip release "$RELEASE_RESULT"
+          fi
+          case "$MODE" in
+            release|backfill) require_success npm "$NPM_RESULT" ;;
+            *) allow_skip npm "$NPM_RESULT" ;;
+          esac
+          if [ "$EVENT_NAME" = "push" ] && [[ "$REF" == refs/tags/v* ]]; then
+            require_success pypi "$PYPI_RESULT"
+            require_success homebrew "$HOMEBREW_RESULT"
+          else
+            allow_skip pypi "$PYPI_RESULT"
+            allow_skip homebrew "$HOMEBREW_RESULT"
+          fi
           if [ "$failed" -ne 0 ]; then
             exit 1
           fi
-          echo "All selected CI jobs succeeded or were skipped."
+          echo "All selected CI jobs succeeded or were legitimately skipped."

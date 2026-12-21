@@ -125,24 +125,31 @@ Pull requests run only checks for the changed areas. `.github/workflows/release.
 classifies changed files with `scripts/ci-changes.sh`:
 
 - Go sources, modules, commands, internals, and templates: Go tests on Linux,
-  cross-compilation to the other release targets, and the Linux archive build.
+  cross-compilation to the other release targets, the Linux archive build, and
+  the direct installer smoke.
 - `docs/`, `docs-site/`, `README.md`, `AGENTS.md`, and `CHANGELOG.md`: docs
-  contract refresh/diff, docs-dependent Go tests, link check, and docs site
-  build.
-- `packages/npm/`, root Node dependency manifests, and
-  `scripts/check-security-deps.mjs`: npm wrapper tests and/or docs build.
-- `packages/pypi/`: PyPI wrapper tests and build/twine check.
+  contract refresh/diff with tracked-file verification, docs-dependent Go tests,
+  link check, and docs site build. Changes to the docs refresh entry point or
+  generator implementation (`scripts/refresh-docs-contract.go`,
+  `internal/gira/docs_contract.go`, `internal/gira/agent_guidance.go`, and
+  `internal/gira/command_registry.go`) also select the docs check.
+- `packages/npm/`, root and nested Node manifests, and
+  `scripts/check-security-deps.mjs`: npm wrapper tests, the packed npm wrapper
+  install smoke, and docs build where applicable.
+- `packages/pypi/`: PyPI wrapper tests, build/twine check, and the wheel install
+  smoke against the Linux archive.
 - `scripts/`: shell syntax checks, release-candidate and lifecycle harness
-  tests, and change-detection tests.
+  tests, change-detection tests, and generated-docs verification tests.
 
 Every pull request also runs the release-notes contract on the PR body and the
 always-on `CI required` gate. The full suite (all five platform builds and Go
 tests, archives, install/npm/PyPI smoke, docs, wrappers, and scripts) runs on
-pushes to `main`, the weekly schedule, a PR labeled `ci:full`,
-`workflow_dispatch` (no inputs runs a read-only CI pass; candidate/backfill
-inputs keep their release modes), and any PR that changes workflows, the CI
-helper, `install.sh`, or an unmapped path. `CI required` is the stable required
-status
+pushes to `main`, the weekly schedule, a PR labeled `ci:full`, a no-input
+`workflow_dispatch` (a read-only CI pass with a SHA-derived version;
+`candidate_version`/`candidate_sha` runs non-publishing candidate validation,
+and `npm_tag` runs the npm backfill path without the build matrix), and any PR
+that changes workflows, the CI helper, `install.sh`, or an unmapped path.
+`CI required` is the stable required status
 check on `main`; keep workflow-level path filters off and keep that job
 unconditional so required checks cannot remain pending when jobs are skipped.
 The docs site workflow deploys on pushes to `main`; docs validation on pull

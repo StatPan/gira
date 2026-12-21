@@ -730,7 +730,7 @@ GOBIN="$(mktemp -d)" go install ./cmd/gira
 
 ## Release Flow
 
-Tagged Go releases are built by `.github/workflows/release.yml`. Pull requests run affected validation checks, while `main` pushes, the weekly schedule, PRs labeled `ci:full`, and the workflow dispatch run the full validation suite; none publish alone. A stable version tag publishes GitHub Release assets and configured package-manager channels only after matching candidate evidence and tagged checks pass.
+Tagged Go releases are built by `.github/workflows/release.yml`. Pull requests run affected validation checks, while `main` pushes, the weekly schedule, and PRs labeled `ci:full` run the full validation suite; a no-input `workflow_dispatch` runs a read-only full CI pass, `candidate_version`/`candidate_sha` runs non-publishing candidate validation, and `npm_tag` runs the npm backfill publish path without the build matrix. A stable version tag publishes GitHub Release assets and configured package-manager channels only after matching candidate evidence and tagged checks pass.
 
 The workflow checks `install.sh` syntax, runs `go test ./...`, runs npm and PyPI wrapper tests, builds Linux, macOS, and Windows CLI archives with version metadata, generates `checksums.txt`, verifies the checksum manifest, and publishes those assets to the GitHub release. Published release assets are treated as immutable; rerun with a new patch tag instead of replacing an existing release. It publishes `@statpan/gira` through npm trusted publishing (no token). If `PYPI_API_TOKEN` is configured, it publishes `gira-cli`. If `HOMEBREW_TAP_TOKEN` is configured, it updates `StatPan/homebrew-tap`.
 

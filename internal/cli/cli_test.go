@@ -4776,6 +4776,54 @@ func TestTicketPRApplyDraftJSON(t *testing.T) {
 	}
 }
 
+func TestTicketPRPassesFinalTitleAndBodyFile(t *testing.T) {
+	restoreDefault := newWorkPRResult
+	restoreOptions := newWorkPRResultWithOptions
+	t.Cleanup(func() {
+		newWorkPRResult = restoreDefault
+		newWorkPRResultWithOptions = restoreOptions
+	})
+	path := filepath.Join(t.TempDir(), "pr-body.md")
+	body := "## Summary\n\nFinal body from file\n\nCloses #126\n"
+	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	newWorkPRResult = func(repo gira.RepoRef, issue int, dryRun bool, draft bool) (gira.WorkPRResult, error) {
+		t.Fatal("newWorkPRResult should not be called when custom PR metadata is provided")
+		return gira.WorkPRResult{}, nil
+	}
+	newWorkPRResultWithOptions = func(repo gira.RepoRef, issue int, options gira.WorkPROptions) (gira.WorkPRResult, error) {
+		if repo.FullName() != "StatPan/gira" || issue != 126 || !options.DryRun || options.Draft {
+			t.Fatalf("unexpected args repo=%s issue=%d options=%+v", repo.FullName(), issue, options)
+		}
+		if options.Title != "ABC-123: final title" || options.Body != strings.TrimSpace(body) {
+			t.Fatalf("custom metadata not passed: %+v", options)
+		}
+		return gira.WorkPRResult{Repo: repo.FullName(), Issue: issue, DryRun: true, Title: options.Title, Body: options.Body, ClosingBody: options.Body, NextStatus: "In review", Blockers: []string{}}, nil
+	}
+
+	var stdout, stderr bytes.Buffer
+	code := Run([]string{"ticket", "pr", "126", "--repo", "StatPan/gira", "--dry-run", "--title", "ABC-123: final title", "--body-file", path, "--json"}, &stdout, &stderr)
+	if code != 0 {
+		t.Fatalf("exit code = %d, want 0; stderr: %s", code, stderr.String())
+	}
+	var report gira.WorkPRResult
+	if err := json.Unmarshal(stdout.Bytes(), &report); err != nil {
+		t.Fatalf("decode ticket PR JSON: %v\n%s", err, stdout.String())
+	}
+	if report.Title != "ABC-123: final title" || report.Body != strings.TrimSpace(body) {
+		t.Fatalf("JSON missing custom title/body: %+v", report)
+	}
+}
+
+func TestTicketPRRejectsBodyAndBodyFileTogether(t *testing.T) {
+	var stdout, stderr bytes.Buffer
+	code := Run([]string{"ticket", "pr", "126", "--repo", "StatPan/gira", "--dry-run", "--body", "inline", "--body-file", "pr.md"}, &stdout, &stderr)
+	if code != 2 || !strings.Contains(stderr.String(), "either --body or --body-file") {
+		t.Fatalf("expected body option conflict exit 2, got code=%d stderr=%s", code, stderr.String())
+	}
+}
+
 func TestTicketPRDryRunJSONIncludesApprovalEvidence(t *testing.T) {
 	restore := newWorkPRResult
 	t.Cleanup(func() { newWorkPRResult = restore })
@@ -4803,6 +4851,19 @@ func TestTicketPRDryRunJSONIncludesApprovalEvidence(t *testing.T) {
 	}
 	if report.Approval.ApplyCommand != "gira ticket pr 126 --repo StatPan/gira --apply" || report.Approval.PostApplyVerification != "gira ticket status 126 --repo StatPan/gira --json" {
 		t.Fatalf("unexpected approval commands: %+v", report.Approval)
+	}
+}
+
+func TestFormatTicketPRDryRunShowsTitleAndBody(t *testing.T) {
+	output := formatTicketPR(gira.WorkPRResult{
+		Issue: 126, DryRun: true, NextStatus: "In review",
+		Title: "ABC-123: final title",
+		Body:  "## Summary\n\nFull body\n\nCloses #126\n",
+	})
+	for _, want := range []string{"title: ABC-123: final title", "body:\n## Summary\n\nFull body\n\nCloses #126"} {
+		if !strings.Contains(output, want) {
+			t.Fatalf("formatTicketPR missing %q:\n%s", want, output)
+		}
 	}
 }
 

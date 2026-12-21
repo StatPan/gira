@@ -24,6 +24,19 @@ Add `--draft` when review must happen before a PR is ready. A finish preview
 for a draft PR only marks it ready; run finish dry-run/apply again after that
 transition.
 
+Pass the final PR title and body when repository checks validate them on the
+first run. Gira sends them to the single PR creation call and previews the full
+planned title and body in dry-run:
+
+```bash
+gira ticket pr 42 --dry-run --title "ABC-123: final title" --body-file pr-body.md
+gira ticket pr 42 --apply --title "ABC-123: final title" --body-file pr-body.md
+```
+
+Use `--body "TEXT"` for a short inline body, or `--body-file -` to read stdin.
+Without these options, Gira keeps the default `feat: <ticket title>` title and
+generated closing body.
+
 When an issue already exists, start it explicitly:
 
 ```bash

@@ -573,6 +573,84 @@ func TestOpenWorkPRApplyDraftKeepsInProgress(t *testing.T) {
 	}
 }
 
+func TestOpenWorkPRWithOptionsUsesFinalTitleAndBodyOnCreate(t *testing.T) {
+	repo := RepoRef{Owner: "StatPan", Name: "gira"}
+	issueJSON := []byte(`{"number":126,"title":"Work command","state":"open","labels":[{"name":"status:in-progress"}]}`)
+	title := "ABC-123: final PR title"
+	body := "## Summary\n\nFinal body for the first CI run.\n\nCloses #126\n"
+	prListKey := "gh pr list --repo StatPan/gira --state all --search repo:StatPan/gira is:pr 126 --json number,title,body,state,url,reviewDecision,isDraft,mergeStateStatus,statusCheckRollup,headRefName,baseRefName,headRefOid,baseRefOid --limit 20"
+	createKey := "gh pr create --repo StatPan/gira --title " + title + " --body " + body + " --base main"
+	runner := &workRunner{
+		outputs: map[string][]byte{
+			"gh api repos/StatPan/gira/issues/126":                 issueJSON,
+			"git branch --show-current":                            []byte("issue-126-work-command\n"),
+			"git rev-parse --abbrev-ref --symbolic-full-name @{u}": []byte("origin/issue-126-work-command\n"),
+			createKey: []byte("https://github.com/StatPan/gira/pull/205\n"),
+			"gh api repos/StatPan/gira/issues/126/labels/status:in-progress -X DELETE":         nil,
+			"gh api repos/StatPan/gira/issues/126/labels -X POST -f labels[]=status:in-review": nil,
+		},
+		queues: map[string][][]byte{
+			prListKey: {
+				[]byte(`[]`),
+				[]byte(`[{"number":205,"title":"ABC-123: final PR title","body":"Closes #126","state":"OPEN","url":"https://github.com/StatPan/gira/pull/205","reviewDecision":"","isDraft":false,"mergeStateStatus":"CLEAN","headRefName":"issue-126-work-command","baseRefName":"main","headRefOid":"head220","statusCheckRollup":[]}]`),
+			},
+		},
+	}
+
+	result, err := OpenWorkPRWithOptions(repo, 126, WorkPROptions{Title: title, Body: body}, runner)
+	if err != nil {
+		t.Fatalf("OpenWorkPRWithOptions error: %v", err)
+	}
+	if result.PRNumber != 205 || result.Title != title || result.Body != body || result.ClosingBody != body {
+		t.Fatalf("custom PR metadata not preserved: %+v", result)
+	}
+	creates := 0
+	for _, call := range runner.calls {
+		if strings.HasPrefix(call, "gh pr create ") {
+			creates++
+		}
+		if strings.HasPrefix(call, "gh pr edit ") {
+			t.Fatalf("custom title/body must not use a post-create edit: %v", runner.calls)
+		}
+	}
+	if creates != 1 || callIndex(runner.calls, createKey) < 0 {
+		t.Fatalf("expected one create call with final metadata, got creates=%d calls=%v", creates, runner.calls)
+	}
+}
+
+func TestOpenWorkPRWithOptionsDryRunShowsTitleBodyAndApprovalFlags(t *testing.T) {
+	repo := RepoRef{Owner: "StatPan", Name: "gira"}
+	title := "ABC-123: dry-run title"
+	body := "## Summary\n\nDry-run body\n\nCloses #126\n"
+	runner := &workRunner{outputs: map[string][]byte{
+		"gh api repos/StatPan/gira/issues/126": []byte(`{"number":126,"title":"Work command","state":"open","labels":[{"name":"status:in-progress"}]}`),
+		"gh pr list --repo StatPan/gira --state all --search repo:StatPan/gira is:pr 126 --json number,title,body,state,url,reviewDecision,isDraft,mergeStateStatus,statusCheckRollup,headRefName,baseRefName,headRefOid,baseRefOid --limit 20": []byte(`[]`),
+		"git branch --show-current": []byte("issue-126-work-command\n"),
+	}, errs: map[string]error{
+		"git rev-parse --abbrev-ref --symbolic-full-name @{u}": fmt.Errorf("fatal: no upstream configured: exit status 128"),
+	}}
+
+	result, err := OpenWorkPRWithOptions(repo, 126, WorkPROptions{DryRun: true, Title: title, Body: body}, runner)
+	if err != nil {
+		t.Fatalf("OpenWorkPRWithOptions dry-run error: %v", err)
+	}
+	if result.Title != title || result.Body != body {
+		t.Fatalf("dry-run result missing planned metadata: %+v", result)
+	}
+	formatted := FormatWorkPR(result)
+	for _, want := range []string{"title: " + title, "body:\n## Summary\n\nDry-run body"} {
+		if !strings.Contains(formatted, want) {
+			t.Fatalf("dry-run output missing %q:\n%s", want, formatted)
+		}
+	}
+	if result.Approval == nil || !strings.Contains(result.Approval.ApplyCommand, "--title 'ABC-123: dry-run title'") || !strings.Contains(result.Approval.ApplyCommand, "--body '## Summary") {
+		t.Fatalf("approval command missing custom PR flags: %+v", result.Approval)
+	}
+	if containsCall(runner.calls, "gh pr create --repo StatPan/gira --title "+title+" --body "+body+" --base main") {
+		t.Fatalf("dry-run must not create PR: %v", runner.calls)
+	}
+}
+
 func TestOpenWorkPRApplyNonDraftMovesInReview(t *testing.T) {
 	repo := RepoRef{Owner: "StatPan", Name: "gira"}
 	issueJSON := []byte(`{"number":126,"title":"Work command","state":"open","labels":[{"name":"status:in-progress"}]}`)

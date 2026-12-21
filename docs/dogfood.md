@@ -70,8 +70,13 @@ Open or validate the linked pull request:
 ```bash
 gira ticket pr --dry-run
 gira ticket pr --apply --draft
+gira ticket pr 42 --dry-run --title "ABC-123: final title" --body-file pr-body.md
 gira ticket view
 ```
+
+Pass `--title` with `--body` or `--body-file` when the repository requires
+specific PR metadata on the first CI run; dry-run shows the full planned title
+and body.
 
 Render a stateless handoff prompt when planning, implementation, or review is
 delegated to an agent without prior chat state:

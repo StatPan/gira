@@ -103,8 +103,20 @@ type WorkPRResult struct {
 
 	Blockers    []string          `json:"blockers"`
 	Warnings    []string          `json:"warnings,omitempty"`
+	Title       string            `json:"title,omitempty"`
+	Body        string            `json:"body,omitempty"`
 	ClosingBody string            `json:"closing_body"`
 	Approval    *ApprovalEvidence `json:"approval,omitempty"`
+
+	customTitle bool
+	customBody  bool
+}
+
+type WorkPROptions struct {
+	DryRun bool
+	Draft  bool
+	Title  string
+	Body   string
 }
 
 type WorkStatusResult struct {
@@ -807,9 +819,14 @@ func partialWorkStartNextStep(repo string, issue int) string {
 }
 
 func OpenWorkPR(repo RepoRef, issueNumber int, dryRun bool, draft bool, runner CommandRunner) (WorkPRResult, error) {
+	return OpenWorkPRWithOptions(repo, issueNumber, WorkPROptions{DryRun: dryRun, Draft: draft}, runner)
+}
+
+func OpenWorkPRWithOptions(repo RepoRef, issueNumber int, options WorkPROptions, runner CommandRunner) (WorkPRResult, error) {
 	if runner == nil {
 		runner = ExecCommandRunner{}
 	}
+	dryRun, draft := options.DryRun, options.Draft
 	issue, err := fetchDevIssue(repo, issueNumber, runner)
 	if err != nil {
 		return WorkPRResult{}, err
@@ -827,6 +844,16 @@ func OpenWorkPR(repo RepoRef, issueNumber int, dryRun bool, draft bool, runner C
 	if err != nil {
 		return WorkPRResult{}, err
 	}
+	prTitle := strings.TrimSpace(options.Title)
+	customTitle := prTitle != ""
+	if !customTitle {
+		prTitle = fmt.Sprintf("feat: %s", issue.Title)
+	}
+	prBody := options.Body
+	customBody := strings.TrimSpace(prBody) != ""
+	if !customBody {
+		prBody = releaseImpactPRBody(issueNumber, issue.Body)
+	}
 	result := WorkPRResult{
 		Repo:               repo.FullName(),
 		Issue:              issueNumber,
@@ -837,7 +864,11 @@ func OpenWorkPR(repo RepoRef, issueNumber int, dryRun bool, draft bool, runner C
 		RecordedBase:       base.BaseBranch,
 		RecordedBaseSource: base.BaseSource,
 		Blockers:           []string{},
-		ClosingBody:        releaseImpactPRBody(issueNumber, issue.Body),
+		Title:              prTitle,
+		Body:               prBody,
+		ClosingBody:        prBody,
+		customTitle:        customTitle,
+		customBody:         customBody,
 	}
 
 	prStatus, err := DevPRStatus(repo, issueNumber, runner)
@@ -970,7 +1001,7 @@ func OpenWorkPR(repo RepoRef, issueNumber int, dryRun bool, draft bool, runner C
 	result.LocalGit = push.LocalGit
 	result.Warnings = appendUniqueStrings(result.Warnings, push.Warnings...)
 
-	opened, err := OpenDevPRWithCreateOptions(repo, issueNumber, DevPRCreateOptions{Draft: draft, Base: base.BaseBranch}, runner)
+	opened, err := OpenDevPRWithCreateOptions(repo, issueNumber, DevPRCreateOptions{Draft: draft, Base: base.BaseBranch, Title: prTitle, Body: prBody}, runner)
 	if err != nil {
 		return result, err
 	}
@@ -1812,7 +1843,18 @@ func FormatWorkPR(result WorkPRResult) string {
 			branchPush += fmt.Sprintf(" local_git=%q", result.LocalGit)
 		}
 	}
-	return fmt.Sprintf("work pr: issue #%d pr=%s status=%s %s%s\nnext step: %s\n", result.Issue, url, result.NextStatus, created, branchPush, next)
+	var b strings.Builder
+	fmt.Fprintf(&b, "work pr: issue #%d pr=%s status=%s %s%s\n", result.Issue, url, result.NextStatus, created, branchPush)
+	if result.DryRun {
+		if strings.TrimSpace(result.Title) != "" {
+			fmt.Fprintf(&b, "title: %s\n", result.Title)
+		}
+		if strings.TrimSpace(result.Body) != "" {
+			fmt.Fprintf(&b, "body:\n%s\n", strings.TrimRight(result.Body, "\n"))
+		}
+	}
+	fmt.Fprintf(&b, "next step: %s\n", next)
+	return b.String()
 }
 
 func FormatWorkStatus(result WorkStatusResult) string {

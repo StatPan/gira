@@ -221,6 +221,12 @@ func workPRApprovalCommand(result WorkPRResult, canonicalCommand string, mode st
 	if result.Draft {
 		args = append(args, "--draft")
 	}
+	if result.customTitle {
+		args = append(args, "--title", QuoteShellArg(result.Title))
+	}
+	if result.customBody {
+		args = append(args, "--body", QuoteShellArg(result.Body))
+	}
 	args = append(args, mode)
 	return strings.Join(args, " ")
 }

@@ -27,6 +27,8 @@ type DevPROpenResult struct {
 type DevPRCreateOptions struct {
 	Draft bool
 	Base  string
+	Title string
+	Body  string
 }
 
 type DevPRStatusResult struct {
@@ -225,8 +227,14 @@ func OpenDevPRWithCreateOptions(repo RepoRef, issueNumber int, options DevPRCrea
 	if err != nil {
 		return DevPROpenResult{}, err
 	}
-	title := fmt.Sprintf("feat: %s", issue.Title)
-	body := releaseImpactPRBody(issueNumber, issue.Body)
+	title := strings.TrimSpace(options.Title)
+	if title == "" {
+		title = fmt.Sprintf("feat: %s", issue.Title)
+	}
+	body := options.Body
+	if strings.TrimSpace(body) == "" {
+		body = releaseImpactPRBody(issueNumber, issue.Body)
+	}
 	args := []string{"pr", "create", "--repo", repo.FullName(), "--title", title, "--body", body}
 	base := strings.TrimSpace(options.Base)
 	if base != "" {

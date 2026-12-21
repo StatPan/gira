@@ -152,7 +152,7 @@ Important nested fields:
 | `checks.failing` | Failing check count. |
 | `checks.missing` | True when no check evidence is available and checks are not `not_required`. |
 | `checks.policy.state` | `no_required_checks`, `required_checks`, or `unknown` when zero checks triggered a base-branch policy lookup. |
-| `checks.policy.source` | `branch_protection`, `ruleset`, `branch_protection+ruleset`, or `unavailable`. |
+| `checks.policy.source` | `branch_protection`, `ruleset`, `branch_protection+ruleset` (both sources impose requirements or both confirm none), or `unavailable`. |
 | `checks.policy.required_checks` | Required check names found in branch protection or rulesets. |
 | `checks.policy.attested` | True when `--allow-no-checks` accepted zero checks under an unknown policy. |
 | `checks.policy.reason` | Stable lookup failure reason when state is `unknown`. |
@@ -223,15 +223,15 @@ over an error or malformed response from the other:
   `checks.status=not_required`, and record
   `checks.policy.state=no_required_checks`.
 - Required checks configured but none reported: keep the `checks` blocker and
-  report `checks.policy.state=required_checks` with the required names; next
-  step says to push a commit or fix workflow triggers. `--allow-no-checks`
-  cannot bypass this.
-- Lookup uncertain (network/5xx/other permission error including a generic 404,
-  invalid or null/missing structural fields, invalid rule parameters, or a
-  missing base ref): fail closed with `checks.policy.state=unknown` and a stable
-  reason. A malformed or failed response is never treated as "none required".
-  `--allow-no-checks` may attest the zero-check state in this case only, for
-  that finish intake.
+  report `checks.policy.state=required_checks` with the combined required names
+  from both sources; next step says to push a commit or fix workflow triggers.
+  `--allow-no-checks` cannot bypass this.
+- Lookup uncertain when neither source reports a requirement (network/5xx/other
+  permission error including a generic 404, invalid or null/missing structural
+  fields, invalid rule parameters, or a missing base ref): fail closed with
+  `checks.policy.state=unknown` and a stable reason. A malformed or failed
+  response is never treated as "none required". `--allow-no-checks` may attest
+  the zero-check state in this case only, for that finish intake.
 
 Failing, pending, or unavailable check evidence always blocks, regardless of
 `--allow-no-checks`. Incomplete check-run or combined-status payloads and a

@@ -437,6 +437,7 @@ func FinishWorkWithOptions(repo RepoRef, issueNumber int, dryRun bool, wait time
 			return result, err
 		}
 		applyFinishNoChecksAttestation(&status, attestationAuthorized)
+		result.AllowNoChecks = devPRChecksPolicyAttested(status.ChecksPolicy)
 		result.PRState = status.State
 		if result.HeadConstraint != nil {
 			result.HeadConstraint.ObservedAfterReadySHA = strings.TrimSpace(status.HeadSHA)
@@ -466,6 +467,7 @@ func FinishWorkWithOptions(repo RepoRef, issueNumber int, dryRun bool, wait time
 				return result, err
 			}
 			applyFinishNoChecksAttestation(&status, attestationAuthorized)
+			result.AllowNoChecks = devPRChecksPolicyAttested(status.ChecksPolicy)
 			if result.HeadConstraint != nil {
 				result.HeadConstraint.ObservedPreMergeHeadSHA = strings.TrimSpace(status.HeadSHA)
 				if blocker, reason := validateFinishHeadIdentity(repo, issueNumber, expectedHeadSHA, initialStatus, status, "after checks refresh"); reason != "" {
@@ -581,6 +583,7 @@ func FinishWorkWithOptions(repo RepoRef, issueNumber int, dryRun bool, wait time
 		}
 		status = fresh
 		result.PRState = fresh.State
+		result.AllowNoChecks = devPRChecksPolicyAttested(fresh.ChecksPolicy)
 		result.ReviewPolicy = freshPolicy
 		result.ReviewEvidence = freshReview
 		policy = freshPolicy
@@ -603,7 +606,12 @@ func FinishWorkWithOptions(repo RepoRef, issueNumber int, dryRun bool, wait time
 	}
 	nativeMergedVerified := false
 	if policy.Value == FinishReviewPolicyRecordedIndependent {
-		if err := finishRecordedReviewMerge(repo, issueNumber, status, policy, result.HeadConstraint.ExpectedHeadSHA, runner, &result, attestationAuthorized); err != nil {
+		freshStatus, mergeErr := finishRecordedReviewMerge(repo, issueNumber, status, policy, result.HeadConstraint.ExpectedHeadSHA, runner, &result, attestationAuthorized)
+		if mergeErr == nil {
+			status = freshStatus
+			result.PRState = status.State
+			result.AllowNoChecks = devPRChecksPolicyAttested(status.ChecksPolicy)
+		} else if err := mergeErr; err != nil {
 			var requestErr *finishMergeRequestError
 			if errors.As(err, &requestErr) {
 				current, verified, reconcileErr := reconcileFinishMergeRequestFailure(repo, issueNumber, initialStatus, result.HeadConstraint.ExpectedHeadSHA, status, runner, &result, err)
@@ -938,42 +946,43 @@ func workFinishCommandWithOptions(repo RepoRef, issueNumber int, expectedHeadSHA
 	return command
 }
 
-func finishRecordedReviewMerge(repo RepoRef, issueNumber int, status DevPRStatusResult, policy FinishReviewPolicy, expectedHeadSHA string, runner CommandRunner, result *WorkFinishResult, allowNoChecks bool) error {
-	if err := revalidateRecordedReviewBeforeMerge(repo, issueNumber, status, policy, runner, allowNoChecks); err != nil {
-		return fmt.Errorf("recorded review revalidation failed: %w", err)
+func finishRecordedReviewMerge(repo RepoRef, issueNumber int, status DevPRStatusResult, policy FinishReviewPolicy, expectedHeadSHA string, runner CommandRunner, result *WorkFinishResult, allowNoChecks bool) (DevPRStatusResult, error) {
+	fresh, err := revalidateRecordedReviewBeforeMerge(repo, issueNumber, status, policy, runner, allowNoChecks)
+	if err != nil {
+		return status, fmt.Errorf("recorded review revalidation failed: %w", err)
 	}
 	if result != nil && result.HeadConstraint != nil {
-		result.HeadConstraint.ObservedPreMergeHeadSHA = strings.TrimSpace(status.HeadSHA)
+		result.HeadConstraint.ObservedPreMergeHeadSHA = strings.TrimSpace(fresh.HeadSHA)
 	}
-	return finishMergePR(repo, status, runner, result, expectedHeadSHA)
+	return fresh, finishMergePR(repo, fresh, runner, result, expectedHeadSHA)
 }
 
-func revalidateRecordedReviewBeforeMerge(repo RepoRef, issueNumber int, reviewed DevPRStatusResult, reviewedPolicy FinishReviewPolicy, runner CommandRunner, allowNoChecks bool) error {
+func revalidateRecordedReviewBeforeMerge(repo RepoRef, issueNumber int, reviewed DevPRStatusResult, reviewedPolicy FinishReviewPolicy, runner CommandRunner, allowNoChecks bool) (DevPRStatusResult, error) {
 	fresh, err := DevPRStatus(repo, issueNumber, runner)
 	if err != nil {
-		return fmt.Errorf("refresh PR metadata: %w", err)
+		return reviewed, fmt.Errorf("refresh PR metadata: %w", err)
 	}
 	applyFinishNoChecksAttestation(&fresh, allowNoChecks)
 	if fresh.PRNumber != reviewed.PRNumber || !strings.EqualFold(strings.TrimSpace(fresh.State), "OPEN") || fresh.IsDraft || !fresh.ClosingReference || !fresh.Binding.Trusted ||
 		!strings.EqualFold(strings.TrimSpace(fresh.HeadSHA), strings.TrimSpace(reviewed.HeadSHA)) ||
 		!strings.EqualFold(strings.TrimSpace(fresh.BaseSHA), strings.TrimSpace(reviewed.BaseSHA)) ||
 		strings.TrimSpace(fresh.Binding.BaseRef) != strings.TrimSpace(reviewed.Binding.BaseRef) {
-		return fmt.Errorf("PR identity, head, base, draft, state, closing reference, or branch binding changed since review")
+		return fresh, fmt.Errorf("PR identity, head, base, draft, state, closing reference, or branch binding changed since review")
 	}
 	for _, blocker := range fresh.Blockers {
 		if blocker != "review" {
-			return fmt.Errorf("PR has a current non-review blocker: %s", blocker)
+			return fresh, fmt.Errorf("PR has a current non-review blocker: %s", blocker)
 		}
 	}
 	freshPolicy := resolveFinishReviewPolicy(repo, fresh, runner)
 	if freshPolicy.ValidationError != "" || freshPolicy.Value != reviewedPolicy.Value || freshPolicy.Source != reviewedPolicy.Source {
-		return fmt.Errorf("committed review policy changed or could not be revalidated")
+		return fresh, fmt.Errorf("committed review policy changed or could not be revalidated")
 	}
 	evidence := finishReviewEvidence(repo, fresh, freshPolicy, runner)
 	if evidence.Blocker != "" || (evidence.Status != "independent_recorded" && evidence.Status != "approved") {
-		return fmt.Errorf("current recorded review is not satisfied: %s", evidence.Blocker)
+		return fresh, fmt.Errorf("current recorded review is not satisfied: %s", evidence.Blocker)
 	}
-	return nil
+	return fresh, nil
 }
 
 func finishMergePR(repo RepoRef, status DevPRStatusResult, runner CommandRunner, result *WorkFinishResult, expectedHeadSHA string) error {
@@ -1448,8 +1457,13 @@ func finishWithStatus(repo RepoRef, issueNumber int, runner CommandRunner, resul
 		result.Blockers = append(result.Blockers, "final_status_unavailable")
 		result.Actions = append(result.Actions, WorkFinishAction{Action: "ticket:status", Status: "blocked", Detail: statusErr.Error()})
 	}
-	if knownPRStatus != nil && knownPRStatus.ChecksPolicy != nil {
-		result.ChecksPolicy = cloneDevPRChecksPolicy(knownPRStatus.ChecksPolicy)
+	if knownPRStatus != nil {
+		result.AllowNoChecks = devPRChecksPolicyAttested(knownPRStatus.ChecksPolicy)
+		if knownPRStatus.ChecksPolicy != nil {
+			result.ChecksPolicy = cloneDevPRChecksPolicy(knownPRStatus.ChecksPolicy)
+		} else {
+			result.ChecksPolicy = nil
+		}
 	}
 	result.Readiness = buildWorkFinishReadiness(result)
 	result.Receipt = buildWorkFinishReceipt(result)
@@ -1909,6 +1923,10 @@ func applyFinishNoChecksAttestation(status *DevPRStatusResult, allow bool) {
 	status.ChecksPolicy = &policy
 	status.Blockers = removeString(status.Blockers, "checks")
 	status.Ready = len(status.Blockers) == 0
+}
+
+func devPRChecksPolicyAttested(policy *DevPRChecksPolicy) bool {
+	return policy != nil && policy.Attested
 }
 
 func finishAllowNoChecksIgnoredWarning(status DevPRStatusResult) string {

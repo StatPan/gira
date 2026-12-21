@@ -57,6 +57,7 @@ type GoalStatusChild struct {
 	PRNumber        int      `json:"pr_number,omitempty"`
 	PRURL           string   `json:"pr_url,omitempty"`
 	PRState         string   `json:"pr_state,omitempty"`
+	PRHeadSHA       string   `json:"pr_head_sha,omitempty"`
 	ChecksStatus    string   `json:"checks_status,omitempty"`
 	ReviewStatus    string   `json:"review_status,omitempty"`
 	Blockers        []string `json:"blockers,omitempty"`
@@ -452,6 +453,10 @@ func goalChildRefsFromTypedLinks(value string) []goalChildRef {
 func goalStatusChildFromWorkStatus(repo RepoRef, relationSource string, status WorkStatusResult) GoalStatusChild {
 	category := goalChildCategory(status)
 	blockers := goalRelevantChildBlockers(category, status)
+	prHeadSHA := ""
+	if status.PullRequest != nil {
+		prHeadSHA = status.PullRequest.HeadSHA
+	}
 	return GoalStatusChild{
 		Repo:            repo.FullName(),
 		Number:          status.Issue,
@@ -465,6 +470,7 @@ func goalStatusChildFromWorkStatus(repo RepoRef, relationSource string, status W
 		PRNumber:        status.PRNumber,
 		PRURL:           status.PRURL,
 		PRState:         status.PRState,
+		PRHeadSHA:       prHeadSHA,
 		ChecksStatus:    status.ChecksStatus,
 		ReviewStatus:    status.ReviewStatus,
 		Blockers:        blockers,

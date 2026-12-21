@@ -339,3 +339,104 @@ func TestFinishAttestedZeroChecksDryRunNextStepsCarryAllowNoChecks(t *testing.T)
 		t.Fatalf("approval = %+v", result.Approval)
 	}
 }
+
+func TestFinishDraftReadyRefreshClearsIneffectiveAttestationFlag(t *testing.T) {
+	useFinishReviewPolicy(t, FinishReviewPolicyRequired)
+	repo := RepoRef{Owner: "StatPan", Name: "gira"}
+	draftZero := finishZeroChecksPRList("OPEN", true, "APPROVED")
+	passingReady := finishHeadPRListOnBase(finishExpectedHeadSHA, "OPEN", false, "COMPLETED", "main")
+	runner := finishZeroChecksRunner(draftZero, map[string][][]byte{
+		policyRulesKey:                        {[]byte(`[[]]`)},
+		"gh pr ready 220 --repo StatPan/gira": {nil},
+	}, map[string]error{policyProtectKey: fmt.Errorf("gh: Server Error (HTTP 503)")})
+	runner.outputs[finishPRListKey] = [][]byte{draftZero, passingReady}
+	result, err := FinishWorkWithOptions(repo, 219, false, 0, WorkFinishOptions{AllowNoChecks: true}, runner)
+	if err != nil {
+		t.Fatalf("FinishWorkWithOptions error: %v; calls=%v", err, runner.calls)
+	}
+	if result.AllowNoChecks {
+		t.Fatalf("ready transition refresh with reported checks must clear effective attestation: %+v", result)
+	}
+	if result.ChecksPolicy != nil {
+		t.Fatalf("refreshed reported checks must clear policy evidence: %+v", result.ChecksPolicy)
+	}
+	if strings.Contains(result.NextStep, "--allow-no-checks") || strings.Contains(result.Readiness.NextStep, "--allow-no-checks") {
+		t.Fatalf("ready-transition next step must omit ineffective flag: top=%q readiness=%q", result.NextStep, result.Readiness.NextStep)
+	}
+	if result.Readiness.Checks.Status != "passed" || result.Readiness.Checks.Total != 1 {
+		t.Fatalf("readiness must reflect refreshed checks: %+v", result.Readiness.Checks)
+	}
+}
+
+type draftReadyPolicySequenceRunner struct {
+	*finishRunner
+	protectionCalls int
+}
+
+func (r *draftReadyPolicySequenceRunner) Run(name string, args ...string) ([]byte, error) {
+	key := name + " " + strings.Join(args, " ")
+	if key == "gh api repos/StatPan/gira/branches/main/protection" {
+		r.protectionCalls++
+		if r.protectionCalls == 1 {
+			return nil, fmt.Errorf("gh: Server Error (HTTP 503)")
+		}
+		return []byte(`{"required_status_checks":{"contexts":["ci"]}}`), nil
+	}
+	return r.finishRunner.Run(name, args...)
+}
+
+func TestFinishDraftReadyRefreshDiscoversRequiredChecksClearsAttestation(t *testing.T) {
+	useFinishReviewPolicy(t, FinishReviewPolicyRequired)
+	repo := RepoRef{Owner: "StatPan", Name: "gira"}
+	draftZero := finishZeroChecksPRList("OPEN", true, "APPROVED")
+	readyZero := finishZeroChecksPRList("OPEN", false, "APPROVED")
+	baseRunner := finishZeroChecksRunner(draftZero, map[string][][]byte{
+		policyRulesKey:                        {[]byte(`[[]]`), []byte(`[[]]`)},
+		"gh pr ready 220 --repo StatPan/gira": {nil},
+	}, nil)
+	baseRunner.outputs[finishPRListKey] = [][]byte{draftZero, readyZero}
+	runner := &draftReadyPolicySequenceRunner{finishRunner: baseRunner}
+	result, err := FinishWorkWithOptions(repo, 219, false, 0, WorkFinishOptions{AllowNoChecks: true}, runner)
+	if err != nil {
+		t.Fatalf("FinishWorkWithOptions error: %v; calls=%v", err, runner.calls)
+	}
+	if result.AllowNoChecks || result.ChecksPolicy == nil || result.ChecksPolicy.State != DevPRChecksPolicyRequired || strings.Join(result.ChecksPolicy.RequiredChecks, ",") != "ci" {
+		t.Fatalf("ready transition discovery must clear attestation and record required policy: allow=%t policy=%+v", result.AllowNoChecks, result.ChecksPolicy)
+	}
+	if !containsString(result.Blockers, "checks") && !containsString(result.Readiness.Blockers, "checks") {
+		t.Fatalf("discovered required checks must block: blockers=%v readiness=%+v", result.Blockers, result.Readiness)
+	}
+	if strings.Contains(result.NextStep, "--allow-no-checks") || strings.Contains(result.Readiness.NextStep, "--allow-no-checks") {
+		t.Fatalf("ready-transition next step must omit ineffective flag: top=%q readiness=%q", result.NextStep, result.Readiness.NextStep)
+	}
+}
+
+func TestFinishPreMergeRefreshReportedChecksClearIntakeAttestation(t *testing.T) {
+	useFinishReviewPolicy(t, FinishReviewPolicyNone)
+	repo := RepoRef{Owner: "StatPan", Name: "gira"}
+	initialZero := finishZeroChecksPRList("OPEN", false, "APPROVED")
+	freshPassing := finishHeadPRListOnBase(finishExpectedHeadSHA, "OPEN", false, "COMPLETED", "main")
+	issue := []byte(`{"number":219,"title":"Finish","state":"closed","labels":[]}`)
+	runner := &finishRunner{outputs: map[string][][]byte{
+		finishPRListKey: {initialZero, freshPassing},
+		policyRulesKey:  {[]byte(`[[]]`)},
+		"gh pr merge 220 --repo StatPan/gira --squash --delete-branch --match-head-commit " + finishExpectedHeadSHA: {nil},
+		"gh api repos/StatPan/gira/pulls/220":  {finishMergedPR(finishExpectedHeadSHA)},
+		"gh api repos/StatPan/gira/issues/219": {issue, issue, issue, issue, issue, issue},
+	}, errs: map[string]error{
+		policyProtectKey: fmt.Errorf("gh: Server Error (HTTP 503)"),
+	}}
+	result, err := FinishWorkWithOptions(repo, 219, false, 0, WorkFinishOptions{ExpectedHeadSHA: finishExpectedHeadSHA, AllowNoChecks: true}, runner)
+	if err != nil {
+		t.Fatalf("FinishWorkWithOptions error: %v; calls=%v", err, runner.calls)
+	}
+	if !result.Merged || result.AllowNoChecks || result.ChecksPolicy != nil {
+		t.Fatalf("pre-merge refresh passing checks must clear attestation: merged=%t allow=%t policy=%+v", result.Merged, result.AllowNoChecks, result.ChecksPolicy)
+	}
+	if result.Readiness.Checks.Status != "passed" || result.Readiness.Checks.Total != 1 || result.Readiness.Checks.Policy != nil {
+		t.Fatalf("readiness checks must reflect fresh evidence: %+v", result.Readiness.Checks)
+	}
+	if strings.Contains(result.Receipt.RenderedBody, "attested=true") || !strings.Contains(result.Receipt.RenderedBody, "- Checks: passed total=1 passing=1 pending=0 failing=0\n") {
+		t.Fatalf("receipt must reflect fresh passing checks:\n%s", result.Receipt.RenderedBody)
+	}
+}

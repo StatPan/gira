@@ -360,8 +360,34 @@ func TestFinishRecordedIndependentRevalidatesZeroChecksAttestation(t *testing.T)
 		if result.HeadConstraint == nil || result.HeadConstraint.State != "review_revalidation_failed" {
 			t.Fatalf("head constraint state = %+v", result.HeadConstraint)
 		}
-		if result.ChecksPolicy == nil || result.ChecksPolicy.State != DevPRChecksPolicyRequired || result.ChecksPolicy.Attested {
-			t.Fatalf("required checks must remain unattested: %+v", result.ChecksPolicy)
+		if result.ChecksPolicy == nil || result.ChecksPolicy.State != DevPRChecksPolicyRequired || result.ChecksPolicy.Attested || result.AllowNoChecks {
+			t.Fatalf("required checks must remain unattested: allow=%t policy=%+v", result.AllowNoChecks, result.ChecksPolicy)
+		}
+	})
+
+	t.Run("refreshed reported checks clear intake attestation and receipt state", func(t *testing.T) {
+		runner := newRecordedFinishLifecycleRunner(t)
+		runner.initial.ZeroChecks = true
+		runner.initial.ProtectionError = "gh: Server Error (HTTP 503)"
+		runner.initial.RulesBody = `[[]]`
+		runner.revalidation.ZeroChecks = false
+		runner.revalidation.CheckRunStatus = "completed"
+		runner.revalidation.CheckConclusion = "success"
+		result, err := FinishWorkWithOptions(repo, 219, false, 0, WorkFinishOptions{AllowNoChecks: true}, runner)
+		if err != nil {
+			t.Fatalf("FinishWorkWithOptions error: %v; result=%+v calls=%v", err, result, runner.calls)
+		}
+		if !result.Merged || len(runner.mergeCalls) != 1 {
+			t.Fatalf("fresh passing checks should still merge once: result=%+v mergeCalls=%v", result, runner.mergeCalls)
+		}
+		if result.AllowNoChecks || result.ChecksPolicy != nil {
+			t.Fatalf("refreshed reported checks must clear attestation: allow=%t policy=%+v", result.AllowNoChecks, result.ChecksPolicy)
+		}
+		if result.Readiness.Checks.Status != "passed" || result.Readiness.Checks.Total != 1 || result.Readiness.Checks.Policy != nil {
+			t.Fatalf("readiness checks must reflect refreshed evidence: %+v", result.Readiness.Checks)
+		}
+		if strings.Contains(result.Receipt.RenderedBody, "attested=true") || !strings.Contains(result.Receipt.RenderedBody, "- Checks: passed total=1 passing=1 pending=0 failing=0\n") {
+			t.Fatalf("receipt must reflect fresh checks without attestation:\n%s", result.Receipt.RenderedBody)
 		}
 	})
 }

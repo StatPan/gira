@@ -84,12 +84,64 @@ func TestDevPRStatusRequiredChecksPolicy(t *testing.T) {
 			wantRulesCalls: true,
 		},
 		{
-			name:          "classic branch protection required checks",
-			protectionOut: []byte(`{"required_status_checks":{"strict":true,"contexts":["ci","lint"],"checks":[{"context":"ci"},{"context":"docs"}]}}`),
-			wantState:     DevPRChecksPolicyRequired,
-			wantSource:    "branch_protection",
-			wantRequired:  []string{"ci", "docs", "lint"},
-			wantBlocker:   true,
+			name:           "classic branch protection required checks",
+			protectionOut:  []byte(`{"required_status_checks":{"strict":true,"contexts":["ci","lint"],"checks":[{"context":"ci"},{"context":"docs"}]}}`),
+			rulesOut:       []byte(`[[]]`),
+			wantState:      DevPRChecksPolicyRequired,
+			wantSource:     "branch_protection",
+			wantRequired:   []string{"ci", "docs", "lint"},
+			wantBlocker:    true,
+			wantRulesCalls: true,
+		},
+		{
+			name:           "classic and ruleset required checks are combined",
+			protectionOut:  []byte(`{"required_status_checks":{"contexts":["ci"]}}`),
+			rulesOut:       []byte(`[[{"type":"required_status_checks","parameters":{"required_status_checks":[{"context":"lint"}]}}]]`),
+			wantState:      DevPRChecksPolicyRequired,
+			wantSource:     "branch_protection+ruleset",
+			wantRequired:   []string{"ci", "lint"},
+			wantBlocker:    true,
+			wantRulesCalls: true,
+		},
+		{
+			name:           "classic requirement survives malformed later entry in same source",
+			protectionOut:  []byte(`{"required_status_checks":{"contexts":["ci",""],"checks":[null]}}`),
+			rulesOut:       []byte(`[null]`),
+			wantState:      DevPRChecksPolicyRequired,
+			wantSource:     "branch_protection",
+			wantRequired:   []string{"ci"},
+			wantBlocker:    true,
+			wantRulesCalls: true,
+		},
+		{
+			name:           "ruleset requirement on page one survives invalid page two",
+			protectionErr:  notProtectedErr,
+			rulesOut:       []byte(`[[{"type":"required_status_checks","parameters":{"required_status_checks":[{"context":"ci"}]}}],[null]]`),
+			wantState:      DevPRChecksPolicyRequired,
+			wantSource:     "ruleset",
+			wantRequired:   []string{"ci"},
+			wantBlocker:    true,
+			wantRulesCalls: true,
+		},
+		{
+			name:           "ruleset requirement on page two survives invalid page one",
+			protectionErr:  notProtectedErr,
+			rulesOut:       []byte(`[[null],[{"type":"required_status_checks","parameters":{"required_status_checks":[{"context":"ci"}]}}]]`),
+			wantState:      DevPRChecksPolicyRequired,
+			wantSource:     "ruleset",
+			wantRequired:   []string{"ci"},
+			wantBlocker:    true,
+			wantRulesCalls: true,
+		},
+		{
+			name:           "branch not protected message without HTTP 404 fails closed",
+			protectionErr:  fmt.Errorf("gh: Branch not protected (HTTP 503)"),
+			rulesOut:       []byte(`[[]]`),
+			wantState:      DevPRChecksPolicyUnknown,
+			wantSource:     "unavailable",
+			wantReason:     "branch_protection_lookup_failed",
+			wantBlocker:    true,
+			wantRulesCalls: true,
 		},
 		{
 			name:           "ruleset required checks",
@@ -528,7 +580,7 @@ func TestRequiredChecksPolicyRejectsMalformedShapes(t *testing.T) {
 		{name: "required rule missing context", protectionE: notProtected, rules: `[[{"type":"required_status_checks","parameters":{"required_status_checks":[{}]}}]]`, wantReason: "invalid_rules_response"},
 		{name: "required rule blank context", protectionE: notProtected, rules: `[[{"type":"required_status_checks","parameters":{"required_status_checks":[{"context":""}]}}]]`, wantReason: "invalid_rules_response"},
 		{name: "legitimate empty arrays are preserved", protection: `{"required_status_checks":{"contexts":[],"checks":[]}}`, rules: `[[]]`, wantState: DevPRChecksPolicyNoRequired, wantSource: "branch_protection+ruleset"},
-		{name: "required context wins over malformed tail in same source", protection: `{"required_status_checks":{"contexts":["ci"],"checks":[{"context":"ci"}]}}`, rules: `bad`, wantState: DevPRChecksPolicyRequired, wantSource: "branch_protection", wantRequired: []string{"ci"}},
+		{name: "classic required wins when rules source is malformed", protection: `{"required_status_checks":{"contexts":["ci"],"checks":[{"context":"ci"}]}}`, rules: `bad`, wantState: DevPRChecksPolicyRequired, wantSource: "branch_protection", wantRequired: []string{"ci"}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -571,7 +623,7 @@ func TestRequiredChecksPolicyRejectsMalformedShapes(t *testing.T) {
 
 func TestDevPRStatusRejectsIncompleteRestCheckEvidence(t *testing.T) {
 	repo := RepoRef{Owner: "StatPan", Name: "gira"}
-	invalidChecks := []string{`null`, `{}`, `[{}]`, `[null]`, `{"check_runs":null}`, `{"check_runs":{}}`, `{"check_runs":[null]}`, `[]`, `[{"check_runs":[]},null]`}
+	invalidChecks := []string{`null`, `{}`, `[{}]`, `[null]`, `{"check_runs":null}`, `{"check_runs":{}}`, `{"check_runs":[null]}`, `[]`, `[{"check_runs":[]},null]`, `{"total_count":1,"check_runs":[]}`, `{"total_count":0,"check_runs":[{"name":"ci","status":"completed","conclusion":"success"}]}`, `{"total_count":-1,"check_runs":[]}`, `{"total_count":"1","check_runs":[]}`, `{"total_count":null,"check_runs":[]}`, `[{"total_count":2,"check_runs":[]},{"total_count":2,"check_runs":[]}]`, `[{"total_count":1,"check_runs":[{"name":"ci","status":"completed","conclusion":"success"}]},{"total_count":2,"check_runs":[]}]`}
 	for _, payload := range invalidChecks {
 		t.Run("check-runs "+payload, func(t *testing.T) {
 			runner := policyStatusRunner(payload, map[string][][]byte{
@@ -591,7 +643,7 @@ func TestDevPRStatusRejectsIncompleteRestCheckEvidence(t *testing.T) {
 			}
 		})
 	}
-	invalidStatuses := []string{`null`, `{}`, `{"statuses":null}`, `{"statuses":{}}`, `{"statuses":[null]}`, `{"statuses":[1]}`}
+	invalidStatuses := []string{`null`, `{}`, `{"statuses":null}`, `{"statuses":{}}`, `{"statuses":[null]}`, `{"statuses":[1]}`, `{"state":"failure","total_count":1,"statuses":[]}`, `{"state":"failure","statuses":[]}`, `{"state":"success","statuses":[]}`, `{"state":"bogus","statuses":[]}`, `{"state":"pending","total_count":1,"statuses":[]}`, `{"total_count":null,"statuses":[]}`, `{"state":null,"statuses":[]}`}
 	for _, payload := range invalidStatuses {
 		t.Run("statuses "+payload, func(t *testing.T) {
 			runner := policyStatusRunner(`{"check_runs":[]}`, map[string][][]byte{
@@ -691,6 +743,52 @@ func TestRequiredChecksPolicyEscapesBaseRefInAPIpaths(t *testing.T) {
 			}
 			if !containsCall(runner.calls, protectionKey) || !containsCall(runner.calls, rulesKey) {
 				t.Fatalf("expected escaped lookups %q and %q in %v", protectionKey, rulesKey, runner.calls)
+			}
+		})
+	}
+}
+
+func TestDevPRStatusEmptyHeadSHAIsUnavailableChecks(t *testing.T) {
+	repo := RepoRef{Owner: "StatPan", Name: "gira"}
+	runner := policyStatusRunner(`{"check_runs":[]}`, map[string][][]byte{
+		policyPullKey: {[]byte(`{"number":228,"title":"x","body":"Closes #227","state":"open","html_url":"https://github.com/StatPan/gira/pull/228","draft":false,"mergeable_state":"clean","head":{"ref":"issue-227-policy","sha":""},"base":{"ref":"main","sha":"base123"}}`)},
+	}, nil)
+	status, err := DevPRStatus(repo, 227, runner)
+	if err != nil {
+		t.Fatalf("DevPRStatus error: %v", err)
+	}
+	if !status.ChecksUnavailable || status.ChecksPolicy != nil || !containsString(status.Blockers, "checks") || status.Ready {
+		t.Fatalf("empty head SHA must make checks unavailable: %+v", status)
+	}
+	for _, key := range []string{policyChecksKey, policyStatusKey, policyProtectKey, policyRulesKey} {
+		if containsCall(runner.calls, key) {
+			t.Fatalf("empty head SHA must not query %q: %v", key, runner.calls)
+		}
+	}
+}
+
+func TestDevPRStatusConsistentZeroCheckPayloadsRemainAvailable(t *testing.T) {
+	repo := RepoRef{Owner: "StatPan", Name: "gira"}
+	for _, tt := range []struct {
+		name   string
+		checks string
+		status string
+	}{
+		{name: "check-runs total_count zero", checks: `{"total_count":0,"check_runs":[]}`, status: `{"statuses":[]}`},
+		{name: "combined status pending zero", checks: `{"check_runs":[]}`, status: `{"state":"pending","total_count":0,"statuses":[]}`},
+		{name: "slurped pages total_count zero", checks: `[{"total_count":0,"check_runs":[]},{"total_count":0,"check_runs":[]}]`, status: `{"statuses":[]}`},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			runner := policyStatusRunner(tt.checks, map[string][][]byte{
+				policyRulesKey:  {[]byte(`[[]]`)},
+				policyStatusKey: {[]byte(tt.status)},
+			}, map[string]error{policyProtectKey: fmt.Errorf("gh: Branch not protected (HTTP 404)")})
+			status, err := DevPRStatus(repo, 227, runner)
+			if err != nil {
+				t.Fatalf("DevPRStatus error: %v", err)
+			}
+			if status.ChecksUnavailable || status.ChecksPolicy == nil || status.ChecksPolicy.State != DevPRChecksPolicyNoRequired || !status.Ready {
+				t.Fatalf("consistent zero-check payload must allow policy resolution: %+v", status)
 			}
 		})
 	}

@@ -76,6 +76,7 @@ type GoalFinishChildEvidence struct {
 	PRNumber          int      `json:"pr_number,omitempty"`
 	PRURL             string   `json:"pr_url,omitempty"`
 	PRState           string   `json:"pr_state,omitempty"`
+	PRHeadSHA         string   `json:"pr_head_sha,omitempty"`
 	ChecksStatus      string   `json:"checks_status,omitempty"`
 	ReviewStatus      string   `json:"review_status,omitempty"`
 	ReceiptPresent    bool     `json:"receipt_present"`
@@ -230,6 +231,7 @@ func goalFinishChildEvidence(repo RepoRef, child GoalStatusChild, runner Command
 		PRNumber:        child.PRNumber,
 		PRURL:           child.PRURL,
 		PRState:         child.PRState,
+		PRHeadSHA:       child.PRHeadSHA,
 		ChecksStatus:    child.ChecksStatus,
 		ReviewStatus:    child.ReviewStatus,
 		URL:             child.URL,
@@ -238,7 +240,7 @@ func goalFinishChildEvidence(repo RepoRef, child GoalStatusChild, runner Command
 		evidence.Blockers = []string{fmt.Sprintf("child_%d_status_unavailable", child.Number)}
 		return evidence
 	}
-	receipt := goalFinishChildReceiptEvidence(repo, child.Number, runner)
+	receipt := goalFinishChildReceiptEvidence(repo, child, runner)
 	evidence.ReceiptPresent = receipt.Present
 	evidence.PlanningOnly = receipt.PlanningOnly
 	evidence.PRNotRequired = receipt.PRNotRequired
@@ -311,14 +313,18 @@ func goalFinishChildChecksNotRequired(child GoalStatusChild, evidence GoalFinish
 }
 
 type goalFinishChildReceipt struct {
-	Present           bool
-	PlanningOnly      bool
-	PRNotRequired     bool
-	ChecksNotRequired bool
+	Present              bool
+	PlanningOnly         bool
+	PRNotRequired        bool
+	ChecksNotRequired    bool
+	LinkedPRNumber       int
+	LinkedPRHeadSHA      string
+	LinkedPRMerged       bool
+	ChecksPolicyVerified bool
 }
 
-func goalFinishChildReceiptEvidence(repo RepoRef, issue int, runner CommandRunner) goalFinishChildReceipt {
-	out, err := runner.Run("gh", "issue", "view", strconv.Itoa(issue), "--repo", repo.FullName(), "--json", "comments")
+func goalFinishChildReceiptEvidence(repo RepoRef, child GoalStatusChild, runner CommandRunner) goalFinishChildReceipt {
+	out, err := runner.Run("gh", "issue", "view", strconv.Itoa(child.Number), "--repo", repo.FullName(), "--json", "comments")
 	if err != nil {
 		return goalFinishChildReceipt{}
 	}
@@ -333,10 +339,19 @@ func goalFinishChildReceiptEvidence(repo RepoRef, issue int, runner CommandRunne
 	var receipt goalFinishChildReceipt
 	for _, comment := range raw.Comments {
 		current := parseGoalFinishChildReceiptComment(comment.Body)
-		receipt.Present = receipt.Present || current.Present
-		receipt.PlanningOnly = receipt.PlanningOnly || current.PlanningOnly
-		receipt.PRNotRequired = receipt.PRNotRequired || current.PRNotRequired
-		receipt.ChecksNotRequired = receipt.ChecksNotRequired || current.ChecksNotRequired
+		if !current.Present {
+			continue
+		}
+		receipt.Present = true
+		if current.PlanningOnly {
+			receipt.PlanningOnly = true
+			receipt.PRNotRequired = receipt.PRNotRequired || current.PRNotRequired
+			receipt.ChecksNotRequired = receipt.ChecksNotRequired || current.ChecksNotRequired
+			continue
+		}
+		if current.ChecksNotRequired && current.ChecksPolicyVerified && goalFinishNormalReceiptBindsChild(current, child) {
+			receipt.ChecksNotRequired = true
+		}
 	}
 	return receipt
 }
@@ -356,7 +371,46 @@ func parseGoalFinishChildReceiptComment(body string) goalFinishChildReceipt {
 		strings.Contains(lower, "not required planning only")
 	receipt.PRNotRequired = goalFinishReceiptFieldNotRequired(lower, []string{"pr", "linked pr", "pull request"})
 	receipt.ChecksNotRequired = goalFinishReceiptFieldNotRequired(lower, []string{"checks", "check"})
+	for _, rawLine := range strings.Split(lower, "\n") {
+		line := strings.TrimSpace(strings.TrimLeft(rawLine, "-* "))
+		switch {
+		case strings.HasPrefix(line, "linked pr:"):
+			for _, field := range strings.Fields(line) {
+				switch {
+				case strings.HasPrefix(field, "#"):
+					if number, err := strconv.Atoi(strings.TrimPrefix(field, "#")); err == nil {
+						receipt.LinkedPRNumber = number
+					}
+				case strings.HasPrefix(field, "state="):
+					receipt.LinkedPRMerged = strings.EqualFold(strings.TrimPrefix(field, "state="), "merged")
+				case strings.HasPrefix(field, "merged="):
+					receipt.LinkedPRMerged = receipt.LinkedPRMerged || strings.TrimPrefix(field, "merged=") == "true"
+				case strings.HasPrefix(field, "head="):
+					receipt.LinkedPRHeadSHA = strings.TrimPrefix(field, "head=")
+				}
+			}
+		case strings.HasPrefix(line, "checks:"):
+			if strings.Contains(line, "policy=no_required_checks") {
+				receipt.ChecksPolicyVerified = true
+			}
+			if strings.Contains(line, "policy=unknown") && strings.Contains(line, "attested=true") {
+				receipt.ChecksPolicyVerified = true
+			}
+		}
+	}
 	return receipt
+}
+
+func goalFinishNormalReceiptBindsChild(receipt goalFinishChildReceipt, child GoalStatusChild) bool {
+	if child.PRNumber <= 0 || receipt.LinkedPRNumber != child.PRNumber {
+		return false
+	}
+	if !strings.EqualFold(strings.TrimSpace(child.PRState), "MERGED") || !receipt.LinkedPRMerged {
+		return false
+	}
+	childHead := strings.TrimSpace(child.PRHeadSHA)
+	receiptHead := strings.TrimSpace(receipt.LinkedPRHeadSHA)
+	return childHead != "" && strings.EqualFold(childHead, receiptHead)
 }
 
 func goalFinishReceiptFieldNotRequired(lower string, fields []string) bool {
@@ -375,7 +429,7 @@ func goalFinishReceiptFieldNotRequired(lower string, fields []string) bool {
 }
 
 func goalFinishReceiptPresent(repo RepoRef, issue int, runner CommandRunner) bool {
-	return goalFinishChildReceiptEvidence(repo, issue, runner).Present
+	return goalFinishChildReceiptEvidence(repo, GoalStatusChild{Number: issue}, runner).Present
 }
 
 func goalFinishGoalReceiptPresent(repo RepoRef, goal int, runner CommandRunner) bool {

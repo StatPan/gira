@@ -117,6 +117,56 @@ func TestTransitionTicketMissingPathAndUnknownStatusBlock(t *testing.T) {
 	}
 }
 
+func TestTransitionTicketStatuslessOpenIssueMatchesReadyStatus(t *testing.T) {
+	t.Chdir(t.TempDir())
+	repo := RepoRef{Owner: "StatPan", Name: "gira"}
+	issueJSON := []byte(`{"number":126,"title":"Legacy","state":"open","labels":[{"name":"type:task"}]}`)
+	runner := &workRunner{outputs: map[string][]byte{
+		"gh api repos/StatPan/gira/issues/126": issueJSON,
+	}}
+	report, err := TransitionTicket(TicketTransitionInput{Repo: repo, Ticket: 126, To: "in-progress", DryRun: true}, runner)
+	if err != nil {
+		t.Fatalf("statusless transition error: %v", err)
+	}
+	if report.From != "ready" || report.Transition != "start" || len(report.Actions) != 1 || report.Actions[0].Status != "planned" || report.Actions[0].Detail != "status:in-progress" {
+		t.Fatalf("unexpected statusless transition report: %+v", report)
+	}
+	for _, call := range runner.calls {
+		if strings.Contains(call, "/labels") || strings.Contains(call, " -X POST") || strings.Contains(call, " -X DELETE") {
+			t.Fatalf("dry-run transition mutated state: %v", runner.calls)
+		}
+	}
+
+	for _, labels := range []string{`[{"name":"type:task"}]`, `[{"name":"status:ready"}]`} {
+		runner := &workRunner{outputs: map[string][]byte{
+			"gh api repos/StatPan/gira/issues/126": []byte(`{"number":126,"title":"Legacy","state":"open","labels":` + labels + `}`),
+		}}
+		report, err := TransitionTicket(TicketTransitionInput{Repo: repo, Ticket: 126, To: "in-review"}, runner)
+		if err == nil || report.From != "ready" || !containsString(report.Blockers, "missing_transition") || !strings.Contains(err.Error(), "from ready to in-review") {
+			t.Fatalf("labels=%s expected same missing_transition as status:ready, got report=%+v err=%v", labels, report, err)
+		}
+	}
+}
+
+func TestTransitionTicketStatuslessOpenIssueDeclaredWorkflow(t *testing.T) {
+	chdirDeclaredWorkflow(t, customLabelWorkflow)
+	repo := RepoRef{Owner: "StatPan", Name: "gira"}
+	runner := &workRunner{outputs: map[string][]byte{
+		"gh api repos/StatPan/gira/issues/126":                                         []byte(`{"number":126,"title":"Legacy","state":"open","labels":[{"name":"type:task"}]}`),
+		"gh api repos/StatPan/gira/issues/126/labels -X POST -f labels[]=status:doing": nil,
+	}}
+	report, err := TransitionTicket(TicketTransitionInput{Repo: repo, Ticket: 126, To: "doing"}, runner)
+	if err != nil {
+		t.Fatalf("declared statusless transition error: %v", err)
+	}
+	if report.From != "ready" || report.Transition != "start" || report.Label != "status:doing" || len(report.Actions) != 1 {
+		t.Fatalf("unexpected declared statusless transition: %+v", report)
+	}
+	if !containsCall(runner.calls, "gh api repos/StatPan/gira/issues/126/labels -X POST -f labels[]=status:doing") {
+		t.Fatalf("declared statusless transition did not set status:doing: %v", runner.calls)
+	}
+}
+
 func TestTransitionTicketLeavingDoneReopens(t *testing.T) {
 	chdirDeclaredWorkflow(t, strings.Replace(readyForReleaseWorkflow, "  finish_target:", "    - { name: reopen, from: done, to: ready }\n  finish_target:", 1))
 	runner := &workRunner{outputs: map[string][]byte{

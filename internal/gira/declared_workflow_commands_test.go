@@ -91,6 +91,40 @@ func TestStartWorkDeclaredWorkflowMissingTransitionBlocksBeforeMutation(t *testi
 	}
 }
 
+func TestStartWorkDeclaredWorkflowStatuslessOpenIssueStartsFromReady(t *testing.T) {
+	chdirDeclaredWorkflow(t, customLabelWorkflow)
+	runner := declaredStartRunner(map[string][]byte{
+		"gh api repos/StatPan/gira/issues/126":                                         []byte(`{"number":126,"title":"Work command","state":"open","labels":[{"name":"type:task"}]}`),
+		"gh api repos/StatPan/gira/issues/126/labels -X POST -f labels[]=status:doing": nil,
+	})
+	result, err := StartWork(RepoRef{Owner: "StatPan", Name: "gira"}, 126, false, runner)
+	if err != nil {
+		t.Fatalf("StartWork statusless declared workflow error: %v", err)
+	}
+	if !result.Started || result.Status != "In progress" || !containsCall(runner.calls, "gh api repos/StatPan/gira/issues/126/labels -X POST -f labels[]=status:doing") {
+		t.Fatalf("declared statusless start did not write status:doing: %+v calls=%v", result, runner.calls)
+	}
+}
+
+func TestStartWorkDeclaredWorkflowStatuslessMissingTransitionIncludesAdoptCommand(t *testing.T) {
+	chdirDeclaredWorkflow(t, `  statuses:
+    - { name: ready, category: to_do }
+    - { name: doing, category: in_progress }
+    - { name: done, category: done }
+  transitions:
+    - { name: finish, from: ready, to: done }
+  finish_target: done
+`)
+	runner := declaredStartRunner(map[string][]byte{
+		"gh api repos/StatPan/gira/issues/126": []byte(`{"number":126,"title":"Work command","state":"open","labels":[{"name":"type:task"}]}`),
+	})
+	_, err := StartWork(RepoRef{Owner: "StatPan", Name: "gira"}, 126, false, runner)
+	if err == nil || !strings.Contains(err.Error(), "missing_transition") || !strings.Contains(err.Error(), "gira adopt issues --repo StatPan/gira --issue 126 --label status:ready --apply") {
+		t.Fatalf("expected statusless missing_transition with adopt command, got %v", err)
+	}
+	assertNoStatusMutation(t, runner.calls)
+}
+
 func TestStartWorkDeclaredWorkflowInvalidBlocks(t *testing.T) {
 	chdirDeclaredWorkflow(t, "  statuses: [{name: ready}]\n  finish_target: ready\n")
 	runner := declaredStartRunner(nil)

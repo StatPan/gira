@@ -78,7 +78,7 @@ func TransitionTicket(input TicketTransitionInput, runner CommandRunner) (Ticket
 	}
 	closed := strings.EqualFold(issue.State, "closed")
 	report.OutcomeEvaluated = true
-	report.From = currentWorkflowStatus(gate.workflow, issue.Labels)
+	report.From = currentWorkflowStatusForIssue(gate.workflow, issue.Labels, issue.State)
 	if report.From == "" && closed {
 		report.From = firstStatusInCategory(gate.workflow, statusCategoryDone)
 	}

@@ -64,13 +64,32 @@ func TestStartDevBranchSupportsConfiguredTemplatePattern(t *testing.T) {
 
 func TestStartDevBranchFailsWhenNotReady(t *testing.T) {
 	repo := RepoRef{Owner: "StatPan", Name: "gira"}
-	issueJSON := `{"number":59,"title":"Add API: start branch","state":"open","labels":[{"name":"type:task"}]}`
+	issueJSON := `{"number":59,"title":"Add API: start branch","state":"open","labels":[{"name":"type:task"},{"name":"status:blocked"}]}`
 	runner := &devStartRunner{outputs: map[string][]byte{
 		"gh api repos/StatPan/gira/issues/59": []byte(issueJSON),
 	}}
 	_, err := StartDevBranch(repo, 59, DefaultDevBranchPattern, true, false, runner)
-	if err == nil || !strings.Contains(err.Error(), "not ready") {
-		t.Fatalf("expected not ready error, got %v", err)
+	if err == nil || !strings.Contains(err.Error(), "not ready") || !strings.Contains(err.Error(), "gira adopt issues --repo StatPan/gira --issue 59 --label status:ready --apply") {
+		t.Fatalf("expected not ready error with adopt command, got %v", err)
+	}
+}
+
+func TestStartDevBranchStatuslessOpenIssueIsReady(t *testing.T) {
+	repo := RepoRef{Owner: "StatPan", Name: "gira"}
+	issueJSON := `{"number":59,"title":"Add API: start branch","state":"open","labels":[{"name":"type:task"}]}`
+	runner := &devStartRunner{outputs: map[string][]byte{
+		"gh api repos/StatPan/gira/issues/59": []byte(issueJSON),
+	}, errs: map[string]error{
+		"git show-ref --verify --quiet refs/heads/issue-59-add-api-start-branch": fmt.Errorf("exit status 1"),
+		"git ls-remote --exit-code --heads origin issue-59-add-api-start-branch": fmt.Errorf("exit status 2"),
+	}}
+
+	result, err := StartDevBranch(repo, 59, DefaultDevBranchPattern, true, false, runner)
+	if err != nil {
+		t.Fatalf("StartDevBranch error: %v", err)
+	}
+	if result.Branch != "issue-59-add-api-start-branch" || result.Checked["ready_label"] {
+		t.Fatalf("unexpected statusless start result: %+v", result)
 	}
 }
 

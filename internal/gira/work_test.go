@@ -453,12 +453,64 @@ func TestStartWorkFailsMissingReady(t *testing.T) {
 	configureManagedRequiredPolicyTest(t)
 	repo := RepoRef{Owner: "StatPan", Name: "gira"}
 	runner := &workRunner{outputs: map[string][]byte{
-		"gh api repos/StatPan/gira/issues/126": []byte(`{"number":126,"title":"Work command","state":"open","labels":[{"name":"type:task"}]}`),
+		"gh api repos/StatPan/gira/issues/126": []byte(`{"number":126,"title":"Work command","state":"open","labels":[{"name":"type:task"},{"name":"status:blocked"}]}`),
 	}}
 
 	_, err := StartWork(repo, 126, true, runner)
-	if err == nil || !strings.Contains(err.Error(), "missing label status:ready") || !strings.Contains(err.Error(), "gira adopt issues --repo StatPan/gira --issue 126 --label status:ready --dry-run") {
-		t.Fatalf("expected missing ready error, got %v", err)
+	if err == nil || !strings.Contains(err.Error(), "missing label status:ready") || !strings.Contains(err.Error(), "gira adopt issues --repo StatPan/gira --issue 126 --label status:ready --dry-run") || !strings.Contains(err.Error(), "gira adopt issues --repo StatPan/gira --issue 126 --label status:ready --apply") {
+		t.Fatalf("expected missing ready error with adopt commands, got %v", err)
+	}
+}
+
+func TestStartWorkApplyStatuslessOpenIssueCreatesBranchAndMovesInProgress(t *testing.T) {
+	configureManagedRequiredPolicyTest(t)
+	repo := RepoRef{Owner: "StatPan", Name: "gira"}
+	issueJSON := []byte(`{"number":126,"title":"Work command","state":"open","labels":[{"name":"type:task"}]}`)
+	runner := &workRunner{outputs: map[string][]byte{
+		"gh api repos/StatPan/gira/issues/126":                                               issueJSON,
+		"git checkout -b issue-126-work-command origin/main":                                 nil,
+		"gh api repos/StatPan/gira/issues/126/labels -X POST -f labels[]=status:in-progress": nil,
+	}, errs: map[string]error{
+		"git show-ref --verify --quiet refs/heads/issue-126-work-command": fmt.Errorf("exit status 1"),
+		"git ls-remote --exit-code --heads origin issue-126-work-command": fmt.Errorf("exit status 2"),
+	}}
+
+	result, err := StartWork(repo, 126, false, runner)
+	if err != nil {
+		t.Fatalf("StartWork error: %v", err)
+	}
+	if result.Status != "In progress" || result.NextStatus != "In progress" || !result.CreatedBranch || !result.Started || result.ExecutionState != "applied" {
+		t.Fatalf("unexpected statusless start result: %+v", result)
+	}
+	if !containsCall(runner.calls, "gh api repos/StatPan/gira/issues/126/labels -X POST -f labels[]=status:in-progress") {
+		t.Fatalf("missing status in-progress write: %v", runner.calls)
+	}
+	for _, call := range runner.calls {
+		if strings.Contains(call, "labels/status:") && strings.Contains(call, "-X DELETE") {
+			t.Fatalf("statusless start must not delete a nonexistent status label: %v", runner.calls)
+		}
+	}
+}
+
+func TestStartWorkBlockedIssueStillRejected(t *testing.T) {
+	for _, labels := range []string{
+		`[{"name":"type:task"},{"name":"status:blocked"}]`,
+		`[{"name":"type:task"},{"name":"blocked"}]`,
+	} {
+		configureManagedRequiredPolicyTest(t)
+		repo := RepoRef{Owner: "StatPan", Name: "gira"}
+		runner := &workRunner{outputs: map[string][]byte{
+			"gh api repos/StatPan/gira/issues/126": []byte(`{"number":126,"title":"Work command","state":"open","labels":` + labels + `}`),
+		}}
+		_, err := StartWork(repo, 126, true, runner)
+		if err == nil || !strings.Contains(err.Error(), "missing label status:ready") {
+			t.Fatalf("labels=%s expected blocked start rejection, got %v", labels, err)
+		}
+		for _, call := range runner.calls {
+			if strings.HasPrefix(call, "git checkout") || strings.Contains(call, "/labels") {
+				t.Fatalf("labels=%s blocked issue start must not mutate: %v", labels, runner.calls)
+			}
+		}
 	}
 }
 

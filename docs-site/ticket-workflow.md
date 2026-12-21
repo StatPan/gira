@@ -45,6 +45,11 @@ gira ticket start 42 --dry-run
 gira ticket start 42 --apply
 ```
 
+An open issue with no status label, such as one created with `gh issue create`,
+is treated as ready by the default workflow, so this is a one-step start.
+Explicit statuses such as `status:blocked` still require their normal workflow
+path.
+
 ## Branch Behavior
 
 The default branch selection is `auto`:

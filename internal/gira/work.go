@@ -481,13 +481,21 @@ func StartWorkWithOptions(repo RepoRef, issueNumber int, options WorkStartOption
 	if err != nil {
 		return WorkStartResult{}, err
 	}
+	statuslessReady := isStatuslessOpenIssue(issue.State, issue.Labels)
 	var startMove declaredStatusMove
 	if gate.declared {
-		if startMove, err = gate.move("start", issue.Labels); err != nil {
+		if startMove, err = gate.moveForIssue("start", issue.Labels, issue.State); err != nil {
+			if statuslessReady {
+				label := workflowStatusLabel(gate.workflow, workflowDefaultReadyStatus(gate.workflow))
+				if label == "" {
+					label = "status:ready"
+				}
+				return WorkStartResult{}, fmt.Errorf("%w; set the status label explicitly with `gira adopt issues --repo %s --issue %d --label %s --apply` before retrying", err, repo.FullName(), issueNumber, label)
+			}
 			return WorkStartResult{}, err
 		}
 	}
-	if !alreadyStarted && (!strings.EqualFold(issue.State, "open") || (!hasReadyLabel(issue.Labels) && operationPolicy.RequiresManagedDelivery())) {
+	if !alreadyStarted && (!strings.EqualFold(issue.State, "open") || ((!hasReadyLabel(issue.Labels) && !statuslessReady) && operationPolicy.RequiresManagedDelivery())) {
 		start, err := StartDevBranchWithOptions(repo, issueNumber, DevStartOptions{Pattern: DefaultDevBranchPattern, DryRun: options.DryRun}, runner)
 		result := WorkStartResult{
 			SchemaVersion:   WorkStartResultSchemaVersion,
@@ -631,6 +639,9 @@ func StartWorkWithOptions(repo RepoRef, issueNumber int, options WorkStartOption
 	if options.DryRun {
 		result.ExecutionState = WorkStartExecutionPlanned
 		result.NextStatus = "In progress"
+		if statuslessReady && isMissingWorkStatus(result.Status) {
+			result.NextStep = fmt.Sprintf("gira work start --repo %s --issue %d --apply", repo.FullName(), issueNumber)
+		}
 		result.Approval = WorkStartApprovalEvidence(result, "gira work start")
 		return result, nil
 	}
@@ -1939,7 +1950,7 @@ func workStartNextStep(repo string, issue int, issueState string, status string,
 func workStatusNextStep(result WorkStatusResult) string {
 	switch result.NextAction {
 	case "start_work":
-		if isMissingWorkStatus(result.Status) {
+		if isMissingWorkStatus(result.Status) && !isStatuslessOpenIssue(result.State, result.Labels) {
 			return readyStatusNextStep(result.Repo, result.Issue)
 		}
 		return fmt.Sprintf("gira work start --repo %s --issue %d --dry-run", result.Repo, result.Issue)

@@ -10032,6 +10032,37 @@ func (r devCLIRunner) Run(name string, args ...string) ([]byte, error) {
 	return nil, fmt.Errorf("unexpected call: %s", key)
 }
 
+func TestTicketTransitionAcceptsSpaceSeparatedTo(t *testing.T) {
+	original := transitionTicket
+	t.Cleanup(func() { transitionTicket = original })
+	var captured gira.TicketTransitionInput
+	transitionTicket = func(input gira.TicketTransitionInput) (gira.TicketTransitionReport, error) {
+		captured = input
+		return gira.TicketTransitionReport{
+			SchemaVersion: gira.TicketTransitionReportSchemaVersion,
+			Repo:          input.Repo.FullName(),
+			Ticket:        input.Ticket,
+			DryRun:        input.DryRun,
+			From:          "ready",
+			To:            input.To,
+			Actions:       []gira.TicketTransitionAction{{Action: "status:set", Status: "planned", Detail: "status:in-review"}},
+			Blockers:      []string{},
+		}, nil
+	}
+
+	var stdout, stderr bytes.Buffer
+	code := Run([]string{"ticket", "transition", "126", "--repo", "StatPan/gira", "--to", "in-review", "--dry-run", "--json"}, &stdout, &stderr)
+	if code != 0 {
+		t.Fatalf("exit code = %d, want 0; stderr: %s", code, stderr.String())
+	}
+	if captured.Ticket != 126 || captured.To != "in-review" || !captured.DryRun {
+		t.Fatalf("unexpected transition input: %+v", captured)
+	}
+	if !strings.Contains(stdout.String(), `"to": "in-review"`) || !strings.Contains(stdout.String(), `"from": "ready"`) {
+		t.Fatalf("unexpected transition output: %s", stdout.String())
+	}
+}
+
 func TestDevStartJSONDryRun(t *testing.T) {
 	original := devCommandRunner
 	t.Cleanup(func() { devCommandRunner = original })

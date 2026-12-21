@@ -79,15 +79,18 @@ handoff path.
   tip is contained in the merged PR head and no worktree holds it, and
   fast-forwards the PR base ref without checkout where possible (a clean
   checked-out base worktree is fast-forwarded in place after fetching and
-  verifying the planned remote base; an unowned base ref is updated directly
-  with compare-and-swap). Dirty/untracked/ignored, locked, current, primary, or
-  multiply-owned worktrees, unmerged local commits, symbolic refs, and
-  non-fast-forward, dirty, changed, or ignored-file-conflicting base worktrees
-  are refused or reported without forcing; stale branch config is removed after
-  branch deletion. The published receipt omits local paths and raw Git
-  diagnostics. The current worktree cannot be removed while finish runs inside
-  it (reported as `current_worktree`); run cleanup from the primary checkout to
-  remove the linked ticket worktree and branch.
+  verifying the planned remote base; the fetch disables configured ref mappings
+  and writes no refs; an unowned base ref is updated directly with
+  compare-and-swap). Dirty/untracked/ignored or hidden index-flagged worktrees,
+  locked, current, primary, or multiply-owned worktrees, branches reserved by
+  active bisect/rebase, unmerged local commits, symbolic refs, and
+  non-fast-forward, dirty, changed, hidden-index-flagged, or
+  ignored-file-conflicting base worktrees are refused or reported without
+  forcing; stale branch config is removed after branch deletion. The published
+  receipt omits local paths and raw Git diagnostics. The current worktree
+  cannot be removed while finish runs inside it (reported as
+  `current_worktree`); run cleanup from the primary checkout to remove the
+  linked ticket worktree and branch.
 - When a PR reports zero checks, finish reads the PR base branch's classic branch protection and all pages of applicable rulesets. Both sources are always checked; a required check found in either source takes precedence over an error in the other. If both validly confirm no required status checks (including an unprotected branch or a plan without branch protection), zero checks is a normal `not_required` state and does not block finish; the confirmed policy is recorded in `checks.policy`, the finish receipt, and a `checks:policy` action. If required checks are configured but none reported, finish blocks with a message to push a commit or fix workflow triggers. If the policy lookup itself is uncertain or returns a malformed response, finish fails closed; after manually confirming that the PR needs no checks, rerun with `--allow-no-checks`. That attestation only covers zero reported checks under an unverified policy at that intake — it never bypasses configured required checks, failing, pending, or unavailable checks.
 
 Pass `--expect-head FULL_SHA` when finish must stay bound to a specific

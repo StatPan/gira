@@ -2,6 +2,7 @@ package gira
 
 import (
 	"fmt"
+	"os"
 	"strings"
 	"testing"
 )
@@ -60,19 +61,23 @@ func cleanupRunnerWithTicket(currentWorktree string, ticketBranch string) *finis
 		"git rev-parse refs/heads/" + ticketBranch:                                                  {[]byte(cleanupPRHead + "\n")},
 		"git merge-base --is-ancestor refs/heads/" + ticketBranch + " " + cleanupPRHead:             {nil},
 		"git -C /workspace/gira-wt1026 status --porcelain --untracked-files=all --ignored=matching": {[]byte("")},
-		"git show-ref --verify --quiet refs/heads/main":                                             {nil},
-		"git rev-parse refs/heads/main":                                                             {[]byte(cleanupLocalBase + "\n"), []byte(cleanupLocalBase + "\n"), []byte(cleanupRemoteBase + "\n")},
-		"git ls-remote --exit-code --heads origin refs/heads/main":                                  {[]byte(cleanupRemoteBase + "\trefs/heads/main\n")},
-		"git cat-file -e " + cleanupRemoteBase + "^{commit}":                                        {nil},
-		"git merge-base --is-ancestor " + cleanupLocalBase + " " + cleanupRemoteBase:                {nil},
-		"git -C /workspace/gira status --porcelain -z --untracked-files=all --ignored=matching":     {[]byte("")},
-		"git -C /workspace/gira symbolic-ref --quiet --short HEAD":                                  {[]byte("main\n")},
-		"git worktree remove /workspace/gira-wt1026":                                                {nil},
-		"git update-ref --no-deref -d refs/heads/" + ticketBranch + " " + cleanupPRHead:             {nil},
-		"git config --local --remove-section branch." + ticketBranch:                                {nil},
-		"git fetch --no-write-fetch-head origin refs/heads/main:refs/remotes/origin/main":           {nil},
-		"git rev-parse --verify refs/remotes/origin/main^{commit}":                                  {[]byte(cleanupRemoteBase + "\n")},
-		"git -C /workspace/gira merge --ff-only " + cleanupRemoteBase:                               {nil},
+		"git -C /workspace/gira-wt1026 ls-files -v -z":                                              {[]byte("H README.md\x00")},
+		"git -C /workspace/gira rev-parse --path-format=absolute --git-path BISECT_START --git-path rebase-merge/head-name --git-path rebase-apply/head-name":        repeatCleanupPayload([]byte("/nonexistent/gira-bisect\n/nonexistent/gira-rebase-merge\n/nonexistent/gira-rebase-apply\n"), 8),
+		"git -C /workspace/gira-wt1026 rev-parse --path-format=absolute --git-path BISECT_START --git-path rebase-merge/head-name --git-path rebase-apply/head-name": repeatCleanupPayload([]byte("/nonexistent/wt-bisect\n/nonexistent/wt-rebase-merge\n/nonexistent/wt-rebase-apply\n"), 8),
+		"git show-ref --verify --quiet refs/heads/main":                                         {nil},
+		"git rev-parse refs/heads/main":                                                         {[]byte(cleanupLocalBase + "\n"), []byte(cleanupLocalBase + "\n"), []byte(cleanupRemoteBase + "\n")},
+		"git ls-remote --exit-code --heads origin refs/heads/main":                              {[]byte(cleanupRemoteBase + "\trefs/heads/main\n")},
+		"git cat-file -e " + cleanupRemoteBase + "^{commit}":                                    {nil},
+		"git merge-base --is-ancestor " + cleanupLocalBase + " " + cleanupRemoteBase:            {nil},
+		"git -C /workspace/gira status --porcelain -z --untracked-files=all --ignored=matching": {[]byte("")},
+		"git -C /workspace/gira ls-files -v -z":                                                 {[]byte("H README.md\x00")},
+		"git -C /workspace/gira symbolic-ref --quiet HEAD":                                      {[]byte("refs/heads/main\n")},
+		"git worktree remove /workspace/gira-wt1026":                                            {nil},
+		"git update-ref --no-deref -d refs/heads/" + ticketBranch + " " + cleanupPRHead:         {nil},
+		"git config --local --remove-section branch." + ticketBranch:                            {nil},
+		"git fetch --no-write-fetch-head --no-tags --refmap= origin refs/heads/main":            {nil},
+		"git rev-parse --verify " + cleanupRemoteBase + "^{commit}":                             {[]byte(cleanupRemoteBase + "\n")},
+		"git -C /workspace/gira merge --ff-only " + cleanupRemoteBase:                           {nil},
 	}
 	return &finishRunner{outputs: outputs, errs: map[string]error{
 		"git symbolic-ref --quiet refs/heads/" + ticketBranch: fmt.Errorf("exit status 1"),
@@ -107,7 +112,7 @@ func TestLocalCleanupLinkedWorktreePlansAndApplies(t *testing.T) {
 	for _, want := range []string{
 		"git worktree remove /workspace/gira-wt1026",
 		"git update-ref --no-deref -d refs/heads/" + cleanupTicketBranch + " " + cleanupPRHead,
-		"git fetch --no-write-fetch-head origin refs/heads/main:refs/remotes/origin/main",
+		"git fetch --no-write-fetch-head --no-tags --refmap= origin refs/heads/main",
 		"git -C /workspace/gira merge --ff-only " + cleanupRemoteBase,
 	} {
 		if !containsCall(applyRunner.calls, want) {
@@ -147,21 +152,22 @@ func TestLocalCleanupFromCurrentLinkedWorktreeRefusesRemovalButSyncsBase(t *test
 func TestLocalCleanupPrimaryCheckoutLayoutUpdatesUnownedBaseWithoutCheckout(t *testing.T) {
 	repo := RepoRef{Owner: "StatPan", Name: "gira"}
 	runner := &finishRunner{outputs: map[string][][]byte{
-		"git remote get-url origin":                                                               {[]byte("git@github.com:StatPan/gira.git\n")},
-		"git rev-parse --show-toplevel":                                                           {[]byte("/workspace/gira\n")},
-		"git worktree list --porcelain -z":                                                        repeatCleanupPayload([]byte("worktree /workspace/gira\x00HEAD aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\x00branch refs/heads/"+cleanupTicketBranch+"\x00\x00"), 4),
-		"git symbolic-ref --quiet refs/heads/" + cleanupTicketBranch:                              {nil},
-		"git symbolic-ref --quiet refs/heads/main":                                                {nil},
-		"git show-ref --verify --quiet refs/heads/" + cleanupTicketBranch:                         {nil},
-		"git rev-parse refs/heads/" + cleanupTicketBranch:                                         {[]byte(cleanupPRHead + "\n")},
-		"git merge-base --is-ancestor refs/heads/" + cleanupTicketBranch + " " + cleanupPRHead:    {nil},
-		"git show-ref --verify --quiet refs/heads/main":                                           {nil},
-		"git rev-parse refs/heads/main":                                                           {[]byte(cleanupLocalBase + "\n"), []byte(cleanupLocalBase + "\n"), []byte(cleanupRemoteBase + "\n")},
-		"git ls-remote --exit-code --heads origin refs/heads/main":                                {[]byte(cleanupRemoteBase + "\trefs/heads/main\n")},
-		"git merge-base --is-ancestor " + cleanupLocalBase + " " + cleanupRemoteBase:              {nil},
-		"git fetch --no-write-fetch-head origin refs/heads/main:refs/remotes/origin/main":         {nil},
-		"git rev-parse --verify refs/remotes/origin/main^{commit}":                                {[]byte(cleanupRemoteBase + "\n")},
-		"git update-ref --no-deref refs/heads/main " + cleanupRemoteBase + " " + cleanupLocalBase: {nil},
+		"git remote get-url origin":                                                            {[]byte("git@github.com:StatPan/gira.git\n")},
+		"git rev-parse --show-toplevel":                                                        {[]byte("/workspace/gira\n")},
+		"git worktree list --porcelain -z":                                                     repeatCleanupPayload([]byte("worktree /workspace/gira\x00HEAD aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\x00branch refs/heads/"+cleanupTicketBranch+"\x00\x00"), 4),
+		"git symbolic-ref --quiet refs/heads/" + cleanupTicketBranch:                           {nil},
+		"git symbolic-ref --quiet refs/heads/main":                                             {nil},
+		"git show-ref --verify --quiet refs/heads/" + cleanupTicketBranch:                      {nil},
+		"git rev-parse refs/heads/" + cleanupTicketBranch:                                      {[]byte(cleanupPRHead + "\n")},
+		"git merge-base --is-ancestor refs/heads/" + cleanupTicketBranch + " " + cleanupPRHead: {nil},
+		"git show-ref --verify --quiet refs/heads/main":                                        {nil},
+		"git rev-parse refs/heads/main":                                                        {[]byte(cleanupLocalBase + "\n"), []byte(cleanupLocalBase + "\n"), []byte(cleanupRemoteBase + "\n")},
+		"git ls-remote --exit-code --heads origin refs/heads/main":                             {[]byte(cleanupRemoteBase + "\trefs/heads/main\n")},
+		"git merge-base --is-ancestor " + cleanupLocalBase + " " + cleanupRemoteBase:           {nil},
+		"git -C /workspace/gira rev-parse --path-format=absolute --git-path BISECT_START --git-path rebase-merge/head-name --git-path rebase-apply/head-name": repeatCleanupPayload([]byte("/nonexistent/gira-bisect\n/nonexistent/gira-rebase-merge\n/nonexistent/gira-rebase-apply\n"), 4),
+		"git fetch --no-write-fetch-head --no-tags --refmap= origin refs/heads/main":                                                                          {nil},
+		"git rev-parse --verify " + cleanupRemoteBase + "^{commit}":                                                                                           {[]byte(cleanupRemoteBase + "\n")},
+		"git update-ref --no-deref refs/heads/main " + cleanupRemoteBase + " " + cleanupLocalBase:                                                             {nil},
 	}, errs: map[string]error{
 		"git symbolic-ref --quiet refs/heads/" + cleanupTicketBranch: fmt.Errorf("exit status 1"),
 		"git symbolic-ref --quiet refs/heads/main":                   fmt.Errorf("exit status 1"),
@@ -240,6 +246,80 @@ func TestLocalCleanupRefusesDirtyWorktreeUnmergedBranchAndNonFastForwardBase(t *
 			t.Fatalf("base = %+v", cleanup.Base)
 		}
 	})
+
+	t.Run("hidden index flags refuse worktree removal", func(t *testing.T) {
+		for _, output := range []string{"h hidden.go\x00", "S sparse.go\x00", "s both.go\x00"} {
+			runner := cleanupRunner("/workspace/gira")
+			runner.outputs["git -C /workspace/gira-wt1026 ls-files -v -z"] = [][]byte{[]byte(output)}
+			cleanup, _ := runLocalCleanup(repo, runner, false, true, cleanupDevPRStatus(), true)
+			if cleanup.Worktree.Status != "refused" || cleanup.Worktree.Reason != "hidden_index_flags" {
+				t.Fatalf("hidden index %q = %+v", output, cleanup.Worktree)
+			}
+			if cleanup.Branch.Status != "refused" || cleanup.Branch.Reason != "worktree_not_removed" {
+				t.Fatalf("hidden index branch %q = %+v", output, cleanup.Branch)
+			}
+			if containsCall(runner.calls, "git worktree remove /workspace/gira-wt1026") {
+				t.Fatalf("hidden index worktree mutated: %v", runner.calls)
+			}
+		}
+	})
+
+	t.Run("hidden base worktree index flags", func(t *testing.T) {
+		runner := cleanupRunner("/workspace/gira")
+		runner.outputs["git -C /workspace/gira ls-files -v -z"] = [][]byte{[]byte("h hidden.go\x00")}
+		cleanup, _ := runLocalCleanup(repo, runner, true, true, cleanupDevPRStatus(), true)
+		if cleanup.Base.Status != "refused" || cleanup.Base.Reason != "base_worktree_hidden_index_flags" {
+			t.Fatalf("hidden base index = %+v", cleanup.Base)
+		}
+	})
+
+	t.Run("missing fetched base object fails", func(t *testing.T) {
+		runner := cleanupRunner("/workspace/gira")
+		runner.errs["git rev-parse --verify "+cleanupRemoteBase+"^{commit}"] = fmt.Errorf("exit status 128")
+		cleanup, _ := runLocalCleanup(repo, runner, false, true, cleanupDevPRStatus(), true)
+		if cleanup.Base.Status != "failed" || cleanup.Base.Reason != "fetch_failed" {
+			t.Fatalf("missing fetched base = %+v", cleanup.Base)
+		}
+		for _, call := range runner.calls {
+			if strings.Contains(call, "merge --ff-only") || strings.Contains(call, "update-ref --no-deref refs/heads/main") {
+				t.Fatalf("missing fetched base mutated local base: %v", runner.calls)
+			}
+		}
+	})
+
+	t.Run("active bisect reserves ticket branch", func(t *testing.T) {
+		stateDir := t.TempDir()
+		bisectPath := stateDir + "/BISECT_START"
+		if err := os.WriteFile(bisectPath, []byte(cleanupTicketBranch+"\n"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		paths := bisectPath + "\n" + stateDir + "/no-rebase-merge\n" + stateDir + "/no-rebase-apply\n"
+		runner := cleanupRunner("/workspace/gira")
+		runner.outputs["git -C /workspace/gira rev-parse --path-format=absolute --git-path BISECT_START --git-path rebase-merge/head-name --git-path rebase-apply/head-name"] = repeatCleanupPayload([]byte(paths), 8)
+		cleanup, _ := runLocalCleanup(repo, runner, false, true, cleanupDevPRStatus(), true)
+		if cleanup.Branch.Status != "refused" || cleanup.Branch.Reason != "branch_reserved" || cleanup.Worktree.Reason != "branch_reserved" {
+			t.Fatalf("bisect reserved cleanup = %+v", cleanup)
+		}
+		if containsCall(runner.calls, "git worktree remove /workspace/gira-wt1026") || containsCall(runner.calls, "git update-ref --no-deref -d refs/heads/"+cleanupTicketBranch+" "+cleanupPRHead) {
+			t.Fatalf("reserved branch cleanup mutated repository: %v", runner.calls)
+		}
+	})
+
+	t.Run("active rebase reserves base branch", func(t *testing.T) {
+		stateDir := t.TempDir()
+		headNamePath := stateDir + "/head-name"
+		if err := os.WriteFile(headNamePath, []byte("refs/heads/main\n"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		paths := stateDir + "/no-bisect\n" + headNamePath + "\n" + stateDir + "/no-rebase-apply\n"
+		runner := cleanupRunner("/workspace/gira")
+		runner.outputs["git -C /workspace/gira rev-parse --path-format=absolute --git-path BISECT_START --git-path rebase-merge/head-name --git-path rebase-apply/head-name"] = repeatCleanupPayload([]byte(paths), 8)
+		cleanup, _ := runLocalCleanup(repo, runner, true, true, cleanupDevPRStatus(), true)
+		if cleanup.Base.Status != "refused" || cleanup.Base.Reason != "base_reserved" {
+			t.Fatalf("rebase reserved base = %+v", cleanup.Base)
+		}
+	})
+
 	t.Run("symbolic base ref", func(t *testing.T) {
 		runner := cleanupRunner("/workspace/gira")
 		delete(runner.errs, "git symbolic-ref --quiet refs/heads/main")
@@ -285,7 +365,7 @@ func TestLocalCleanupRefusesDirtyWorktreeUnmergedBranchAndNonFastForwardBase(t *
 
 	t.Run("remote base changed during apply", func(t *testing.T) {
 		runner := cleanupRunner("/workspace/gira")
-		runner.outputs["git rev-parse --verify refs/remotes/origin/main^{commit}"] = [][]byte{[]byte("dddddddddddddddddddddddddddddddddddddddd\n")}
+		runner.outputs["git rev-parse --verify "+cleanupRemoteBase+"^{commit}"] = [][]byte{[]byte("dddddddddddddddddddddddddddddddddddddddd\n")}
 		cleanup, _ := runLocalCleanup(repo, runner, false, true, cleanupDevPRStatus(), true)
 		if cleanup.Base.Status != "refused" || cleanup.Base.Reason != "remote_base_changed" {
 			t.Fatalf("remote changed base = %+v", cleanup.Base)

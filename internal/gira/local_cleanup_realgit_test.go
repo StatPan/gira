@@ -269,3 +269,198 @@ func TestLocalCleanupRealGitRefusesBaseFastForwardThatWouldOverwriteIgnoredFile(
 		t.Fatalf("ignored base file changed: %q err=%v", content, err)
 	}
 }
+
+func TestLocalCleanupRealGitIsolatedFetchPreservesDivergedBaseAndSymrefTracking(t *testing.T) {
+	root, clone, server, branch, oldHead := newCleanupGitRepo(t)
+	cleanupGit(t, clone, "commit", "--allow-empty", "-m", "local diverge")
+	localMain := cleanupGit(t, clone, "rev-parse", "refs/heads/main")
+	cleanupGit(t, clone, "config", "remote.origin.fetch", "+refs/heads/*:refs/heads/*")
+	cleanupGit(t, clone, "branch", "victim", oldHead)
+	cleanupGit(t, clone, "symbolic-ref", "refs/remotes/origin/main", "refs/heads/victim")
+	cleanupGit(t, server, "commit", "--allow-empty", "-m", "remote advance")
+	_ = root
+
+	cleanup, _ := runLocalCleanup(RepoRef{Owner: "demo", Name: "repo"}, cleanupGitRunner{dir: clone}, false, true, cleanupStatusFor(oldHead, branch), true)
+	if cleanup == nil || cleanup.Base.Status != "refused" || cleanup.Base.Reason != "non_fast_forward_base" {
+		t.Fatalf("diverged base cleanup = %+v", cleanup)
+	}
+	if got := cleanupGit(t, clone, "rev-parse", "refs/heads/main"); got != localMain {
+		t.Fatalf("diverged local base changed: got %s want %s", got, localMain)
+	}
+	if got := cleanupGit(t, clone, "rev-parse", "refs/heads/victim"); got != oldHead {
+		t.Fatalf("unrelated victim branch changed: got %s want %s", got, oldHead)
+	}
+	if target := cleanupGit(t, clone, "symbolic-ref", "refs/remotes/origin/main"); target != "refs/heads/victim" {
+		t.Fatalf("remote-tracking symbolic ref changed: %q", target)
+	}
+}
+
+func TestLocalCleanupRealGitRefusesHiddenIndexFlags(t *testing.T) {
+	for _, flag := range []string{"--assume-unchanged", "--skip-worktree"} {
+		t.Run(flag, func(t *testing.T) {
+			root := t.TempDir()
+			server := root + "/server"
+			clone := root + "/clone"
+			cleanupGit(t, root, "init", "-b", "main", server)
+			if err := os.WriteFile(server+"/file.txt", []byte("original\n"), 0600); err != nil {
+				t.Fatal(err)
+			}
+			cleanupGit(t, server, "add", "file.txt")
+			cleanupGit(t, server, "commit", "-m", "tracked file")
+			cleanupGit(t, root, "clone", server, clone)
+			head := cleanupGit(t, clone, "rev-parse", "HEAD")
+			cleanupGit(t, clone, "branch", cleanupTicketBranch)
+			worktree := root + "/wt"
+			cleanupGit(t, clone, "worktree", "add", worktree, cleanupTicketBranch)
+			cleanupGit(t, worktree, "update-index", flag, "file.txt")
+			if err := os.WriteFile(worktree+"/file.txt", []byte("modified-unsaved\n"), 0600); err != nil {
+				t.Fatal(err)
+			}
+
+			cleanup, _ := runLocalCleanup(RepoRef{Owner: "demo", Name: "repo"}, cleanupGitRunner{dir: clone}, false, true, cleanupStatusFor(head, cleanupTicketBranch), true)
+			if cleanup == nil || cleanup.Worktree.Status != "refused" || cleanup.Worktree.Reason != "hidden_index_flags" {
+				t.Fatalf("hidden flag cleanup = %+v", cleanup)
+			}
+			if cleanup.Branch.Status != "refused" || cleanup.Branch.Reason != "worktree_not_removed" {
+				t.Fatalf("hidden flag branch = %+v", cleanup.Branch)
+			}
+			if content, err := os.ReadFile(worktree + "/file.txt"); err != nil || string(content) != "modified-unsaved\n" {
+				t.Fatalf("hidden modified file lost: %q err=%v", content, err)
+			}
+			if _, err := os.Stat(worktree); err != nil {
+				t.Fatalf("hidden flag worktree removed: %v", err)
+			}
+		})
+	}
+}
+
+func TestLocalCleanupRealGitRefusesBranchReservedByActiveBisect(t *testing.T) {
+	root := t.TempDir()
+	server := root + "/server"
+	clone := root + "/clone"
+	cleanupGit(t, root, "init", "-b", "main", server)
+	cleanupGit(t, server, "commit", "--allow-empty", "-m", "one")
+	cleanupGit(t, server, "commit", "--allow-empty", "-m", "two")
+	cleanupGit(t, root, "clone", server, clone)
+	head := cleanupGit(t, clone, "rev-parse", "HEAD")
+	cleanupGit(t, clone, "branch", cleanupTicketBranch)
+	worktree := root + "/wt-bisect"
+	cleanupGit(t, clone, "worktree", "add", worktree, cleanupTicketBranch)
+	cleanupGit(t, worktree, "bisect", "start")
+	cleanupGit(t, worktree, "bisect", "bad", head)
+	cleanupGit(t, worktree, "bisect", "good", "HEAD~1")
+
+	cleanup, _ := runLocalCleanup(RepoRef{Owner: "demo", Name: "repo"}, cleanupGitRunner{dir: clone}, false, true, cleanupStatusFor(head, cleanupTicketBranch), true)
+	if cleanup == nil || cleanup.Branch.Status != "refused" || cleanup.Branch.Reason != "branch_reserved" {
+		t.Fatalf("bisect branch cleanup = %+v", cleanup)
+	}
+	if !cleanupGitOK(t, clone, "show-ref", "--verify", "--quiet", "refs/heads/"+cleanupTicketBranch) {
+		t.Fatalf("branch reserved by active bisect was deleted")
+	}
+	if _, err := os.Stat(worktree); err != nil {
+		t.Fatalf("bisect worktree was removed: %v", err)
+	}
+}
+
+func TestLocalCleanupRealGitRefusesBaseReservedByActiveBisect(t *testing.T) {
+	root := t.TempDir()
+	server := root + "/server"
+	clone := root + "/clone"
+	cleanupGit(t, root, "init", "-b", "main", server)
+	cleanupGit(t, server, "commit", "--allow-empty", "-m", "one")
+	cleanupGit(t, server, "commit", "--allow-empty", "-m", "two")
+	cleanupGit(t, root, "clone", server, clone)
+	head := cleanupGit(t, clone, "rev-parse", "HEAD")
+	cleanupGit(t, clone, "branch", cleanupTicketBranch)
+	cleanupGit(t, server, "commit", "--allow-empty", "-m", "remote advance")
+	localMain := cleanupGit(t, clone, "rev-parse", "refs/heads/main")
+	cleanupGit(t, clone, "bisect", "start")
+	cleanupGit(t, clone, "bisect", "bad", head)
+	cleanupGit(t, clone, "bisect", "good", "HEAD~1")
+
+	cleanup, _ := runLocalCleanup(RepoRef{Owner: "demo", Name: "repo"}, cleanupGitRunner{dir: clone}, false, true, cleanupStatusFor(head, cleanupTicketBranch), true)
+	if cleanup == nil || cleanup.Base.Status != "refused" || cleanup.Base.Reason != "base_reserved" {
+		t.Fatalf("bisect base cleanup = %+v", cleanup)
+	}
+	if got := cleanupGit(t, clone, "rev-parse", "refs/heads/main"); got != localMain {
+		t.Fatalf("bisect-reserved base changed: got %s want %s", got, localMain)
+	}
+}
+
+func TestLocalCleanupRealGitCurrentWorktreePathEndingInNewline(t *testing.T) {
+	root, clone, _, branch, head := newCleanupGitRepo(t)
+	worktree := root + "/wt\n"
+	cleanupGit(t, clone, "worktree", "add", worktree, branch)
+
+	cleanup, _ := runLocalCleanup(RepoRef{Owner: "demo", Name: "repo"}, cleanupGitRunner{dir: worktree}, false, true, cleanupStatusFor(head, branch), true)
+	if cleanup == nil || cleanup.Worktree.Status != "refused" || cleanup.Worktree.Reason != "current_worktree" {
+		t.Fatalf("newline current worktree cleanup = %+v", cleanup)
+	}
+	if cleanup.Branch.Status != "refused" || cleanup.Branch.Reason != "worktree_not_removed" {
+		t.Fatalf("newline current branch = %+v", cleanup.Branch)
+	}
+	if _, err := os.Stat(worktree); err != nil {
+		t.Fatalf("current newline worktree was removed: %v", err)
+	}
+	if !cleanupGitOK(t, clone, "show-ref", "--verify", "--quiet", "refs/heads/"+branch) {
+		t.Fatalf("current worktree branch was deleted")
+	}
+	if got := trimGitLineOutput([]byte("/path/with\nnewline\n")); got != "/path/with\nnewline" {
+		t.Fatalf("trimGitLineOutput = %q", got)
+	}
+}
+
+func TestLocalCleanupRealGitBaseBranchNameWithCollidingTag(t *testing.T) {
+	_, clone, server, branch, head := newCleanupGitRepo(t)
+	cleanupGit(t, clone, "tag", "main")
+	worktree := t.TempDir() + "/wt-tag"
+	cleanupGit(t, clone, "worktree", "add", worktree, branch)
+	cleanupGit(t, server, "commit", "--allow-empty", "-m", "remote advance")
+	remoteHead := cleanupGit(t, server, "rev-parse", "HEAD")
+
+	cleanup, _ := runLocalCleanup(RepoRef{Owner: "demo", Name: "repo"}, cleanupGitRunner{dir: clone}, false, true, cleanupStatusFor(head, branch), true)
+	if cleanup == nil || cleanup.Base.Status != "applied" {
+		t.Fatalf("tag collision base cleanup = %+v", cleanup)
+	}
+	if got := cleanupGit(t, clone, "rev-parse", "refs/heads/main"); got != remoteHead {
+		t.Fatalf("base main = %s, want %s", got, remoteHead)
+	}
+	if got := cleanupGit(t, clone, "rev-parse", "refs/tags/main"); got != head {
+		t.Fatalf("tag main changed: %s", got)
+	}
+}
+
+func TestLocalCleanupRealGitRefusesBaseWorktreeWithHiddenIndexFlags(t *testing.T) {
+	root := t.TempDir()
+	server := root + "/server"
+	clone := root + "/clone"
+	cleanupGit(t, root, "init", "-b", "main", server)
+	if err := os.WriteFile(server+"/file.txt", []byte("original\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	cleanupGit(t, server, "add", "file.txt")
+	cleanupGit(t, server, "commit", "-m", "tracked file")
+	cleanupGit(t, root, "clone", server, clone)
+	head := cleanupGit(t, clone, "rev-parse", "HEAD")
+	cleanupGit(t, clone, "branch", cleanupTicketBranch)
+	cleanupGit(t, clone, "update-index", "--assume-unchanged", "file.txt")
+	if err := os.WriteFile(clone+"/file.txt", []byte("local-hidden-change\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(server+"/file.txt", []byte("remote-update\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	cleanupGit(t, server, "add", "file.txt")
+	cleanupGit(t, server, "commit", "-m", "update tracked file")
+
+	cleanup, _ := runLocalCleanup(RepoRef{Owner: "demo", Name: "repo"}, cleanupGitRunner{dir: clone}, false, true, cleanupStatusFor(head, cleanupTicketBranch), true)
+	if cleanup == nil || cleanup.Base.Status != "refused" || cleanup.Base.Reason != "base_worktree_hidden_index_flags" {
+		t.Fatalf("hidden base index cleanup = %+v", cleanup)
+	}
+	if got := cleanupGit(t, clone, "rev-parse", "refs/heads/main"); got != head {
+		t.Fatalf("base advanced despite hidden index flags: %s", got)
+	}
+	if content, err := os.ReadFile(clone + "/file.txt"); err != nil || string(content) != "local-hidden-change\n" {
+		t.Fatalf("hidden base file changed: %q err=%v", content, err)
+	}
+}

@@ -3,6 +3,7 @@ package gira
 import (
 	"errors"
 	"fmt"
+	"os"
 	"os/exec"
 	"strings"
 )
@@ -107,6 +108,10 @@ func runLocalCleanup(repo RepoRef, runner CommandRunner, dryRun bool, merged boo
 	}
 	ticketOwners := localWorktreeOwners(records, ticketBranch)
 	baseOwners := localWorktreeOwners(records, baseBranch)
+	reservedBranches, reserveErr := localWorktreeReservedBranches(runner, records)
+	if reserveErr != nil {
+		return skipAll("worktree_state_unavailable")
+	}
 
 	// Branch preflight determines whether the local ticket branch is safe to
 	// delete and whether a clean linked worktree can be removed with it.
@@ -114,7 +119,10 @@ func runLocalCleanup(repo RepoRef, runner CommandRunner, dryRun bool, merged boo
 	branchDeleteEligible := false
 	branchTipSHA := ""
 	worktreeBlockReason := ""
-	if symbolic, symErr := localRefIsSymbolic(runner, "refs/heads/"+ticketBranch); symErr != nil {
+	if op, reserved := reservedBranches[ticketBranch]; reserved {
+		branchStep = WorkFinishLocalCleanupStep{Status: "refused", Reason: "branch_reserved", Target: ticketBranch, Detail: "ticket branch is reserved by active " + op}
+		worktreeBlockReason = "branch_reserved"
+	} else if symbolic, symErr := localRefIsSymbolic(runner, "refs/heads/"+ticketBranch); symErr != nil {
 		branchStep = WorkFinishLocalCleanupStep{Status: "failed", Reason: "symbolic_ref_check_failed", Target: ticketBranch, Detail: symErr.Error()}
 		worktreeBlockReason = "branch_lookup_failed"
 	} else if symbolic {
@@ -166,7 +174,7 @@ func runLocalCleanup(repo RepoRef, runner CommandRunner, dryRun bool, merged boo
 		case ownerIndex == 0:
 			worktreeStep.Status = "refused"
 			worktreeStep.Reason = "primary_worktree"
-		case owner.Path == currentWorktree:
+		case owner.Path == currentWorktree || localSameFilesystemPath(owner.Path, currentWorktree):
 			worktreeStep.Status = "refused"
 			worktreeStep.Reason = "current_worktree"
 		case owner.Locked:
@@ -184,6 +192,13 @@ func runLocalCleanup(repo RepoRef, runner CommandRunner, dryRun bool, merged boo
 			} else if reason := localWorktreeCleanlinessReason(string(statusOut)); reason != "" {
 				worktreeStep.Status = "refused"
 				worktreeStep.Reason = reason
+			} else if flagged, flagErr := localWorktreeHiddenIndexFlags(runner, owner.Path); flagErr != nil {
+				worktreeStep.Status = "failed"
+				worktreeStep.Reason = "worktree_index_unavailable"
+				worktreeStep.Detail = flagErr.Error()
+			} else if flagged {
+				worktreeStep.Status = "refused"
+				worktreeStep.Reason = "hidden_index_flags"
 			} else if dryRun {
 				worktreeStep.Status = "planned"
 				worktreeStep.Detail = "remove clean linked worktree " + owner.Path
@@ -197,6 +212,14 @@ func runLocalCleanup(repo RepoRef, runner CommandRunner, dryRun bool, merged boo
 				if len(currentOwners) != 1 || currentRecords[currentOwners[0]].Path != owner.Path {
 					worktreeStep.Status = "refused"
 					worktreeStep.Reason = "worktree_changed"
+				} else if nowReserved, nowErr := localWorktreeReservedBranches(runner, currentRecords); nowErr != nil {
+					worktreeStep.Status = "failed"
+					worktreeStep.Reason = "worktree_state_unavailable"
+					worktreeStep.Detail = nowErr.Error()
+				} else if op, reserved := nowReserved[ticketBranch]; reserved {
+					worktreeStep.Status = "refused"
+					worktreeStep.Reason = "branch_reserved"
+					worktreeStep.Detail = "ticket branch is reserved by active " + op
 				} else if _, err := runner.Run("git", "worktree", "remove", owner.Path); err != nil {
 					worktreeStep.Status = "failed"
 					worktreeStep.Reason = "worktree_remove_failed"
@@ -218,18 +241,25 @@ func runLocalCleanup(repo RepoRef, runner CommandRunner, dryRun bool, merged boo
 			branchStep.Detail = fmt.Sprintf("delete local branch %s at %s contained in merged PR head %s", ticketBranch, branchTipSHA, prHeadSHA)
 		} else if refreshed, refreshErr := runner.Run("git", "worktree", "list", "--porcelain", "-z"); refreshErr != nil {
 			branchStep = WorkFinishLocalCleanupStep{Status: "failed", Reason: "worktree_list_unavailable", Target: ticketBranch, Detail: refreshErr.Error()}
-		} else if len(localWorktreeOwners(parseLocalWorktreePorcelain(string(refreshed)), ticketBranch)) > 0 {
-			branchStep = WorkFinishLocalCleanupStep{Status: "refused", Reason: "branch_checked_out", Target: ticketBranch}
-		} else if symbolic, symErr := localRefIsSymbolic(runner, "refs/heads/"+ticketBranch); symErr != nil {
-			branchStep = WorkFinishLocalCleanupStep{Status: "failed", Reason: "symbolic_ref_check_failed", Target: ticketBranch, Detail: symErr.Error()}
-		} else if symbolic {
-			branchStep = WorkFinishLocalCleanupStep{Status: "refused", Reason: "symbolic_ticket_ref", Target: ticketBranch}
-		} else if _, err := runner.Run("git", "update-ref", "--no-deref", "-d", "refs/heads/"+ticketBranch, branchTipSHA); err != nil {
-			branchStep = WorkFinishLocalCleanupStep{Status: "failed", Reason: "branch_delete_failed", Target: ticketBranch, Detail: err.Error()}
 		} else {
-			branchStep = WorkFinishLocalCleanupStep{Status: "applied", Target: ticketBranch, Detail: fmt.Sprintf("deleted local branch %s at %s", ticketBranch, branchTipSHA)}
-			if _, cfgErr := runner.Run("git", "config", "--local", "--remove-section", "branch."+ticketBranch); cfgErr != nil && !strings.Contains(cfgErr.Error(), "no such section") {
-				branchStep.Detail += "; branch config cleanup failed: " + cfgErr.Error()
+			currentRecords := parseLocalWorktreePorcelain(string(refreshed))
+			if len(localWorktreeOwners(currentRecords, ticketBranch)) > 0 {
+				branchStep = WorkFinishLocalCleanupStep{Status: "refused", Reason: "branch_checked_out", Target: ticketBranch}
+			} else if nowReserved, nowErr := localWorktreeReservedBranches(runner, currentRecords); nowErr != nil {
+				branchStep = WorkFinishLocalCleanupStep{Status: "failed", Reason: "worktree_state_unavailable", Target: ticketBranch, Detail: nowErr.Error()}
+			} else if op, reserved := nowReserved[ticketBranch]; reserved {
+				branchStep = WorkFinishLocalCleanupStep{Status: "refused", Reason: "branch_reserved", Target: ticketBranch, Detail: "ticket branch is reserved by active " + op}
+			} else if symbolic, symErr := localRefIsSymbolic(runner, "refs/heads/"+ticketBranch); symErr != nil {
+				branchStep = WorkFinishLocalCleanupStep{Status: "failed", Reason: "symbolic_ref_check_failed", Target: ticketBranch, Detail: symErr.Error()}
+			} else if symbolic {
+				branchStep = WorkFinishLocalCleanupStep{Status: "refused", Reason: "symbolic_ticket_ref", Target: ticketBranch}
+			} else if _, err := runner.Run("git", "update-ref", "--no-deref", "-d", "refs/heads/"+ticketBranch, branchTipSHA); err != nil {
+				branchStep = WorkFinishLocalCleanupStep{Status: "failed", Reason: "branch_delete_failed", Target: ticketBranch, Detail: err.Error()}
+			} else {
+				branchStep = WorkFinishLocalCleanupStep{Status: "applied", Target: ticketBranch, Detail: fmt.Sprintf("deleted local branch %s at %s", ticketBranch, branchTipSHA)}
+				if _, cfgErr := runner.Run("git", "config", "--local", "--remove-section", "branch."+ticketBranch); cfgErr != nil && !strings.Contains(cfgErr.Error(), "no such section") {
+					branchStep.Detail += "; branch config cleanup failed: " + cfgErr.Error()
+				}
 			}
 		}
 	}
@@ -255,6 +285,8 @@ func runLocalCleanup(repo RepoRef, runner CommandRunner, dryRun bool, merged boo
 		baseStep = WorkFinishLocalCleanupStep{Status: "failed", Reason: "base_lookup_failed", Target: baseBranch, Detail: "local base SHA is not a full commit SHA"}
 	} else if len(baseOwners) > 1 {
 		baseStep = WorkFinishLocalCleanupStep{Status: "refused", Reason: "multiple_base_worktrees", Target: baseBranch}
+	} else if op, reserved := reservedBranches[baseBranch]; reserved {
+		baseStep = WorkFinishLocalCleanupStep{Status: "refused", Reason: "base_reserved", Target: baseBranch, Detail: "base branch is reserved by active " + op}
 	} else {
 		remoteBaseOut, remoteBaseErr := runner.Run("git", "ls-remote", "--exit-code", "--heads", "origin", "refs/heads/"+baseBranch)
 		remoteBaseSHA := parseLSRemoteHeadSHA(string(remoteBaseOut), "refs/heads/"+baseBranch)
@@ -289,6 +321,13 @@ func runLocalCleanup(repo RepoRef, runner CommandRunner, dryRun bool, merged boo
 					} else if dirty, ignored := parseWorktreePorcelainStatusZ(string(statusOut)); dirty {
 						baseStep.Status = "refused"
 						baseStep.Reason = "base_worktree_dirty"
+					} else if flagged, flagErr := localWorktreeHiddenIndexFlags(runner, baseOwner.Path); flagErr != nil {
+						baseStep.Status = "failed"
+						baseStep.Reason = "base_worktree_index_unavailable"
+						baseStep.Detail = flagErr.Error()
+					} else if flagged {
+						baseStep.Status = "refused"
+						baseStep.Reason = "base_worktree_hidden_index_flags"
 					} else {
 						baseIgnored = ignored
 					}
@@ -354,14 +393,13 @@ func runLocalCleanup(repo RepoRef, runner CommandRunner, dryRun bool, merged boo
 }
 
 func applyLocalBaseFastForward(runner CommandRunner, baseBranch string, localBaseSHA string, remoteBaseSHA string, baseOwner *localWorktreeRecord, step *WorkFinishLocalCleanupStep) WorkFinishLocalCleanupStep {
-	fetchRef := "refs/remotes/origin/" + baseBranch
-	if _, err := runner.Run("git", "fetch", "--no-write-fetch-head", "origin", "refs/heads/"+baseBranch+":"+fetchRef); err != nil {
+	if _, err := runner.Run("git", "fetch", "--no-write-fetch-head", "--no-tags", "--refmap=", "origin", "refs/heads/"+baseBranch); err != nil {
 		step.Status = "failed"
 		step.Reason = "fetch_failed"
 		step.Detail = err.Error()
 		return *step
 	}
-	fetchedOut, err := runner.Run("git", "rev-parse", "--verify", fetchRef+"^{commit}")
+	fetchedOut, err := runner.Run("git", "rev-parse", "--verify", remoteBaseSHA+"^{commit}")
 	if err != nil {
 		step.Status = "failed"
 		step.Reason = "fetch_failed"
@@ -410,27 +448,27 @@ func applyLocalBaseFastForward(runner CommandRunner, baseBranch string, localBas
 		step.Detail = err.Error()
 		return *step
 	}
-	nowOwners := localWorktreeOwners(parseLocalWorktreePorcelain(string(refreshed)), baseBranch)
+	refreshedRecords := parseLocalWorktreePorcelain(string(refreshed))
+	nowOwners := localWorktreeOwners(refreshedRecords, baseBranch)
 	if baseOwner != nil {
 		if len(nowOwners) != 1 {
 			step.Status = "refused"
 			step.Reason = "base_worktree_changed"
 			return *step
 		}
-		records := parseLocalWorktreePorcelain(string(refreshed))
-		if records[nowOwners[0]].Path != baseOwner.Path {
+		if refreshedRecords[nowOwners[0]].Path != baseOwner.Path {
 			step.Status = "refused"
 			step.Reason = "base_worktree_changed"
 			return *step
 		}
-		headOut, headErr := runner.Run("git", "-C", baseOwner.Path, "symbolic-ref", "--quiet", "--short", "HEAD")
+		headOut, headErr := runner.Run("git", "-C", baseOwner.Path, "symbolic-ref", "--quiet", "HEAD")
 		if headErr != nil {
 			step.Status = "failed"
 			step.Reason = "base_worktree_head_unavailable"
 			step.Detail = headErr.Error()
 			return *step
 		}
-		if strings.TrimSpace(string(headOut)) != baseBranch {
+		if trimGitLineOutput(headOut) != "refs/heads/"+baseBranch {
 			step.Status = "refused"
 			step.Reason = "base_worktree_changed"
 			return *step
@@ -446,6 +484,18 @@ func applyLocalBaseFastForward(runner CommandRunner, baseBranch string, localBas
 		if dirty {
 			step.Status = "refused"
 			step.Reason = "base_worktree_dirty"
+			return *step
+		}
+		flagged, flagErr := localWorktreeHiddenIndexFlags(runner, baseOwner.Path)
+		if flagErr != nil {
+			step.Status = "failed"
+			step.Reason = "base_worktree_index_unavailable"
+			step.Detail = flagErr.Error()
+			return *step
+		}
+		if flagged {
+			step.Status = "refused"
+			step.Reason = "base_worktree_hidden_index_flags"
 			return *step
 		}
 		if len(ignored) > 0 {
@@ -465,6 +515,19 @@ func applyLocalBaseFastForward(runner CommandRunner, baseBranch string, localBas
 	} else if len(nowOwners) != 0 {
 		step.Status = "refused"
 		step.Reason = "base_worktree_changed"
+		return *step
+	}
+	nowReserved, reserveErr := localWorktreeReservedBranches(runner, refreshedRecords)
+	if reserveErr != nil {
+		step.Status = "failed"
+		step.Reason = "worktree_state_unavailable"
+		step.Detail = reserveErr.Error()
+		return *step
+	}
+	if op, reserved := nowReserved[baseBranch]; reserved {
+		step.Status = "refused"
+		step.Reason = "base_reserved"
+		step.Detail = "base branch is reserved by active " + op
 		return *step
 	}
 	curOut, curErr := runner.Run("git", "rev-parse", "refs/heads/"+baseBranch)
@@ -596,6 +659,80 @@ func parseLSRemoteHeadSHA(output string, ref string) string {
 	return ""
 }
 
+func localWorktreeHiddenIndexFlags(runner CommandRunner, path string) (bool, error) {
+	out, err := runner.Run("git", "-C", path, "ls-files", "-v", "-z")
+	if err != nil {
+		return false, err
+	}
+	for _, record := range strings.Split(string(out), "\x00") {
+		if record == "" {
+			continue
+		}
+		if len(record) < 2 || record[0] != 'H' {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+func localWorktreeReservedBranches(runner CommandRunner, records []localWorktreeRecord) (map[string]string, error) {
+	reserved := map[string]string{}
+	for _, record := range records {
+		if record.Bare || record.Path == "" {
+			continue
+		}
+		out, err := runner.Run("git", "-C", record.Path, "rev-parse", "--path-format=absolute", "--git-path", "BISECT_START", "--git-path", "rebase-merge/head-name", "--git-path", "rebase-apply/head-name")
+		if err != nil {
+			return nil, err
+		}
+		lines := strings.Split(strings.TrimRight(string(out), "\r\n"), "\n")
+		if len(lines) != 3 {
+			return nil, fmt.Errorf("unexpected git-path output for worktree state (%d lines)", len(lines))
+		}
+		states := []struct {
+			operation string
+			path      string
+		}{
+			{"bisect", strings.TrimSuffix(lines[0], "\r")},
+			{"rebase", strings.TrimSuffix(lines[1], "\r")},
+			{"rebase", strings.TrimSuffix(lines[2], "\r")},
+		}
+		for _, state := range states {
+			data, readErr := os.ReadFile(state.path)
+			if readErr != nil {
+				if errors.Is(readErr, os.ErrNotExist) {
+					continue
+				}
+				return nil, readErr
+			}
+			branch := strings.TrimSpace(string(data))
+			branch = strings.TrimPrefix(branch, "refs/heads/")
+			if branch == "" || IsFullCommitSHA(branch) {
+				continue
+			}
+			if _, exists := reserved[branch]; !exists {
+				reserved[branch] = state.operation
+			}
+		}
+	}
+	return reserved, nil
+}
+
+func localSameFilesystemPath(left string, right string) bool {
+	if left == "" || right == "" {
+		return false
+	}
+	leftInfo, leftErr := os.Stat(left)
+	if leftErr != nil {
+		return false
+	}
+	rightInfo, rightErr := os.Stat(right)
+	if rightErr != nil {
+		return false
+	}
+	return os.SameFile(leftInfo, rightInfo)
+}
+
 func parseWorktreePorcelainStatusZ(output string) (bool, []string) {
 	dirty := false
 	ignored := []string{}
@@ -649,7 +786,14 @@ func localIgnoredConflict(runner CommandRunner, oldSHA string, newSHA string, ig
 }
 
 func trimGitLineOutput(output []byte) string {
-	return strings.TrimRight(string(output), "\r\n")
+	value := string(output)
+	if strings.HasSuffix(value, "\r\n") {
+		return value[:len(value)-2]
+	}
+	if strings.HasSuffix(value, "\n") {
+		return value[:len(value)-1]
+	}
+	return value
 }
 
 func localGitExitStatus(err error, status int) bool {

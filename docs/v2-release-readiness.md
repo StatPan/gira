@@ -21,8 +21,8 @@ The stable 2.0 contract is:
 | Area | Stable surface |
 | --- | --- |
 | Ticket lifecycle | `ticket new`, `ticket start`, `ticket pr`, `ticket status`, `ticket view`, `ticket review`, `ticket checks`, `ticket wait`, `ticket note`, `ticket self-review`, `ticket supersede`, and `ticket finish` over GitHub issue-backed work. |
-| Evidence-backed finish | `ticket-readiness/v1`, `pr-readiness/v1`, `finish-readiness/v1`, `finish-receipt/v1`, closing-link validation, checks/review blockers, label normalization, and drift audit evidence. |
-| Goal mode | `goal-status/v1`, `goal-next/v1`, `goal-plan/v1`, `goal-finish-readiness/v1`, and idempotent `goal-finish-receipt/v1` human-review handoff over child ticket graphs. |
+| Evidence-backed finish | `ticket-readiness/v1`, `pr-readiness/v1`, `finish-readiness/v2`, `finish-receipt/v2`, closing-link validation, checks/review blockers, label normalization, and drift audit evidence. |
+| Goal mode | `goal-status/v1`, `goal-next/v1`, `goal-plan/v1`, `goal-finish-readiness/v2`, and idempotent `goal-finish-receipt/v1` human-review handoff over child ticket graphs. |
 | Workspace health | `workspace-queues/v1` in `workspace status --json`, including agent-ready, review-needed, finish-ready, blocked, failed-check, and human-decision queues. |
 | Agent adapter boundary | Command capability metadata, schema-versioned JSON surfaces, and shared `gira-approval-plan/v1` dry-run approval evidence for matching apply commands. |
 | Distribution | One Go-built `gira` binary shipped through GitHub Releases, `install.sh`, npm/bun, PyPI/uv/pipx/pip, and Homebrew wrappers. |

@@ -8,6 +8,20 @@ Gira uses SemVer tags. The bump rule is in `docs/release-distribution.md` ("Vers
 
 ## v4.1.0 - 2026-12-21
 
+Changed output formats:
+
+- `finish-readiness/v1` moved to `finish-readiness/v2`: skipped and neutral
+  checks keep their own non-blocking states and are excluded from
+  `checks.passing`; zero reported checks with a verified no-required-checks
+  policy report `checks.status=not_required`, `checks.missing=false`, and
+  `checks.policy`. Consumers pinning the v1 `schema_version` must update and
+  read `checks.policy` for zero-check decisions.
+- `finish-receipt/v1` moved to `finish-receipt/v2`: the receipt mirrors the
+  readiness check-count/status and policy changes and includes sanitized
+  `local_cleanup` state when `--cleanup-local` is used. Consumers of receipt
+  JSON must accept v2; rendered issue-comment receipts remain readable and
+  legacy v1 comments stay recognized by goal finish evidence checks.
+
 Added:
 
 - `ticket finish --cleanup-local` opts in to local cleanup after verified merge:

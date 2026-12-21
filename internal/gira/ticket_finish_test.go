@@ -1008,7 +1008,7 @@ func TestFinishWorkDryRunReadySuggestsFinishApply(t *testing.T) {
 	if !result.Readiness.Ready || len(result.Readiness.Blockers) != 0 {
 		t.Fatalf("expected ready finish readiness report, got %+v", result.Readiness)
 	}
-	if result.Readiness.SchemaVersion != "finish-readiness/v1" || !result.Readiness.ClosingReference.Present || result.Readiness.Checks.Status != "passed" || result.Readiness.Review.Status != "approved" {
+	if result.Readiness.SchemaVersion != "finish-readiness/v2" || !result.Readiness.ClosingReference.Present || result.Readiness.Checks.Status != "passed" || result.Readiness.Review.Status != "approved" {
 		t.Fatalf("readiness evidence missing expected contract fields: %+v", result.Readiness)
 	}
 	if !result.LocalSync.Skipped || result.LocalSync.Reason != "local_sync_disabled" {
@@ -1020,7 +1020,7 @@ func TestFinishWorkDryRunReadySuggestsFinishApply(t *testing.T) {
 	if containsCall(runner.calls, "git remote get-url origin") {
 		t.Fatalf("default finish should not inspect local checkout for sync: %v", runner.calls)
 	}
-	if result.Receipt.SchemaVersion != "finish-receipt/v1" || !strings.Contains(result.Receipt.RenderedBody, "## Finish Receipt") || !finishActionStatus(result.Actions, "finish:receipt", "planned") {
+	if result.Receipt.SchemaVersion != "finish-receipt/v2" || !strings.Contains(result.Receipt.RenderedBody, "## Finish Receipt") || !finishActionStatus(result.Actions, "finish:receipt", "planned") {
 		t.Fatalf("expected dry-run finish receipt preview and planned action: receipt=%+v actions=%+v", result.Receipt, result.Actions)
 	}
 	if result.SchemaVersion != WorkFinishResultSchemaVersion || result.Approval == nil {

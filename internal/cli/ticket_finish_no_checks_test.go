@@ -23,7 +23,7 @@ func TestTicketFinishAllowNoChecksFlagPassesOption(t *testing.T) {
 			DryRun:        true,
 			AllowNoChecks: true,
 			Readiness: gira.WorkFinishReadinessReport{
-				SchemaVersion: "finish-readiness/v1",
+				SchemaVersion: "finish-readiness/v2",
 				Ready:         true,
 				Blockers:      []string{},
 				Checks: gira.WorkFinishReadinessChecks{

@@ -19,8 +19,8 @@ Local files/cache = configuration, bindings, and acceleration
 | --- | --- | --- | --- |
 | GitHub labels | `status:ready`, `status:in-progress`, `status:in-review`, `status:blocked`, `status:done`, `type:*`, `priority:*`, `area:*`, `agent:*`, optional `lane:*` | Small public taxonomy that humans can scan in GitHub. | GitHub issue labels. |
 | GitHub issue/PR state | Open or closed issue, linked PR, draft PR, merged PR, reviews, checks, milestones, assignees, comments. | Durable execution evidence. | GitHub issue, PR, check, review, milestone, and comment APIs. |
-| Gira computed JSON | `ticket_readiness`, `pr_readiness`, `finish-readiness/v1`, `workspace-queues/v1`, `queue-list/v1`, `queue-next/v1`, `queue-handoff/v1`, `queue-take/v1`, `goal-status/v2`, `goal-next/v2`, `config-storage-report/v1`, `blockers`, `reason_codes`, `next_action`, `next_step`, nullable `remaining_autonomous_work`. | High-cardinality operating state for agents, adapters, dashboards, and CLI decisions. | Recomputed from GitHub evidence and Gira config. |
-| Receipt/comment state | `finish-receipt/v1`, `goal-finish-receipt/v1`, supersede decision notes, worker handoff notes, progress notes. | Durable audit trail that explains why a transition or handoff happened. | GitHub issue or PR comments. |
+| Gira computed JSON | `ticket_readiness`, `pr_readiness`, `finish-readiness/v2`, `workspace-queues/v1`, `queue-list/v1`, `queue-next/v1`, `queue-handoff/v1`, `queue-take/v1`, `goal-status/v2`, `goal-next/v2`, `config-storage-report/v1`, `blockers`, `reason_codes`, `next_action`, `next_step`, nullable `remaining_autonomous_work`. | High-cardinality operating state for agents, adapters, dashboards, and CLI decisions. | Recomputed from GitHub evidence and Gira config. |
+| Receipt/comment state | `finish-receipt/v2`, `goal-finish-receipt/v1`, supersede decision notes, worker handoff notes, progress notes. | Durable audit trail that explains why a transition or handoff happened. | GitHub issue or PR comments. |
 | Local or global config | `.gira/config.yaml`, global repo registry, workspace registry, branch policy defaults, provider config pointers. | Operator configuration and repo/workspace selection. | Local files unless explicitly committed as repo-local contract. |
 | Local cache/state | Workspace status cache, API budget-friendly snapshots, recent command state, checkout path metadata. | Speed and ergonomics only. | Disposable local cache; never the authoritative workflow state. |
 | Adapter approval evidence | `gira-approval-plan/v1`, command capability metadata, planned actions, post-apply verification command. | Machine-readable approval boundary before a matching `--apply`. | Dry-run JSON output stored by the adapter or operator. |
@@ -62,7 +62,7 @@ Computed state is where Gira can be expressive without polluting GitHub labels.
 | --- | --- | --- |
 | `ticket-readiness/v1` | Issue body, labels, state, scope, acceptance criteria, policy. | `ticket status`, `workspace_queues`, worker handoff. |
 | `pr-readiness/v1` | Linked PR, draft state, checks, reviews, closing reference, branch binding. | `ticket review`, `ticket finish`, review queues. |
-| `finish-readiness/v1` | Ticket status, linked PR, checks, review, labels, branch trust, telemetry. | `ticket finish --dry-run`. |
+| `finish-readiness/v2` | Ticket status, linked PR, checks, review, labels, branch trust, telemetry. | `ticket finish --dry-run`. |
 | `workspace-queues/v1` | Workspace issue summaries plus targeted ticket status details. | Multi-repo operator queues and future UI dashboards. |
 | `queue-list/v1`, `queue-next/v1`, `queue-handoff/v1`, `queue-take/v1` | `workspace-queues/v1`, [`worker-handoff/v1`](worker-handoff-contract.md) readiness, and delegated ticket-start dry-runs. | CLI task selection, adapter handoff, and safe work start. |
 | `goal-status/v2`, `goal-next/v2`, `goal-plan/v2`, and `goal-finish-readiness/v2` | Goal issue, discovered child identities, child ticket state, PR evidence, receipts, and bounded acquisition failures. | Long-running agent delegation and stop decisions; incomplete identity/status evidence remains explicit and blocks selection or finish. |
@@ -80,7 +80,7 @@ name precise blockers such as `missing_linked_pr`, `checks_failed`,
 `human_review_handoff_present` without asking users to maintain those as labels.
 
 See [Finish Readiness Contract](finish-readiness-contract.md) for the public
-`finish-readiness/v1` and `finish-receipt/v1` field contract.
+`finish-readiness/v2` and `finish-receipt/v2` field contract.
 See [Worker Handoff Contract](worker-handoff-contract.md) for the public
 `worker-handoff/v1` field contract shared by ticket, queue, and goal handoff
 surfaces.

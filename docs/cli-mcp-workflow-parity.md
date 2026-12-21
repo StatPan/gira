@@ -32,7 +32,7 @@ This keeps agent ergonomics high without creating an MCP-only workflow model.
 | Read ticket context | MCP or CLI JSON | Both expose the same Gira state contract. |
 | Read queue selection | MCP or CLI JSON | MCP gives agents structured tool access; CLI remains canonical. |
 | Prepare handoff | MCP or CLI JSON | `worker-handoff/v1` should be identical in meaning. |
-| Inspect checks or finish blockers | MCP or CLI JSON | `finish-readiness/v1` and check blockers are evidence, not mutation. |
+| Inspect checks or finish blockers | MCP or CLI JSON | `finish-readiness/v2` and check blockers are evidence, not mutation. |
 | Preview a mutation | CLI `--dry-run --json` | Dry-run is approval evidence for a later apply. |
 | Apply a mutation | CLI `--apply` | MCP v1 intentionally does not expose apply. |
 | Unsupported MCP action | CLI fallback | Use the equivalent Gira command, not raw `gh` or ad hoc shell. |

@@ -42,7 +42,7 @@ func TestFinishGateOutcomes(t *testing.T) {
 			old := newWorkFinishResult
 			t.Cleanup(func() { newWorkFinishResult = old })
 			newWorkFinishResult = func(repo gira.RepoRef, issue int, dry bool, wait time.Duration, opts gira.WorkFinishOptions) (gira.WorkFinishResult, error) {
-				r := gira.WorkFinishResult{Repo: repo.FullName(), Issue: issue, PRNumber: 12, Merged: tc.merged, Blockers: tc.blockers, Readiness: gira.WorkFinishReadinessReport{SchemaVersion: "finish-readiness/v1", Ready: len(tc.blockers) == 0, Blockers: tc.blockers, PullRequest: gira.WorkFinishReadinessPullRequest{HeadSHA: "abc"}}}
+				r := gira.WorkFinishResult{Repo: repo.FullName(), Issue: issue, PRNumber: 12, Merged: tc.merged, Blockers: tc.blockers, Readiness: gira.WorkFinishReadinessReport{SchemaVersion: "finish-readiness/v2", Ready: len(tc.blockers) == 0, Blockers: tc.blockers, PullRequest: gira.WorkFinishReadinessPullRequest{HeadSHA: "abc"}}}
 				if len(tc.blockers) > 0 {
 					return r, errors.New("blocked")
 				}
@@ -123,7 +123,7 @@ func TestBlockedApplyHasNoExecution(t *testing.T) {
 	old := newWorkFinishResult
 	t.Cleanup(func() { newWorkFinishResult = old })
 	newWorkFinishResult = func(repo gira.RepoRef, issue int, dry bool, wait time.Duration, opts gira.WorkFinishOptions) (gira.WorkFinishResult, error) {
-		return gira.WorkFinishResult{Repo: repo.FullName(), Issue: issue, Readiness: gira.WorkFinishReadinessReport{SchemaVersion: "finish-readiness/v1", Ready: false, Blockers: []string{"missing_linked_pr"}}, Actions: []gira.WorkFinishAction{{Action: "linked_pr:inspect", Status: "done"}}}, nil
+		return gira.WorkFinishResult{Repo: repo.FullName(), Issue: issue, Readiness: gira.WorkFinishReadinessReport{SchemaVersion: "finish-readiness/v2", Ready: false, Blockers: []string{"missing_linked_pr"}}, Actions: []gira.WorkFinishAction{{Action: "linked_pr:inspect", Status: "done"}}}, nil
 	}
 	var out, stderr bytes.Buffer
 	if code := runTicketFinish([]string{"--repo", "owner/repo", "--ticket", "7", "--apply", "--json"}, &out, &stderr); code != 0 {

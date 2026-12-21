@@ -128,7 +128,7 @@ func TestExecuteMCPToolCLIParityRejectsRecursiveServe(t *testing.T) {
 }
 
 func TestExecuteMCPToolFinishPlanIsDryRunOnly(t *testing.T) {
-	runner := &mcpRunner{out: []byte(`{"schema_version":"finish-readiness/v1"}`)}
+	runner := &mcpRunner{out: []byte(`{"schema_version":"finish-readiness/v2"}`)}
 	_, toolErr := ExecuteMCPTool("gira_ticket_finish_plan", mcpArgs(map[string]any{"repo": "StatPan/gira", "ticket": 640}), runner)
 	if toolErr != nil {
 		t.Fatalf("ExecuteMCPTool error: %+v", toolErr)

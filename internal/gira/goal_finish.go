@@ -359,7 +359,7 @@ func goalFinishChildReceiptEvidence(repo RepoRef, child GoalStatusChild, runner 
 func parseGoalFinishChildReceiptComment(body string) goalFinishChildReceipt {
 	lower := strings.ToLower(body)
 	receipt := goalFinishChildReceipt{
-		Present: strings.Contains(lower, "finish receipt") || strings.Contains(lower, "finish-receipt/v1") || strings.Contains(lower, "ticket-finish-receipt/v1"),
+		Present: strings.Contains(lower, "finish receipt") || strings.Contains(lower, "finish-receipt/v1") || strings.Contains(lower, "finish-receipt/v2") || strings.Contains(lower, "ticket-finish-receipt/v1"),
 	}
 	if !receipt.Present {
 		return receipt

@@ -587,6 +587,7 @@ func TestStartWorkUsesFreshLabelsForStatusMutationAfterSecondRead(t *testing.T) 
 			issueKey: {
 				[]byte(`{"number":126,"title":"Work command","state":"open","labels":[{"name":"type:task"}]}`),
 				[]byte(`{"number":126,"title":"Work command","state":"open","labels":[{"name":"status:ready"}]}`),
+				[]byte(`{"number":126,"title":"Work command","state":"open","labels":[{"name":"status:ready"}]}`),
 			},
 		},
 		outputs: map[string][]byte{
@@ -616,6 +617,7 @@ func TestStartWorkUsesEmptyFreshLabelsAfterSecondReadClearsStatus(t *testing.T) 
 		queues: map[string][][]byte{
 			issueKey: {
 				[]byte(`{"number":126,"title":"Work command","state":"open","labels":[{"name":"status:ready"}]}`),
+				[]byte(`{"number":126,"title":"Work command","state":"open","labels":[]}`),
 				[]byte(`{"number":126,"title":"Work command","state":"open","labels":[]}`),
 			},
 		},
@@ -668,6 +670,32 @@ func TestStartWorkObservationRejectsClosedFreshSnapshotOnSecondRead(t *testing.T
 	for _, call := range runner.calls {
 		if strings.HasPrefix(call, "git checkout") || strings.Contains(call, "/labels") {
 			t.Fatalf("closed fresh snapshot mutated state: %v", runner.calls)
+		}
+	}
+}
+
+func TestStartWorkCurrentPathEnforcesFreshBlockerBeforeMutation(t *testing.T) {
+	configureManagedRequiredPolicyTest(t)
+	repo := RepoRef{Owner: "StatPan", Name: "gira"}
+	issueKey := "gh api repos/StatPan/gira/issues/126"
+	runner := &workRunner{
+		queues: map[string][][]byte{
+			issueKey: {
+				[]byte(`{"number":126,"title":"Work command","state":"open","labels":[{"name":"type:task"}]}`),
+				[]byte(`{"number":126,"title":"Work command","state":"open","labels":[{"name":"status:blocked"}]}`),
+			},
+		},
+		outputs: map[string][]byte{
+			"git branch --show-current": []byte("feature/fix\n"),
+		},
+	}
+	result, err := StartWorkWithOptions(repo, 126, WorkStartOptions{Branch: "current"}, runner)
+	if err == nil || !strings.Contains(err.Error(), "blocked") {
+		t.Fatalf("expected fresh blocker rejection, got result=%+v err=%v", result, err)
+	}
+	for _, call := range runner.calls {
+		if strings.HasPrefix(call, "git checkout") || strings.Contains(call, "/labels") || strings.Contains(call, " -X PATCH -f body=") {
+			t.Fatalf("current path mutated after fresh blocker: %v", runner.calls)
 		}
 	}
 }

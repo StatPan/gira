@@ -615,10 +615,19 @@ func StartWorkWithOptions(repo RepoRef, issueNumber int, options WorkStartOption
 	branchSource := strings.TrimSpace(base.WorkBranchSource)
 	statusLabels := append([]string{}, issue.Labels...)
 	validateFreshIssue := func(fresh devStartIssue) error {
+		if fresh.IsPR {
+			return fmt.Errorf("issue #%d resolves to a pull request", fresh.Number)
+		}
 		if !strings.EqualFold(fresh.State, "open") {
 			return fmt.Errorf("issue #%d is not open", fresh.Number)
 		}
 		statusLabels = append([]string{}, fresh.Labels...)
+		if hasTicketReadinessBlockedLabel(fresh.Labels) {
+			return fmt.Errorf("issue #%d is not ready for start: blocked; missing label status:ready; resolve blockers and set its status to status:ready before retrying", fresh.Number)
+		}
+		if !gate.declared && operationPolicy.RequiresManagedDelivery() && !strings.EqualFold(displayStatus(deriveStatus(fresh.Labels).managed), "In progress") && !hasReadyLabel(fresh.Labels) && !isStatuslessOpenIssue(fresh.State, fresh.Labels) {
+			return fmt.Errorf("issue #%d is not ready for start: missing label status:ready; resolve blockers and set its status to status:ready before retrying", fresh.Number)
+		}
 		if gate.declared {
 			freshMove, moveErr := gate.moveForIssue("start", fresh.Labels, fresh.State)
 			if moveErr != nil {
@@ -680,6 +689,18 @@ func StartWorkWithOptions(repo RepoRef, issueNumber int, options WorkStartOption
 	if err != nil {
 		if result.Preflight != nil && result.Preflight.Dirty {
 			result.NextStep = blockedWorkStartNextStep(repo.FullName(), issueNumber, result.Preflight)
+		} else {
+			result.NextStep = retryWorkStartNextStep(repo.FullName(), issueNumber)
+		}
+		return result, err
+	}
+	freshIssue, freshErr := fetchDevIssue(repo, issueNumber, runner)
+	if freshErr != nil {
+		return result, freshErr
+	}
+	if err := validateFreshIssue(freshIssue); err != nil {
+		if hasTicketReadinessBlockedLabel(freshIssue.Labels) {
+			result.NextStep = fmt.Sprintf("resolve blockers and set status:ready, then gira work start --repo %s --issue %d --dry-run", repo.FullName(), issueNumber)
 		} else {
 			result.NextStep = retryWorkStartNextStep(repo.FullName(), issueNumber)
 		}

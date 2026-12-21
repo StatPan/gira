@@ -6128,6 +6128,35 @@ func TestTicketWorkStartNextStepKeepsIssueWhenBranchContainsDigits(t *testing.T)
 	}
 }
 
+func TestTicketWorkStartNextStepPreservesAdoptFlag(t *testing.T) {
+	got := ticketWorkStartNextStep(gira.WorkStartResult{
+		Repo:     "StatPan/gira",
+		Issue:    33,
+		NextStep: "gira work start --repo StatPan/gira --issue 33 --adopt feature/example --apply",
+	})
+	want := "gira ticket start 33 --repo StatPan/gira --adopt feature/example --apply"
+	if got != want {
+		t.Fatalf("next step = %q, want %q", got, want)
+	}
+}
+
+func TestTicketStartAcceptsReplayWithAdoptFlagValue(t *testing.T) {
+	restore := newWorkStartResultWithOptions
+	t.Cleanup(func() { newWorkStartResultWithOptions = restore })
+	newWorkStartResultWithOptions = func(repo gira.RepoRef, issue int, options gira.WorkStartOptions) (gira.WorkStartResult, error) {
+		if repo.FullName() != "StatPan/gira" || issue != 33 || !options.DryRun || options.AdoptBranch != "feature/example" {
+			t.Fatalf("unexpected args repo=%s issue=%d options=%+v", repo.FullName(), issue, options)
+		}
+		return gira.WorkStartResult{Repo: repo.FullName(), Issue: issue, Branch: "feature/example", DryRun: true, NextStatus: "In progress"}, nil
+	}
+
+	var stdout, stderr bytes.Buffer
+	code := Run([]string{"ticket", "start", "33", "--repo", "StatPan/gira", "--adopt", "feature/example", "--dry-run", "--json"}, &stdout, &stderr)
+	if code != 0 {
+		t.Fatalf("exit code = %d, want 0; stderr: %s", code, stderr.String())
+	}
+}
+
 func TestTicketWorkStartNextStepPreservesEmbeddedCommandAndTicket(t *testing.T) {
 	got := ticketWorkStartNextStep(gira.WorkStartResult{
 		Repo:     "StatPan/gira",

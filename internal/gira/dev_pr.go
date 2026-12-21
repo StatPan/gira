@@ -1077,7 +1077,11 @@ func parseCombinedStatusPages(out []byte) (restCombinedStatus, bool) {
 	}
 	combined := restCombinedStatus{}
 	var totalCount *int
-	pageStates := []string{}
+	type combinedStatusPageState struct {
+		state  string
+		states []string
+	}
+	pageStates := []combinedStatusPageState{}
 	for _, pageRaw := range pageRaws {
 		pageTrim := bytes.TrimSpace(pageRaw)
 		if len(pageTrim) == 0 || pageTrim[0] != '{' {
@@ -1099,6 +1103,7 @@ func parseCombinedStatusPages(out []byte) (restCombinedStatus, bool) {
 		if json.Unmarshal(statusesTrim, &items) != nil {
 			return restCombinedStatus{}, false
 		}
+		itemStates := make([]string, 0, len(items))
 		for _, item := range items {
 			t := bytes.TrimSpace(item)
 			if len(t) == 0 || t[0] != '{' {
@@ -1110,8 +1115,10 @@ func parseCombinedStatusPages(out []byte) (restCombinedStatus, bool) {
 			if json.Unmarshal(t, &itemState) != nil {
 				return restCombinedStatus{}, false
 			}
-			switch strings.ToLower(strings.TrimSpace(itemState.State)) {
+			state := strings.ToLower(strings.TrimSpace(itemState.State))
+			switch state {
 			case "pending", "success", "failure", "error":
+				itemStates = append(itemStates, state)
 			default:
 				return restCombinedStatus{}, false
 			}
@@ -1142,10 +1149,10 @@ func parseCombinedStatusPages(out []byte) (restCombinedStatus, bool) {
 			state = strings.ToLower(strings.TrimSpace(state))
 			switch state {
 			case "pending", "success", "failure", "error":
+				pageStates = append(pageStates, combinedStatusPageState{state: state, states: itemStates})
 			default:
 				return restCombinedStatus{}, false
 			}
-			pageStates = append(pageStates, state)
 		}
 		var page restCombinedStatus
 		if json.Unmarshal(pageTrim, &page) != nil {
@@ -1156,11 +1163,27 @@ func parseCombinedStatusPages(out []byte) (restCombinedStatus, bool) {
 	if totalCount != nil && *totalCount != len(combined.Statuses) {
 		return restCombinedStatus{}, false
 	}
+	combinedStates := make([]string, 0, len(combined.Statuses))
+	for _, status := range combined.Statuses {
+		combinedStates = append(combinedStates, strings.ToLower(strings.TrimSpace(status.State)))
+	}
+	for _, page := range pageStates {
+		if !combinedStatusStateMatchesItems(page.state, page.states) && !combinedStatusStateMatchesItems(page.state, combinedStates) {
+			return restCombinedStatus{}, false
+		}
+	}
+	return combined, true
+}
+
+func combinedStatusStateMatchesItems(state string, states []string) bool {
+	if len(states) == 0 {
+		return state == "pending"
+	}
 	hasFailure := false
 	hasPending := false
-	allSuccess := len(combined.Statuses) > 0
-	for _, status := range combined.Statuses {
-		switch strings.ToLower(strings.TrimSpace(status.State)) {
+	allSuccess := true
+	for _, item := range states {
+		switch strings.ToLower(strings.TrimSpace(item)) {
 		case "failure", "error":
 			hasFailure = true
 			allSuccess = false
@@ -1172,25 +1195,13 @@ func parseCombinedStatusPages(out []byte) (restCombinedStatus, bool) {
 			allSuccess = false
 		}
 	}
-	if len(pageStates) > 0 {
-		matched := false
-		for _, state := range pageStates {
-			switch {
-			case len(combined.Statuses) == 0:
-				matched = matched || state == "pending"
-			case hasFailure:
-				matched = matched || state == "failure" || state == "error"
-			case hasPending:
-				matched = matched || state == "pending"
-			case allSuccess:
-				matched = matched || state == "success"
-			}
-		}
-		if !matched {
-			return restCombinedStatus{}, false
-		}
+	if hasFailure {
+		return state == "failure" || state == "error"
 	}
-	return combined, true
+	if hasPending {
+		return state == "pending"
+	}
+	return allSuccess && state == "success"
 }
 
 func restCommitStatusState(state string) (string, string) {

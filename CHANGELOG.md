@@ -8,6 +8,13 @@ Gira uses SemVer tags. The bump rule is in `docs/release-distribution.md` ("Vers
 
 Added:
 
+- `ticket finish --cleanup-local` opts in to local cleanup after verified merge:
+  remove the clean linked ticket worktree, delete the local ticket branch only
+  when its tip is contained in the merged PR head, and fast-forward the PR base
+  ref without checkout (updating a clean checked-out base worktree or the ref
+  directly). Dirty worktrees, unmerged local commits, and non-fast-forward or
+  dirty base worktrees are reported and refused without forcing; per-step
+  cleanup state is recorded in actions and the finish receipt (#1026).
 - `ticket finish` now allows PRs with zero reported checks when the PR base
   branch confirms no required checks are configured (both classic protection
   and all ruleset pages validly report none), records the `no_required_checks`

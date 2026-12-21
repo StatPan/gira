@@ -73,6 +73,17 @@ handoff path.
 - Run `gira ticket self-review --diff-summary --dry-run` before posting a self-review note.
 - Use `gira ticket checks` and `gira ticket wait` to distinguish pending from failed checks. Add `--detail` to see the Actions run, attempt, and current or failed step; failing checks also print the job URL, failed step name, and a bounded tail of that step's log (at most 12 lines and 2 KB, terminal escapes stripped); `ticket wait` adds this detail automatically when checks fail. Wait progress stays on stderr and does not change readiness. Skipped and neutral checks stay non-blocking and display as `skipped`/`neutral`. Both commands exit `1` when checks are failing or check evidence is unavailable, `8` when checks are still pending (including wait timeout), and `0` otherwise; exit `0` does not imply a linked PR or merge readiness. Completed reports keep the same JSON object shape on every exit code (`--json`; argument and context errors exit `2` before output).
 - Run `gira ticket finish --dry-run` before `--apply`; finish validates the linked PR, checks, review, base, labels, closing reference, and acceptance evidence.
+- `ticket finish --cleanup-local` opts in to local cleanup after a verified
+  merge. It plans in `--dry-run` and applies only after merge: removes the
+  clean linked ticket worktree, deletes the local ticket branch only when its
+  tip is contained in the merged PR head, and fast-forwards the PR base ref
+  without checkout where possible (a clean checked-out base worktree is
+  fast-forwarded in place; an unowned base ref is updated directly). It refuses
+  without forcing on a dirty worktree, unmerged local commits, non-fast-forward
+  base, or dirty base worktree, and records each step's state in the finish
+  receipt. The current worktree cannot be removed while finish runs inside it
+  (reported as `current_worktree`); run cleanup from the primary checkout to
+  remove the linked ticket worktree and branch.
 - When a PR reports zero checks, finish reads the PR base branch's classic branch protection and all pages of applicable rulesets. Both sources are always checked; a required check found in either source takes precedence over an error in the other. If both validly confirm no required status checks (including an unprotected branch or a plan without branch protection), zero checks is a normal `not_required` state and does not block finish; the confirmed policy is recorded in `checks.policy`, the finish receipt, and a `checks:policy` action. If required checks are configured but none reported, finish blocks with a message to push a commit or fix workflow triggers. If the policy lookup itself is uncertain or returns a malformed response, finish fails closed; after manually confirming that the PR needs no checks, rerun with `--allow-no-checks`. That attestation only covers zero reported checks under an unverified policy at that intake — it never bypasses configured required checks, failing, pending, or unavailable checks.
 
 Pass `--expect-head FULL_SHA` when finish must stay bound to a specific

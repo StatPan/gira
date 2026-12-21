@@ -52,7 +52,7 @@ The expected head is immutable for that invocation. Gira checks it at intake,
 after a checks refresh or Draft ready transition, immediately before merge,
 and in native merged-state readback. The merge request and rate-limit REST
 fallback use that same SHA. Drift or unavailable native reconciliation blocks
-issue closure, Jira completion, receipt posting, and local sync. This pins the
+issue closure, Jira completion, receipt posting, local sync, and local cleanup. This pins the
 PR head; it does not atomically pin the target base branch.
 
 `ticket finish` always expresses terminal merge intent; it is not a ready-only
@@ -260,6 +260,34 @@ recorded-review lane also rechecks the base binding and current receipt
 immediately before merge. GitHub's merge API does
 not expose a corresponding base-SHA precondition, so Gira retains its existing
 base checks without claiming that the base is atomic.
+
+## Local Cleanup
+
+`--cleanup-local` is an explicit opt-in for local repository cleanup after a
+verified merge (and is planned in `--dry-run`). It is independent of
+`--sync-local`; when both are supplied, `--cleanup-local` owns base sync and
+the old checkout-based sync is skipped. Cleanup runs only after the PR is
+verified merged and never forces:
+
+- **Worktree**: remove the ticket branch's linked worktree only when it is not
+  the current or primary worktree and `git status --porcelain` is clean. Dirty
+  worktrees are refused (`dirty_worktree`).
+- **Branch**: delete the local PR head branch only when its tip is an ancestor
+  of the merged PR head (`git merge-base --is-ancestor`) and the worktree no
+  longer holds it. Unmerged local commits are refused
+  (`unmerged_local_commits`) without removing the worktree, and deletion uses a
+  compare-and-swap ref update rather than a force delete.
+- **Base**: fast-forward the PR base branch to the remote base without
+  checkout. A clean worktree that has the base checked out is fast-forwarded in
+  place (`git -C PATH merge --ff-only`); an unowned local base ref is updated
+  directly after fetch when the old ref is an ancestor of the remote base.
+  Non-fast-forward divergence (`non_fast_forward_base`) and dirty base
+  worktrees (`base_worktree_dirty`) are refused; nothing is updated.
+
+Each step reports `planned`, `applied`, `skipped`, `refused`, or `failed` in
+`local_cleanup` (actions `local:cleanup_worktree`, `local:cleanup_branch`,
+`local:cleanup_base`) and in the finish receipt's `- Local cleanup:` line. The
+approval plan and dry-run next step preserve `--cleanup-local`.
 
 ## `finish-receipt/v1`
 

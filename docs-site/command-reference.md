@@ -2084,14 +2084,14 @@ Documented in: `README.md`, `docs-site/ticket-workflow.md`, `docs/dogfood.md`
 
 ## `ticket finish`
 
-Merge when allowed; draft needs preview; zero checks OK if none required; --allow-no-checks only for unknown policy.
+Merge when allowed; draft needs preview; zero checks OK if none required; cleanup opt-in.
 
 Discovery tier: `managed_delivery`.
 
 Usage:
 
 ```bash
-gira ticket finish [TICKET] --dry-run|--apply [--repo OWNER/REPO] [--expect-head FULL_SHA] [--sync-local] [--allow-no-checks]
+gira ticket finish [TICKET] --dry-run|--apply [--repo OWNER/REPO] [--expect-head FULL_SHA] [--sync-local] [--cleanup-local] [--allow-no-checks]
 ```
 
 Since: `v1.0.0`
@@ -2100,6 +2100,7 @@ Flags:
 
 - `--expect-head`: Require this full 40-character PR head SHA through refresh, merge, and native reconciliation; this pins the head, not the base.
 - `--sync-local`: Opt in to syncing the local PR base branch after finish.
+- `--cleanup-local`: Opt in to post-merge local cleanup: remove the clean linked ticket worktree, delete the merged ticket branch, and fast-forward the base ref without checkout. Refuses dirty, unmerged, or non-fast-forward states without forcing.
 - `--allow-no-checks`: Attest zero reported checks when required-check policy is unverified. Never bypasses required, failing, pending, or unavailable checks.
 - `--dry-run`: Preview finish gates and planned mutations without applying them.
 - `--apply`: Apply the ready transition or merge only after the current finish gates pass.
@@ -2123,6 +2124,12 @@ gira ticket finish 42 --expect-head 0123456789abcdef0123456789abcdef01234567 --d
 
 ```bash
 gira ticket finish 42 --allow-no-checks --dry-run
+```
+
+- Plan local worktree, branch, and base cleanup after finish
+
+```bash
+gira ticket finish 42 --cleanup-local --dry-run
 ```
 
 Documented in: `README.md`, `docs/finish-readiness-contract.md`, `docs-site/ticket-workflow.md`, `docs/dogfood.md`

@@ -42,8 +42,11 @@ gira ticket finish TICKET --repo OWNER/REPO --allow-no-checks --apply --json
 `--allow-no-checks` only applies to zero reported checks under an unverified
 policy. It is ignored with a warning when checks are reported, and it never
 bypasses configured required checks, failing checks, pending checks, or
-unavailable check evidence. The attestation is recorded in `checks.policy`
-and the finish receipt.
+unavailable check evidence. Attestation is effective only when the initial
+finish intake has zero reported checks and an unknown policy; it is not carried
+forward if refreshed evidence changes, and approval commands and next steps
+include the flag only when it was effective. The attestation is recorded in
+`checks.policy` and the finish receipt.
 
 The expected head is immutable for that invocation. Gira checks it at intake,
 after a checks refresh or Draft ready transition, immediately before merge,
@@ -208,23 +211,33 @@ proves convergence.
 ## Zero Reported Checks
 
 Checks are judged from the PR head. When zero checks are reported, finish reads
-the PR base branch's classic branch protection (`required_status_checks`) and
-applicable repository rulesets (`required_status_checks` rules):
+both the PR base branch's classic branch protection (`required_status_checks`)
+and all pages of applicable repository rulesets (`required_status_checks` rules).
+Both sources are always consulted; a requirement found in either source wins
+over an error or malformed response from the other:
 
-- Confirmed none (unprotected branch 404, plan without branch protection 403
-  upgrade response, or empty required status checks in protection and rulesets):
-  remove the `checks` blocker, report `checks.status=not_required`, and record
+- Confirmed none (both sources validly report no required status checks: an
+  unprotected branch with the explicit "Branch not protected" 404, a plan
+  without branch protection 403 upgrade response, or valid empty protection and
+  ruleset required-check lists): remove the `checks` blocker, report
+  `checks.status=not_required`, and record
   `checks.policy.state=no_required_checks`.
 - Required checks configured but none reported: keep the `checks` blocker and
   report `checks.policy.state=required_checks` with the required names; next
   step says to push a commit or fix workflow triggers. `--allow-no-checks`
   cannot bypass this.
-- Lookup uncertain (network/5xx/other permission error, invalid response, or
+- Lookup uncertain (network/5xx/other permission error including a generic 404,
+  invalid or null/missing structural fields, invalid rule parameters, or a
   missing base ref): fail closed with `checks.policy.state=unknown` and a stable
-  reason. `--allow-no-checks` may attest the zero-check state in this case only.
+  reason. A malformed or failed response is never treated as "none required".
+  `--allow-no-checks` may attest the zero-check state in this case only, for
+  that finish intake.
 
 Failing, pending, or unavailable check evidence always blocks, regardless of
-`--allow-no-checks`.
+`--allow-no-checks`. Incomplete check-run or combined-status payloads and a
+missing `statusCheckRollup` field are treated as unavailable check evidence,
+not as zero checks. The finished receipt records the resolved policy and
+`attested=true` when an unknown policy was explicitly attested.
 
 When several PRs contain a closing reference, Gira resolves them conservatively:
 

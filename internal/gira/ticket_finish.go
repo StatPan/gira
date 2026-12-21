@@ -239,7 +239,6 @@ func FinishWorkWithOptions(repo RepoRef, issueNumber int, dryRun bool, wait time
 		DryRun:        dryRun,
 		Wait:          wait.String(),
 		SyncLocal:     options.SyncLocal,
-		AllowNoChecks: options.AllowNoChecks,
 		Actions:       []WorkFinishAction{},
 		Blockers:      []string{},
 		Warnings:      []string{},
@@ -280,6 +279,10 @@ func FinishWorkWithOptions(repo RepoRef, issueNumber int, dryRun bool, wait time
 		return result, err
 	}
 	applyFinishNoChecksAttestation(&status, options.AllowNoChecks)
+	attestationAuthorized := status.ChecksPolicy != nil && status.ChecksPolicy.Attested
+	if attestationAuthorized {
+		result.AllowNoChecks = true
+	}
 	if options.AllowNoChecks {
 		if warning := finishAllowNoChecksIgnoredWarning(status); warning != "" {
 			result.Warnings = append(result.Warnings, warning)
@@ -419,7 +422,7 @@ func FinishWorkWithOptions(repo RepoRef, issueNumber int, dryRun bool, wait time
 			result.Blockers = mergeBlockers(status.Blockers)
 			result.Blockers = appendUniqueStrings(result.Blockers, jiraDone.Blockers...)
 			appendJiraDoneBlockedAction(&result, jiraDone)
-			result.NextStep = fmt.Sprintf("%s; then rerun --dry-run before merge", workFinishCommand(repo, issueNumber, options.ExpectedHeadSHA, "--apply"))
+			result.NextStep = fmt.Sprintf("%s; then rerun --dry-run before merge", workFinishCommandWithOptions(repo, issueNumber, options.ExpectedHeadSHA, "--apply", result.AllowNoChecks))
 			return finishWithStatus(repo, issueNumber, runner, result, &status, nil)
 		}
 		if _, err := runner.Run("gh", "pr", "ready", fmt.Sprintf("%d", status.PRNumber), "--repo", repo.FullName()); err != nil {
@@ -433,7 +436,7 @@ func FinishWorkWithOptions(repo RepoRef, issueNumber int, dryRun bool, wait time
 			}
 			return result, err
 		}
-		applyFinishNoChecksAttestation(&status, options.AllowNoChecks)
+		applyFinishNoChecksAttestation(&status, attestationAuthorized)
 		result.PRState = status.State
 		if result.HeadConstraint != nil {
 			result.HeadConstraint.ObservedAfterReadySHA = strings.TrimSpace(status.HeadSHA)
@@ -445,7 +448,7 @@ func FinishWorkWithOptions(repo RepoRef, issueNumber int, dryRun bool, wait time
 		}
 		result.Blockers = mergeBlockers(status.Blockers)
 		result.LocalSync = WorkFinishLocalSync{Skipped: true, Reason: "ready_transition_only"}
-		nextStep := workFinishCommand(repo, issueNumber, options.ExpectedHeadSHA, "--dry-run")
+		nextStep := workFinishCommandWithOptions(repo, issueNumber, options.ExpectedHeadSHA, "--dry-run", result.AllowNoChecks)
 		result.NextStep = nextStep
 		report, reportErr := finishWithStatus(repo, issueNumber, runner, result, &status, nil)
 		setWorkFinishNextStep(&report, nextStep)
@@ -462,7 +465,7 @@ func FinishWorkWithOptions(repo RepoRef, issueNumber int, dryRun bool, wait time
 			if err != nil {
 				return result, err
 			}
-			applyFinishNoChecksAttestation(&status, options.AllowNoChecks)
+			applyFinishNoChecksAttestation(&status, attestationAuthorized)
 			if result.HeadConstraint != nil {
 				result.HeadConstraint.ObservedPreMergeHeadSHA = strings.TrimSpace(status.HeadSHA)
 				if blocker, reason := validateFinishHeadIdentity(repo, issueNumber, expectedHeadSHA, initialStatus, status, "after checks refresh"); reason != "" {
@@ -535,7 +538,7 @@ func FinishWorkWithOptions(repo RepoRef, issueNumber int, dryRun bool, wait time
 		if jiraDone.Enabled {
 			result.Blockers = appendUniqueStrings(result.Blockers, "unmerged_pr")
 			appendJiraDoneBlockedAction(&result, jiraDone)
-			result.NextStep = workFinishCommand(repo, issueNumber, options.ExpectedHeadSHA, "--apply")
+			result.NextStep = workFinishCommandWithOptions(repo, issueNumber, options.ExpectedHeadSHA, "--apply", result.AllowNoChecks)
 		}
 		return finishWithLocalSync(repo, issueNumber, runner, result, true, &status, &status, options)
 	}
@@ -543,7 +546,7 @@ func FinishWorkWithOptions(repo RepoRef, issueNumber int, dryRun bool, wait time
 	if expectedHeadSHA != "" && policy.Value != FinishReviewPolicyRecordedIndependent {
 		fresh, refreshErr := DevPRStatus(repo, issueNumber, runner)
 		if refreshErr == nil {
-			applyFinishNoChecksAttestation(&fresh, options.AllowNoChecks)
+			applyFinishNoChecksAttestation(&fresh, attestationAuthorized)
 		}
 		if refreshErr != nil {
 			result.HeadConstraint.State = "reconciliation_failed"
@@ -600,7 +603,7 @@ func FinishWorkWithOptions(repo RepoRef, issueNumber int, dryRun bool, wait time
 	}
 	nativeMergedVerified := false
 	if policy.Value == FinishReviewPolicyRecordedIndependent {
-		if err := finishRecordedReviewMerge(repo, issueNumber, status, policy, result.HeadConstraint.ExpectedHeadSHA, runner, &result); err != nil {
+		if err := finishRecordedReviewMerge(repo, issueNumber, status, policy, result.HeadConstraint.ExpectedHeadSHA, runner, &result, attestationAuthorized); err != nil {
 			var requestErr *finishMergeRequestError
 			if errors.As(err, &requestErr) {
 				current, verified, reconcileErr := reconcileFinishMergeRequestFailure(repo, issueNumber, initialStatus, result.HeadConstraint.ExpectedHeadSHA, status, runner, &result, err)
@@ -914,30 +917,29 @@ func finishHeadMismatchNextStep(repo RepoRef, issueNumber int, evidence *WorkFin
 }
 
 func workFinishCommand(repo RepoRef, issueNumber int, expectedHeadSHA string, mode string) string {
-	command := fmt.Sprintf("gira ticket finish --repo %s --ticket %d", repo.FullName(), issueNumber)
-	if expectedHeadSHA != "" {
-		command += " --expect-head " + expectedHeadSHA
-	}
-	if strings.TrimSpace(mode) != "" {
-		command += " " + strings.TrimSpace(mode)
-	}
-	return command
+	return workFinishCommandWithOptions(repo, issueNumber, expectedHeadSHA, mode, false)
 }
 
 func workFinishCommandWithNoChecks(repo RepoRef, issueNumber int, expectedHeadSHA string, mode string) string {
+	return workFinishCommandWithOptions(repo, issueNumber, expectedHeadSHA, mode, true)
+}
+
+func workFinishCommandWithOptions(repo RepoRef, issueNumber int, expectedHeadSHA string, mode string, allowNoChecks bool) string {
 	command := fmt.Sprintf("gira ticket finish --repo %s --ticket %d", repo.FullName(), issueNumber)
 	if expectedHeadSHA != "" {
 		command += " --expect-head " + expectedHeadSHA
 	}
-	command += " --allow-no-checks"
+	if allowNoChecks {
+		command += " --allow-no-checks"
+	}
 	if strings.TrimSpace(mode) != "" {
 		command += " " + strings.TrimSpace(mode)
 	}
 	return command
 }
 
-func finishRecordedReviewMerge(repo RepoRef, issueNumber int, status DevPRStatusResult, policy FinishReviewPolicy, expectedHeadSHA string, runner CommandRunner, result *WorkFinishResult) error {
-	if err := revalidateRecordedReviewBeforeMerge(repo, issueNumber, status, policy, runner); err != nil {
+func finishRecordedReviewMerge(repo RepoRef, issueNumber int, status DevPRStatusResult, policy FinishReviewPolicy, expectedHeadSHA string, runner CommandRunner, result *WorkFinishResult, allowNoChecks bool) error {
+	if err := revalidateRecordedReviewBeforeMerge(repo, issueNumber, status, policy, runner, allowNoChecks); err != nil {
 		return fmt.Errorf("recorded review revalidation failed: %w", err)
 	}
 	if result != nil && result.HeadConstraint != nil {
@@ -946,11 +948,12 @@ func finishRecordedReviewMerge(repo RepoRef, issueNumber int, status DevPRStatus
 	return finishMergePR(repo, status, runner, result, expectedHeadSHA)
 }
 
-func revalidateRecordedReviewBeforeMerge(repo RepoRef, issueNumber int, reviewed DevPRStatusResult, reviewedPolicy FinishReviewPolicy, runner CommandRunner) error {
+func revalidateRecordedReviewBeforeMerge(repo RepoRef, issueNumber int, reviewed DevPRStatusResult, reviewedPolicy FinishReviewPolicy, runner CommandRunner, allowNoChecks bool) error {
 	fresh, err := DevPRStatus(repo, issueNumber, runner)
 	if err != nil {
 		return fmt.Errorf("refresh PR metadata: %w", err)
 	}
+	applyFinishNoChecksAttestation(&fresh, allowNoChecks)
 	if fresh.PRNumber != reviewed.PRNumber || !strings.EqualFold(strings.TrimSpace(fresh.State), "OPEN") || fresh.IsDraft || !fresh.ClosingReference || !fresh.Binding.Trusted ||
 		!strings.EqualFold(strings.TrimSpace(fresh.HeadSHA), strings.TrimSpace(reviewed.HeadSHA)) ||
 		!strings.EqualFold(strings.TrimSpace(fresh.BaseSHA), strings.TrimSpace(reviewed.BaseSHA)) ||
@@ -1239,7 +1242,7 @@ func finishWithLocalSync(repo RepoRef, issueNumber int, runner CommandRunner, re
 	}
 	report, err := finishWithStatus(repo, issueNumber, runner, result, knownPRStatus, nil)
 	if report.DryRun && mergePlanned && !report.AlreadyDone && len(report.Blockers) == 0 {
-		setWorkFinishNextStep(&report, workFinishCommand(repo, issueNumber, options.ExpectedHeadSHA, "--apply"))
+		setWorkFinishNextStep(&report, workFinishCommandWithOptions(repo, issueNumber, options.ExpectedHeadSHA, "--apply", report.AllowNoChecks))
 	}
 	return report, err
 }
@@ -1435,7 +1438,7 @@ func finishWithStatus(repo RepoRef, issueNumber int, runner CommandRunner, resul
 				if result.HeadConstraint != nil && result.HeadConstraint.ExpectedSource == "caller" {
 					expectedHeadSHA = result.HeadConstraint.ExpectedHeadSHA
 				}
-				result.NextStep = workFinishCommand(repo, issueNumber, expectedHeadSHA, "--apply")
+				result.NextStep = workFinishCommandWithOptions(repo, issueNumber, expectedHeadSHA, "--apply", result.AllowNoChecks)
 				result.FinalStatus.NextStep = result.NextStep
 			} else {
 				result.NextStep = status.NextStep

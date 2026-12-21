@@ -2084,7 +2084,7 @@ Documented in: `README.md`, `docs-site/ticket-workflow.md`, `docs/dogfood.md`
 
 ## `ticket finish`
 
-Merge when allowed; draft needs a new preview; zero checks OK with no required checks or --allow-no-checks.
+Merge when allowed; draft needs preview; zero checks OK if none required; --allow-no-checks only for unknown policy.
 
 Discovery tier: `managed_delivery`.
 
@@ -2100,7 +2100,7 @@ Flags:
 
 - `--expect-head`: Require this full 40-character PR head SHA through refresh, merge, and native reconciliation; this pins the head, not the base.
 - `--sync-local`: Opt in to syncing the local PR base branch after finish.
-- `--allow-no-checks`: Allow finish when zero checks are reported and the base branch required-check policy could not be verified. Never bypasses configured required checks, failing, pending, or unavailable checks.
+- `--allow-no-checks`: Attest zero reported checks when required-check policy is unverified. Never bypasses required, failing, pending, or unavailable checks.
 - `--dry-run`: Preview finish gates and planned mutations without applying them.
 - `--apply`: Apply the ready transition or merge only after the current finish gates pass.
 - `--json`: Emit the structured finish result and machine-readable receipt.

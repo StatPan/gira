@@ -29,7 +29,7 @@ func TestFinishWorkZeroChecksConfirmedNoRequiredIsReady(t *testing.T) {
 	useFinishReviewPolicy(t, FinishReviewPolicyRequired)
 	repo := RepoRef{Owner: "StatPan", Name: "gira"}
 	runner := finishZeroChecksRunner(finishZeroChecksPRList("OPEN", false, "APPROVED"), map[string][][]byte{
-		policyRulesKey: {[]byte(`[]`)},
+		policyRulesKey: {[]byte(`[[]]`)},
 	}, map[string]error{
 		policyProtectKey: fmt.Errorf("gh: Branch not protected (HTTP 404)"),
 	})
@@ -206,7 +206,7 @@ func TestFinishWorkApplyZeroChecksRecordsPolicyInReceipt(t *testing.T) {
 	}{
 		{
 			name:       "confirmed no required checks",
-			extra:      map[string][][]byte{policyRulesKey: {[]byte(`[]`), []byte(`[]`)}},
+			extra:      map[string][][]byte{policyRulesKey: {[]byte(`[[]]`), []byte(`[[]]`)}},
 			errs:       map[string]error{policyProtectKey: fmt.Errorf("gh: Branch not protected (HTTP 404)")},
 			wantPolicy: "no_required_checks",
 			wantSuffix: "policy=no_required_checks",
@@ -260,5 +260,82 @@ func TestFinishWorkApplyZeroChecksRecordsPolicyInReceipt(t *testing.T) {
 				t.Fatalf("receipt comment with policy evidence was not posted: %v", runner.calls)
 			}
 		})
+	}
+}
+
+func TestFinishAllowNoChecksIgnoredOnReportedChecksIsNotRetained(t *testing.T) {
+	useFinishReviewPolicy(t, FinishReviewPolicyRequired)
+	repo := RepoRef{Owner: "StatPan", Name: "gira"}
+	passing := finishHeadPRListOnBase(finishExpectedHeadSHA, "OPEN", false, "COMPLETED", "main")
+	runner := finishZeroChecksRunner(passing, nil, nil)
+	result, err := FinishWorkWithOptions(repo, 219, true, 0, WorkFinishOptions{AllowNoChecks: true}, runner)
+	if err != nil {
+		t.Fatalf("FinishWorkWithOptions error: %v", err)
+	}
+	if !result.Readiness.Ready || len(result.Blockers) != 0 {
+		t.Fatalf("passing checks must be finish-ready: %+v", result.Readiness)
+	}
+	if result.AllowNoChecks {
+		t.Fatalf("ignored --allow-no-checks must not be retained as effective attestation: %+v", result)
+	}
+	if !containsString(result.Warnings, "--allow-no-checks ignored: PR reports checks; the flag only applies when zero checks are reported") {
+		t.Fatalf("missing ignored-flag warning: %+v", result.Warnings)
+	}
+	if result.Approval == nil || strings.Contains(result.Approval.ApplyCommand, "--allow-no-checks") || strings.Contains(result.Approval.DryRunCommand, "--allow-no-checks") {
+		t.Fatalf("approval must omit ignored flag: %+v", result.Approval)
+	}
+	if strings.Contains(result.NextStep, "--allow-no-checks") || strings.Contains(result.Readiness.NextStep, "--allow-no-checks") || strings.Contains(result.Receipt.FinalState.NextStep, "--allow-no-checks") {
+		t.Fatalf("next steps must omit ignored flag: top=%q readiness=%q receipt=%q", result.NextStep, result.Readiness.NextStep, result.Receipt.FinalState.NextStep)
+	}
+	if finishActionStatus(result.Actions, "checks:attest_no_checks", "observed") {
+		t.Fatalf("ignored flag must not record attestation evidence: %+v", result.Actions)
+	}
+}
+
+func TestFinishRequestedAllowNoChecksDoesNotActivateWhenEvidenceChangesToUnknown(t *testing.T) {
+	useFinishReviewPolicy(t, FinishReviewPolicyRequired)
+	repo := RepoRef{Owner: "StatPan", Name: "gira"}
+	passing := finishHeadPRListOnBase(finishExpectedHeadSHA, "OPEN", false, "COMPLETED", "main")
+	unknownZero := finishZeroChecksPRList("OPEN", false, "APPROVED")
+	runner := finishZeroChecksRunner(passing, map[string][][]byte{
+		policyRulesKey: {[]byte(`[[]]`)},
+	}, map[string]error{
+		policyProtectKey: fmt.Errorf("gh: Server Error (HTTP 503)"),
+	})
+	runner.outputs[finishPRListKey] = [][]byte{passing, unknownZero}
+	result, err := FinishWorkWithOptions(repo, 219, false, 0, WorkFinishOptions{ExpectedHeadSHA: finishExpectedHeadSHA, AllowNoChecks: true}, runner)
+	if err == nil || !strings.Contains(err.Error(), "checks") {
+		t.Fatalf("expected pre-merge refresh to block on fresh unknown zero checks, got %v; result=%+v calls=%v", err, result, runner.calls)
+	}
+	if containsCall(runner.calls, "gh pr merge 220 --repo StatPan/gira --squash --delete-branch --match-head-commit "+finishExpectedHeadSHA) {
+		t.Fatalf("fresh unknown zero checks must not merge: %v", runner.calls)
+	}
+	if result.AllowNoChecks {
+		t.Fatalf("requested flag must not become effective after initial intake rejected it: %+v", result)
+	}
+	if !containsString(result.Warnings, "--allow-no-checks ignored: PR reports checks; the flag only applies when zero checks are reported") {
+		t.Fatalf("expected intake ignored warning: %+v", result.Warnings)
+	}
+}
+
+func TestFinishAttestedZeroChecksDryRunNextStepsCarryAllowNoChecks(t *testing.T) {
+	useFinishReviewPolicy(t, FinishReviewPolicyRequired)
+	repo := RepoRef{Owner: "StatPan", Name: "gira"}
+	runner := finishZeroChecksRunner(finishZeroChecksPRList("OPEN", false, "APPROVED"), map[string][][]byte{
+		policyRulesKey: {[]byte(`[[]]`)},
+	}, map[string]error{policyProtectKey: fmt.Errorf("gh: Server Error (HTTP 503)")})
+	result, err := FinishWorkWithOptions(repo, 219, true, 0, WorkFinishOptions{AllowNoChecks: true}, runner)
+	if err != nil {
+		t.Fatalf("FinishWorkWithOptions error: %v", err)
+	}
+	if !result.Readiness.Ready || !result.AllowNoChecks {
+		t.Fatalf("attested zero checks must be ready: %+v", result.Readiness)
+	}
+	wantNext := "gira ticket finish --repo StatPan/gira --ticket 219 --allow-no-checks --apply"
+	if result.NextStep != wantNext || result.Readiness.NextStep != wantNext || result.Receipt.FinalState.NextStep != wantNext {
+		t.Fatalf("next steps = top=%q readiness=%q receipt=%q, want %q", result.NextStep, result.Readiness.NextStep, result.Receipt.FinalState.NextStep, wantNext)
+	}
+	if result.Approval == nil || result.Approval.ApplyCommand != "gira ticket finish 219 --repo StatPan/gira --allow-no-checks --apply" {
+		t.Fatalf("approval = %+v", result.Approval)
 	}
 }

@@ -1,8 +1,10 @@
 package gira
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
+	"net/url"
 	"os"
 	"regexp"
 	"sort"
@@ -294,12 +296,56 @@ func devPRStatusGraphQLFallback(repo RepoRef, issueNumber int, bindingPolicy dev
 		return DevPRStatusResult{Repo: repo.FullName(), Issue: issueNumber, Blockers: []string{"missing_linked_pr"}}, nil
 	}
 	result := devPRStatusFromSummary(repo, issueNumber, selected, bindingPolicy)
+	rollupValid := graphQLStatusRollupValidByNumber(out, prs)
+	if ok := rollupValid[selected.Number]; !ok {
+		result.Checks = nil
+		result.ChecksUnavailable = true
+		result.Blockers = appendUniqueStrings(removeString(result.Blockers, "checks_pending"), "checks")
+	}
 	if ambiguity != nil {
 		result.Binding = *ambiguity
 		result.Blockers = appendUniqueStrings(result.Blockers, ambiguity.Blockers...)
 	}
 	result.Ready = len(result.Blockers) == 0
 	return result, nil
+}
+
+func graphQLStatusRollupValidByNumber(out []byte, prs []prSummary) map[int]bool {
+	valid := map[int]bool{}
+	var rows []map[string]json.RawMessage
+	if json.Unmarshal(out, &rows) != nil {
+		return valid
+	}
+	for index, row := range rows {
+		if index >= len(prs) || prs[index].Number <= 0 {
+			continue
+		}
+		rawRollup, ok := row["statusCheckRollup"]
+		if !ok {
+			valid[prs[index].Number] = false
+			continue
+		}
+		trimmed := bytes.TrimSpace(rawRollup)
+		if len(trimmed) == 0 || trimmed[0] != '[' {
+			valid[prs[index].Number] = false
+			continue
+		}
+		var items []json.RawMessage
+		if json.Unmarshal(trimmed, &items) != nil {
+			valid[prs[index].Number] = false
+			continue
+		}
+		good := true
+		for _, item := range items {
+			t := bytes.TrimSpace(item)
+			if len(t) == 0 || t[0] != '{' {
+				good = false
+				break
+			}
+		}
+		valid[prs[index].Number] = good
+	}
+	return valid
 }
 
 func devPRStatusRESTFirst(repo RepoRef, issueNumber int, bindingPolicy devPRBindingPolicy, runner CommandRunner) (DevPRStatusResult, bool) {
@@ -633,7 +679,7 @@ func restPRChecks(repo RepoRef, headSHA string, runner CommandRunner) []DevPRChe
 func restPRChecksWithAvailability(repo RepoRef, headSHA string, runner CommandRunner) ([]DevPRCheck, bool) {
 	headSHA = strings.TrimSpace(headSHA)
 	if headSHA == "" {
-		return nil, true
+		return nil, false
 	}
 	checkRuns, checkRunsAvailable := restCheckRunsForCommitWithAvailability(repo, headSHA, runner)
 	statuses, statusesAvailable := restStatusesForCommitWithAvailability(repo, headSHA, runner)
@@ -657,13 +703,9 @@ func restCheckRunsForCommitWithAvailability(repo RepoRef, headSHA string, runner
 	if err != nil {
 		return nil, false
 	}
-	payloads := []restCheckRuns{}
-	if err := json.Unmarshal(out, &payloads); err != nil {
-		var payload restCheckRuns
-		if err := json.Unmarshal(out, &payload); err != nil {
-			return nil, false
-		}
-		payloads = append(payloads, payload)
+	payloads, ok := parseCheckRunsPages(out)
+	if !ok {
+		return nil, false
 	}
 	checks := []DevPRCheck{}
 	workflowRuns := map[int]restWorkflowRun{}
@@ -707,6 +749,71 @@ func restCheckRunsForCommitWithAvailability(repo RepoRef, headSHA string, runner
 	}
 	checks = latestWorkflowAttemptChecks(repo, checks, headSHA, runner)
 	return markSupersededSeparateRuns(checks, headSHA), true
+}
+
+func parseCheckRunsPages(out []byte) ([]restCheckRuns, bool) {
+	trimmed := bytes.TrimSpace(out)
+	if len(trimmed) == 0 {
+		return nil, false
+	}
+	switch trimmed[0] {
+	case '{':
+		payload, ok := parseCheckRunsPage(trimmed)
+		if !ok {
+			return nil, false
+		}
+		return []restCheckRuns{payload}, true
+	case '[':
+		var pages []json.RawMessage
+		if json.Unmarshal(trimmed, &pages) != nil || len(pages) == 0 {
+			return nil, false
+		}
+		payloads := make([]restCheckRuns, 0, len(pages))
+		for _, pageRaw := range pages {
+			page := bytes.TrimSpace(pageRaw)
+			if len(page) == 0 || page[0] != '{' {
+				return nil, false
+			}
+			payload, ok := parseCheckRunsPage(page)
+			if !ok {
+				return nil, false
+			}
+			payloads = append(payloads, payload)
+		}
+		return payloads, true
+	default:
+		return nil, false
+	}
+}
+
+func parseCheckRunsPage(raw []byte) (restCheckRuns, bool) {
+	var root map[string]json.RawMessage
+	if json.Unmarshal(raw, &root) != nil {
+		return restCheckRuns{}, false
+	}
+	checksRaw, ok := root["check_runs"]
+	if !ok {
+		return restCheckRuns{}, false
+	}
+	trimmed := bytes.TrimSpace(checksRaw)
+	if len(trimmed) == 0 || trimmed[0] != '[' {
+		return restCheckRuns{}, false
+	}
+	var items []json.RawMessage
+	if json.Unmarshal(trimmed, &items) != nil {
+		return restCheckRuns{}, false
+	}
+	for _, item := range items {
+		t := bytes.TrimSpace(item)
+		if len(t) == 0 || t[0] != '{' {
+			return restCheckRuns{}, false
+		}
+	}
+	var payload restCheckRuns
+	if json.Unmarshal(raw, &payload) != nil {
+		return restCheckRuns{}, false
+	}
+	return payload, true
 }
 
 // Separate workflow runs on the same head (a re-triggered event, a manual
@@ -903,8 +1010,8 @@ func restStatusesForCommitWithAvailability(repo RepoRef, headSHA string, runner 
 	if err != nil {
 		return nil, false
 	}
-	var payload restCombinedStatus
-	if err := json.Unmarshal(out, &payload); err != nil {
+	payload, ok := parseCombinedStatusPayload(out)
+	if !ok {
 		return nil, false
 	}
 	checks := []DevPRCheck{}
@@ -919,6 +1026,40 @@ func restStatusesForCommitWithAvailability(repo RepoRef, headSHA string, runner 
 		})
 	}
 	return checks, true
+}
+
+func parseCombinedStatusPayload(out []byte) (restCombinedStatus, bool) {
+	trimmed := bytes.TrimSpace(out)
+	if len(trimmed) == 0 || trimmed[0] != '{' {
+		return restCombinedStatus{}, false
+	}
+	var root map[string]json.RawMessage
+	if json.Unmarshal(trimmed, &root) != nil {
+		return restCombinedStatus{}, false
+	}
+	statusesRaw, ok := root["statuses"]
+	if !ok {
+		return restCombinedStatus{}, false
+	}
+	statusesTrim := bytes.TrimSpace(statusesRaw)
+	if len(statusesTrim) == 0 || statusesTrim[0] != '[' {
+		return restCombinedStatus{}, false
+	}
+	var items []json.RawMessage
+	if json.Unmarshal(statusesTrim, &items) != nil {
+		return restCombinedStatus{}, false
+	}
+	for _, item := range items {
+		t := bytes.TrimSpace(item)
+		if len(t) == 0 || t[0] != '{' {
+			return restCombinedStatus{}, false
+		}
+	}
+	var payload restCombinedStatus
+	if json.Unmarshal(trimmed, &payload) != nil {
+		return restCombinedStatus{}, false
+	}
+	return payload, true
 }
 
 func restCommitStatusState(state string) (string, string) {
@@ -948,83 +1089,235 @@ func finalizeDevPRStatus(repo RepoRef, result DevPRStatusResult, runner CommandR
 }
 
 func resolveDevPRRequiredChecksPolicy(repo RepoRef, baseRef string, runner CommandRunner) DevPRChecksPolicy {
-	policy := DevPRChecksPolicy{State: DevPRChecksPolicyUnknown, Source: "unavailable", BaseRef: baseRef, Reason: "missing_base_ref"}
+	baseRef = strings.TrimSpace(baseRef)
 	if baseRef == "" {
-		return policy
+		return DevPRChecksPolicy{State: DevPRChecksPolicyUnknown, Source: "unavailable", Reason: "missing_base_ref"}
 	}
-	out, err := runner.Run("gh", "api", fmt.Sprintf("repos/%s/branches/%s/protection", repo.FullName(), baseRef))
-	if err == nil {
-		var protection struct {
-			RequiredStatusChecks *struct {
-				Contexts []string `json:"contexts"`
-				Checks   []struct {
-					Context string `json:"context"`
-				} `json:"checks"`
-			} `json:"required_status_checks"`
-		}
-		if json.Unmarshal(out, &protection) != nil {
-			policy.Reason = "invalid_branch_protection_response"
-			return policy
-		}
-		required := []string{}
-		if protection.RequiredStatusChecks != nil {
-			required = append(required, protection.RequiredStatusChecks.Contexts...)
-			for _, check := range protection.RequiredStatusChecks.Checks {
-				required = append(required, check.Context)
-			}
-		}
-		required = normalizeRequiredCheckNames(required)
-		if len(required) > 0 {
-			return DevPRChecksPolicy{State: DevPRChecksPolicyRequired, Source: "branch_protection", BaseRef: baseRef, RequiredChecks: required}
-		}
-	} else {
-		switch classifyRequiredChecksLookupError(err) {
-		case "not_found", "plan_unavailable":
-		default:
-			policy.Reason = "branch_protection_lookup_failed"
-			return policy
-		}
+	escapedBaseRef := url.PathEscape(baseRef)
+	classicRequired, classicNone, classicReason := lookupClassicRequiredChecks(repo, escapedBaseRef, runner)
+	if len(classicRequired) > 0 {
+		return DevPRChecksPolicy{State: DevPRChecksPolicyRequired, Source: "branch_protection", BaseRef: baseRef, RequiredChecks: classicRequired}
 	}
-
-	out, err = runner.Run("gh", "api", fmt.Sprintf("repos/%s/rules/branches/%s", repo.FullName(), baseRef))
-	if err == nil {
-		var rules []struct {
-			Type       string          `json:"type"`
-			Parameters json.RawMessage `json:"parameters"`
-		}
-		if json.Unmarshal(out, &rules) != nil {
-			policy.Reason = "invalid_rules_response"
-			return policy
-		}
-		required := []string{}
-		for _, rule := range rules {
-			if rule.Type != "required_status_checks" {
-				continue
-			}
-			var parameters struct {
-				RequiredStatusChecks []struct {
-					Context string `json:"context"`
-				} `json:"required_status_checks"`
-			}
-			if len(rule.Parameters) > 0 && json.Unmarshal(rule.Parameters, &parameters) != nil {
-				policy.Reason = "invalid_rules_response"
-				return policy
-			}
-			for _, check := range parameters.RequiredStatusChecks {
-				required = append(required, check.Context)
-			}
-		}
-		required = normalizeRequiredCheckNames(required)
-		if len(required) > 0 {
-			return DevPRChecksPolicy{State: DevPRChecksPolicyRequired, Source: "ruleset", BaseRef: baseRef, RequiredChecks: required}
-		}
+	rulesRequired, rulesNone, rulesReason := lookupRulesetRequiredChecks(repo, escapedBaseRef, runner)
+	if len(rulesRequired) > 0 {
+		return DevPRChecksPolicy{State: DevPRChecksPolicyRequired, Source: "ruleset", BaseRef: baseRef, RequiredChecks: rulesRequired}
+	}
+	if classicNone && rulesNone {
 		return DevPRChecksPolicy{State: DevPRChecksPolicyNoRequired, Source: "branch_protection+ruleset", BaseRef: baseRef}
 	}
-	if classifyRequiredChecksLookupError(err) != "plan_unavailable" {
-		policy.Reason = "rules_lookup_failed"
-		return policy
+	reason := classicReason
+	if reason == "" {
+		reason = rulesReason
 	}
-	return DevPRChecksPolicy{State: DevPRChecksPolicyNoRequired, Source: "branch_protection+ruleset", BaseRef: baseRef}
+	if reason == "" {
+		reason = "policy_lookup_incomplete"
+	}
+	return DevPRChecksPolicy{State: DevPRChecksPolicyUnknown, Source: "unavailable", BaseRef: baseRef, Reason: reason}
+}
+
+func lookupClassicRequiredChecks(repo RepoRef, escapedBaseRef string, runner CommandRunner) ([]string, bool, string) {
+	out, err := runner.Run("gh", "api", fmt.Sprintf("repos/%s/branches/%s/protection", repo.FullName(), escapedBaseRef))
+	if err == nil {
+		required, none, ok := parseClassicRequiredChecks(out)
+		if !ok {
+			return nil, false, "invalid_branch_protection_response"
+		}
+		return required, none, ""
+	}
+	switch classifyRequiredChecksLookupError(err) {
+	case "not_protected", "plan_unavailable":
+		return nil, true, ""
+	default:
+		return nil, false, "branch_protection_lookup_failed"
+	}
+}
+
+func lookupRulesetRequiredChecks(repo RepoRef, escapedBaseRef string, runner CommandRunner) ([]string, bool, string) {
+	out, err := runner.Run("gh", "api", fmt.Sprintf("repos/%s/rules/branches/%s", repo.FullName(), escapedBaseRef), "-X", "GET", "-f", "per_page=100", "--paginate", "--slurp")
+	if err == nil {
+		required, ok := parseRulesetRequiredChecks(out)
+		if !ok {
+			return nil, false, "invalid_rules_response"
+		}
+		if len(required) > 0 {
+			return required, false, ""
+		}
+		return nil, true, ""
+	}
+	if classifyRequiredChecksLookupError(err) == "plan_unavailable" {
+		return nil, true, ""
+	}
+	return nil, false, "rules_lookup_failed"
+}
+
+func parseClassicRequiredChecks(out []byte) ([]string, bool, bool) {
+	trimmed := bytes.TrimSpace(out)
+	if len(trimmed) == 0 || trimmed[0] != '{' {
+		return nil, false, false
+	}
+	var root map[string]json.RawMessage
+	if json.Unmarshal(trimmed, &root) != nil {
+		return nil, false, false
+	}
+	raw, ok := root["required_status_checks"]
+	if !ok {
+		return nil, false, false
+	}
+	rawTrim := bytes.TrimSpace(raw)
+	if bytes.Equal(rawTrim, []byte("null")) {
+		return nil, true, true
+	}
+	if len(rawTrim) == 0 || rawTrim[0] != '{' {
+		return nil, false, false
+	}
+	var fields map[string]json.RawMessage
+	if json.Unmarshal(rawTrim, &fields) != nil {
+		return nil, false, false
+	}
+	contextsRaw, hasContexts := fields["contexts"]
+	checksRaw, hasChecks := fields["checks"]
+	if !hasContexts && !hasChecks {
+		return nil, false, false
+	}
+	names := []string{}
+	if hasContexts {
+		trimmedContexts := bytes.TrimSpace(contextsRaw)
+		if len(trimmedContexts) == 0 || trimmedContexts[0] != '[' {
+			return nil, false, false
+		}
+		var items []json.RawMessage
+		if json.Unmarshal(trimmedContexts, &items) != nil {
+			return nil, false, false
+		}
+		for _, item := range items {
+			var name string
+			if json.Unmarshal(item, &name) != nil || strings.TrimSpace(name) == "" {
+				return nil, false, false
+			}
+			names = append(names, name)
+		}
+	}
+	if hasChecks {
+		trimmedChecks := bytes.TrimSpace(checksRaw)
+		if len(trimmedChecks) == 0 || trimmedChecks[0] != '[' {
+			return nil, false, false
+		}
+		var items []json.RawMessage
+		if json.Unmarshal(trimmedChecks, &items) != nil {
+			return nil, false, false
+		}
+		for _, item := range items {
+			entryRaw := bytes.TrimSpace(item)
+			if len(entryRaw) == 0 || entryRaw[0] != '{' {
+				return nil, false, false
+			}
+			var entry map[string]json.RawMessage
+			if json.Unmarshal(entryRaw, &entry) != nil {
+				return nil, false, false
+			}
+			rawContext, ok := entry["context"]
+			if !ok {
+				return nil, false, false
+			}
+			var name string
+			if json.Unmarshal(rawContext, &name) != nil || strings.TrimSpace(name) == "" {
+				return nil, false, false
+			}
+			names = append(names, name)
+		}
+	}
+	names = normalizeRequiredCheckNames(names)
+	if len(names) > 0 {
+		return names, false, true
+	}
+	return nil, true, true
+}
+
+func parseRulesetRequiredChecks(out []byte) ([]string, bool) {
+	trimmed := bytes.TrimSpace(out)
+	if len(trimmed) == 0 || trimmed[0] != '[' {
+		return nil, false
+	}
+	var pages []json.RawMessage
+	if json.Unmarshal(trimmed, &pages) != nil || len(pages) == 0 {
+		return nil, false
+	}
+	names := []string{}
+	for _, pageRaw := range pages {
+		page := bytes.TrimSpace(pageRaw)
+		if len(page) == 0 || page[0] != '[' {
+			return nil, false
+		}
+		var rules []json.RawMessage
+		if json.Unmarshal(page, &rules) != nil {
+			return nil, false
+		}
+		for _, ruleRaw := range rules {
+			ruleTrim := bytes.TrimSpace(ruleRaw)
+			if len(ruleTrim) == 0 || ruleTrim[0] != '{' {
+				return nil, false
+			}
+			var rule map[string]json.RawMessage
+			if json.Unmarshal(ruleTrim, &rule) != nil {
+				return nil, false
+			}
+			rawType, ok := rule["type"]
+			if !ok {
+				return nil, false
+			}
+			var ruleType string
+			if json.Unmarshal(rawType, &ruleType) != nil || strings.TrimSpace(ruleType) == "" {
+				return nil, false
+			}
+			if ruleType != "required_status_checks" {
+				continue
+			}
+			rawParameters, ok := rule["parameters"]
+			if !ok {
+				return nil, false
+			}
+			parametersTrim := bytes.TrimSpace(rawParameters)
+			if len(parametersTrim) == 0 || parametersTrim[0] != '{' {
+				return nil, false
+			}
+			var parameters map[string]json.RawMessage
+			if json.Unmarshal(parametersTrim, &parameters) != nil {
+				return nil, false
+			}
+			rawChecks, ok := parameters["required_status_checks"]
+			if !ok {
+				return nil, false
+			}
+			checksTrim := bytes.TrimSpace(rawChecks)
+			if len(checksTrim) == 0 || checksTrim[0] != '[' {
+				return nil, false
+			}
+			var checks []json.RawMessage
+			if json.Unmarshal(checksTrim, &checks) != nil || len(checks) == 0 {
+				return nil, false
+			}
+			for _, checkRaw := range checks {
+				checkTrim := bytes.TrimSpace(checkRaw)
+				if len(checkTrim) == 0 || checkTrim[0] != '{' {
+					return nil, false
+				}
+				var check map[string]json.RawMessage
+				if json.Unmarshal(checkTrim, &check) != nil {
+					return nil, false
+				}
+				rawContext, ok := check["context"]
+				if !ok {
+					return nil, false
+				}
+				var name string
+				if json.Unmarshal(rawContext, &name) != nil || strings.TrimSpace(name) == "" {
+					return nil, false
+				}
+				names = append(names, name)
+			}
+		}
+	}
+	return normalizeRequiredCheckNames(names), true
 }
 
 func classifyRequiredChecksLookupError(err error) string {
@@ -1033,8 +1326,8 @@ func classifyRequiredChecksLookupError(err error) string {
 	}
 	message := strings.ToLower(err.Error())
 	switch {
-	case strings.Contains(message, "http 404"):
-		return "not_found"
+	case strings.Contains(message, "branch not protected"):
+		return "not_protected"
 	case strings.Contains(message, "http 403") && (strings.Contains(message, "upgrade to github pro") || strings.Contains(message, "make this repository public")):
 		return "plan_unavailable"
 	default:

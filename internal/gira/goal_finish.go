@@ -307,7 +307,7 @@ func goalFinishChildPRNotRequired(child GoalStatusChild, evidence GoalFinishChil
 }
 
 func goalFinishChildChecksNotRequired(child GoalStatusChild, evidence GoalFinishChildEvidence) bool {
-	return child.Category == "done" && evidence.ReceiptPresent && evidence.PlanningOnly && evidence.ChecksNotRequired
+	return child.Category == "done" && evidence.ReceiptPresent && evidence.ChecksNotRequired
 }
 
 type goalFinishChildReceipt struct {

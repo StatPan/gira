@@ -7196,9 +7196,6 @@ func runTicketFinish(args []string, stdout io.Writer, stderr io.Writer) int {
 	if *syncLocal {
 		result.SyncLocal = true
 	}
-	if *allowNoChecks {
-		result.AllowNoChecks = true
-	}
 	result = normalizeTicketFinishResult(result)
 	if result.OutcomeEvaluated || result.Readiness.SchemaVersion != "" || len(result.Blockers) > 0 {
 		readiness := result.OutcomeReadiness

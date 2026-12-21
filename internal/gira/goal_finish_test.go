@@ -362,3 +362,28 @@ func goalFinishActionDetail(actions []GoalFinishAction, action string) string {
 	}
 	return ""
 }
+
+func TestBuildGoalFinishReportAcceptsZeroCheckFinishReceiptForMergedChild(t *testing.T) {
+	repo := RepoRef{Owner: "StatPan", Name: "gira"}
+	mergedZeroChecks := `[{"number":202,"title":"Child PR","body":"Closes #101","state":"MERGED","url":"https://github.com/StatPan/gira/pull/202","reviewDecision":"APPROVED","isDraft":false,"mergeStateStatus":"CLEAN","headRefName":"issue-101-child","baseRefName":"main","headRefOid":"head220","statusCheckRollup":[]}]`
+	childComments := `{"comments":[{"body":"## Finish Receipt\n\n- Schema: finish-receipt/v1\n- Checks: not_required total=0 passing=0 pending=0 failing=0 policy=no_required_checks"}]}`
+	runner := goalFinishRunner(childComments, mergedZeroChecks, goalFinishChildIssue("closed", "status:done"))
+
+	report, err := BuildGoalFinishReport(GoalFinishInput{Repo: repo, Goal: 100, DryRun: true}, runner)
+	if err != nil {
+		t.Fatalf("BuildGoalFinishReport error: %v", err)
+	}
+	if !report.Readiness.Ready || report.Readiness.TerminalRecommendation != "done" {
+		t.Fatalf("zero-check finish receipt should satisfy parent goal finish: %+v", report.Readiness)
+	}
+	if containsString(report.Readiness.Blockers, "child_101_checks_unknown") {
+		t.Fatalf("verified checks not_required receipt should suppress checks_unknown: %+v", report.Readiness.Blockers)
+	}
+	if len(report.Readiness.Children) != 1 {
+		t.Fatalf("expected one child evidence item: %+v", report.Readiness.Children)
+	}
+	child := report.Readiness.Children[0]
+	if !child.ReceiptPresent || !child.ChecksNotRequired || child.PlanningOnly || !containsString(child.Evidence, "checks_not_required") {
+		t.Fatalf("normal finish receipt should carry verified checks_not_required evidence: %+v", child)
+	}
+}

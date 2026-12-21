@@ -10,16 +10,20 @@ const (
 	policyChecksKey   = "gh api repos/StatPan/gira/commits/abc123/check-runs -X GET -f per_page=100 -f filter=all --paginate --slurp"
 	policyStatusKey   = "gh api repos/StatPan/gira/commits/abc123/status"
 	policyProtectKey  = "gh api repos/StatPan/gira/branches/main/protection"
-	policyRulesKey    = "gh api repos/StatPan/gira/rules/branches/main"
+	policyRulesKey    = "gh api repos/StatPan/gira/rules/branches/main -X GET -f per_page=100 --paginate --slurp"
 	policyTimelineKey = "gh api repos/StatPan/gira/issues/227/timeline --paginate"
 	policyPullKey     = "gh api repos/StatPan/gira/pulls/228"
 	policyReviewsKey  = "gh api repos/StatPan/gira/pulls/228/reviews --paginate"
 )
 
 func policyStatusRunner(checksJSON string, extraOutputs map[string][][]byte, extraErrs map[string]error) *finishRunner {
+	return policyStatusRunnerForBase("main", checksJSON, extraOutputs, extraErrs)
+}
+
+func policyStatusRunnerForBase(baseRef string, checksJSON string, extraOutputs map[string][][]byte, extraErrs map[string]error) *finishRunner {
 	runner := &finishRunner{outputs: map[string][][]byte{
 		policyTimelineKey: {[]byte(`[{"event":"cross-referenced","source":{"issue":{"number":228,"body":"Closes #227","pull_request":{"url":"https://api.github.com/repos/StatPan/gira/pulls/228"}}}}]`)},
-		policyPullKey:     {[]byte(`{"number":228,"title":"x","body":"Closes #227","state":"open","html_url":"https://github.com/StatPan/gira/pull/228","draft":false,"mergeable_state":"clean","head":{"ref":"issue-227-policy","sha":"abc123"},"base":{"ref":"main","sha":"base123"}}`)},
+		policyPullKey:     {[]byte(fmt.Sprintf(`{"number":228,"title":"x","body":"Closes #227","state":"open","html_url":"https://github.com/StatPan/gira/pull/228","draft":false,"mergeable_state":"clean","head":{"ref":"issue-227-policy","sha":"abc123"},"base":{"ref":%q,"sha":"base123"}}`, baseRef))},
 		policyReviewsKey:  {[]byte(`[{"state":"APPROVED","submitted_at":"2026-06-18T09:00:00Z"}]`)},
 		policyChecksKey:   {[]byte(checksJSON)},
 		policyStatusKey:   {[]byte(`{"statuses":[]}`)},
@@ -55,7 +59,7 @@ func TestDevPRStatusRequiredChecksPolicy(t *testing.T) {
 		{
 			name:           "unprotected branch and empty rules confirm no required checks",
 			protectionErr:  notProtectedErr,
-			rulesOut:       []byte(`[]`),
+			rulesOut:       []byte(`[[]]`),
 			wantState:      DevPRChecksPolicyNoRequired,
 			wantSource:     "branch_protection+ruleset",
 			wantReady:      true,
@@ -73,7 +77,7 @@ func TestDevPRStatusRequiredChecksPolicy(t *testing.T) {
 		{
 			name:           "protected branch without required status checks and empty rules",
 			protectionOut:  []byte(`{"required_status_checks":null}`),
-			rulesOut:       []byte(`[]`),
+			rulesOut:       []byte(`[[]]`),
 			wantState:      DevPRChecksPolicyNoRequired,
 			wantSource:     "branch_protection+ruleset",
 			wantReady:      true,
@@ -90,10 +94,50 @@ func TestDevPRStatusRequiredChecksPolicy(t *testing.T) {
 		{
 			name:           "ruleset required checks",
 			protectionOut:  []byte(`{"required_status_checks":null}`),
-			rulesOut:       []byte(`[{"type":"required_status_checks","parameters":{"required_status_checks":[{"context":"test"},{"context":"build"}]}},{"type":"pull_request"}]`),
+			rulesOut:       []byte(`[[{"type":"required_status_checks","parameters":{"required_status_checks":[{"context":"test"},{"context":"build"}]}},{"type":"pull_request"}]]`),
 			wantState:      DevPRChecksPolicyRequired,
 			wantSource:     "ruleset",
 			wantRequired:   []string{"build", "test"},
+			wantBlocker:    true,
+			wantRulesCalls: true,
+		},
+		{
+			name:           "classic lookup failure still honors a ruleset requirement",
+			protectionErr:  fmt.Errorf("gh: Server Error (HTTP 503)"),
+			rulesOut:       []byte(`[[{"type":"required_status_checks","parameters":{"required_status_checks":[{"context":"ci"}]}}]]`),
+			wantState:      DevPRChecksPolicyRequired,
+			wantSource:     "ruleset",
+			wantRequired:   []string{"ci"},
+			wantBlocker:    true,
+			wantRulesCalls: true,
+		},
+		{
+			name:           "ruleset requirement on page two is honored",
+			protectionErr:  notProtectedErr,
+			rulesOut:       []byte(`[[],[{"type":"required_status_checks","parameters":{"required_status_checks":[{"context":"ci"}]}}]]`),
+			wantState:      DevPRChecksPolicyRequired,
+			wantSource:     "ruleset",
+			wantRequired:   []string{"ci"},
+			wantBlocker:    true,
+			wantRulesCalls: true,
+		},
+		{
+			name:           "ruleset page two failure fails closed",
+			protectionErr:  notProtectedErr,
+			rulesErr:       fmt.Errorf("gh: Server Error (HTTP 500) while fetching page 2"),
+			wantState:      DevPRChecksPolicyUnknown,
+			wantSource:     "unavailable",
+			wantReason:     "rules_lookup_failed",
+			wantBlocker:    true,
+			wantRulesCalls: true,
+		},
+		{
+			name:           "generic 404 is not treated as unprotected",
+			protectionErr:  fmt.Errorf("gh: Not Found (HTTP 404)"),
+			rulesOut:       []byte(`[[]]`),
+			wantState:      DevPRChecksPolicyUnknown,
+			wantSource:     "unavailable",
+			wantReason:     "branch_protection_lookup_failed",
 			wantBlocker:    true,
 			wantRulesCalls: true,
 		},
@@ -104,7 +148,7 @@ func TestDevPRStatusRequiredChecksPolicy(t *testing.T) {
 			wantSource:     "unavailable",
 			wantReason:     "branch_protection_lookup_failed",
 			wantBlocker:    true,
-			wantRulesCalls: false,
+			wantRulesCalls: true,
 		},
 		{
 			name:           "rules lookup failure fails closed",
@@ -127,12 +171,13 @@ func TestDevPRStatusRequiredChecksPolicy(t *testing.T) {
 			wantRulesCalls: true,
 		},
 		{
-			name:          "invalid protection response fails closed",
-			protectionOut: []byte(`not-json`),
-			wantState:     DevPRChecksPolicyUnknown,
-			wantSource:    "unavailable",
-			wantReason:    "invalid_branch_protection_response",
-			wantBlocker:   true,
+			name:           "invalid protection response fails closed",
+			protectionOut:  []byte(`not-json`),
+			wantState:      DevPRChecksPolicyUnknown,
+			wantSource:     "unavailable",
+			wantReason:     "invalid_branch_protection_response",
+			wantBlocker:    true,
+			wantRulesCalls: true,
 		},
 		{
 			name:           "invalid rules response fails closed",
@@ -147,7 +192,7 @@ func TestDevPRStatusRequiredChecksPolicy(t *testing.T) {
 		{
 			name:           "invalid ruleset parameters fail closed",
 			protectionErr:  notProtectedErr,
-			rulesOut:       []byte(`[{"type":"required_status_checks","parameters":"bad"}]`),
+			rulesOut:       []byte(`[[{"type":"required_status_checks","parameters":"bad"}]]`),
 			wantState:      DevPRChecksPolicyUnknown,
 			wantSource:     "unavailable",
 			wantReason:     "invalid_rules_response",
@@ -257,7 +302,7 @@ func TestTicketChecksReportUsesRequiredChecksPolicyMessages(t *testing.T) {
 		{
 			name:        "confirmed no required checks is ready",
 			protectionE: fmt.Errorf("gh: Branch not protected (HTTP 404)"),
-			rules:       []byte(`[]`),
+			rules:       []byte(`[[]]`),
 			wantReady:   true,
 			wantText:    "checks: none (no required checks configured)",
 			wantNext:    "gira ticket finish --repo StatPan/gira --ticket 227 --dry-run",
@@ -439,6 +484,213 @@ func TestWorkStatusChecksPolicyShapesNotRequiredStatus(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			if got := WorkStatusWaitForChecksNextStep(tt.status); got != tt.want {
 				t.Fatalf("next step = %q, want %q", got, tt.want)
+			}
+		})
+	}
+}
+
+func TestRequiredChecksPolicyRejectsMalformedShapes(t *testing.T) {
+	repo := RepoRef{Owner: "StatPan", Name: "gira"}
+	notProtected := fmt.Errorf("gh: Branch not protected (HTTP 404)")
+	tests := []struct {
+		name         string
+		protection   string
+		protectionE  error
+		rules        string
+		rulesE       error
+		wantReason   string
+		wantSource   string
+		wantState    string
+		wantRequired []string
+	}{
+		{name: "protection top-level null", protection: `null`, rules: `[[]]`, wantReason: "invalid_branch_protection_response"},
+		{name: "protection missing required_status_checks", protection: `{}`, rules: `[[]]`, wantReason: "invalid_branch_protection_response"},
+		{name: "protection required_status_checks wrong type", protection: `{"required_status_checks":"none"}`, rules: `[[]]`, wantReason: "invalid_branch_protection_response"},
+		{name: "protection missing contexts and checks", protection: `{"required_status_checks":{"strict":true}}`, rules: `[[]]`, wantReason: "invalid_branch_protection_response"},
+		{name: "protection contexts null", protection: `{"required_status_checks":{"contexts":null,"checks":[]}}`, rules: `[[]]`, wantReason: "invalid_branch_protection_response"},
+		{name: "protection contexts blank", protection: `{"required_status_checks":{"contexts":[""],"checks":[]}}`, rules: `[[]]`, wantReason: "invalid_branch_protection_response"},
+		{name: "protection checks null", protection: `{"required_status_checks":{"contexts":[],"checks":null}}`, rules: `[[]]`, wantReason: "invalid_branch_protection_response"},
+		{name: "protection checks missing context", protection: `{"required_status_checks":{"contexts":[],"checks":[{"app_id":1}]}}`, rules: `[[]]`, wantReason: "invalid_branch_protection_response"},
+		{name: "protection checks blank context", protection: `{"required_status_checks":{"contexts":[],"checks":[{"context":" "}]}}`, rules: `[[]]`, wantReason: "invalid_branch_protection_response"},
+		{name: "rules empty outer pages", protectionE: notProtected, rules: `[]`, wantReason: "invalid_rules_response"},
+		{name: "rules top-level null", protectionE: notProtected, rules: `null`, wantReason: "invalid_rules_response"},
+		{name: "rules page null", protectionE: notProtected, rules: `[null]`, wantReason: "invalid_rules_response"},
+		{name: "rules rule null", protectionE: notProtected, rules: `[[null]]`, wantReason: "invalid_rules_response"},
+		{name: "rules rule missing type", protectionE: notProtected, rules: `[[{}]]`, wantReason: "invalid_rules_response"},
+		{name: "rules rule blank type", protectionE: notProtected, rules: `[[{"type":" "}]]`, wantReason: "invalid_rules_response"},
+		{name: "required rule missing parameters", protectionE: notProtected, rules: `[[{"type":"required_status_checks"}]]`, wantReason: "invalid_rules_response"},
+		{name: "required rule null parameters", protectionE: notProtected, rules: `[[{"type":"required_status_checks","parameters":null}]]`, wantReason: "invalid_rules_response"},
+		{name: "required rule parameters string", protectionE: notProtected, rules: `[[{"type":"required_status_checks","parameters":"bad"}]]`, wantReason: "invalid_rules_response"},
+		{name: "required rule missing required_status_checks", protectionE: notProtected, rules: `[[{"type":"required_status_checks","parameters":{}}]]`, wantReason: "invalid_rules_response"},
+		{name: "required rule null checks array", protectionE: notProtected, rules: `[[{"type":"required_status_checks","parameters":{"required_status_checks":null}}]]`, wantReason: "invalid_rules_response"},
+		{name: "required rule empty checks array", protectionE: notProtected, rules: `[[{"type":"required_status_checks","parameters":{"required_status_checks":[]}}]]`, wantReason: "invalid_rules_response"},
+		{name: "required rule null check entry", protectionE: notProtected, rules: `[[{"type":"required_status_checks","parameters":{"required_status_checks":[null]}}]]`, wantReason: "invalid_rules_response"},
+		{name: "required rule missing context", protectionE: notProtected, rules: `[[{"type":"required_status_checks","parameters":{"required_status_checks":[{}]}}]]`, wantReason: "invalid_rules_response"},
+		{name: "required rule blank context", protectionE: notProtected, rules: `[[{"type":"required_status_checks","parameters":{"required_status_checks":[{"context":""}]}}]]`, wantReason: "invalid_rules_response"},
+		{name: "legitimate empty arrays are preserved", protection: `{"required_status_checks":{"contexts":[],"checks":[]}}`, rules: `[[]]`, wantState: DevPRChecksPolicyNoRequired, wantSource: "branch_protection+ruleset"},
+		{name: "required context wins over malformed tail in same source", protection: `{"required_status_checks":{"contexts":["ci"],"checks":[{"context":"ci"}]}}`, rules: `bad`, wantState: DevPRChecksPolicyRequired, wantSource: "branch_protection", wantRequired: []string{"ci"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			outputs := map[string][][]byte{}
+			errs := map[string]error{}
+			if tt.protection != "" {
+				outputs[policyProtectKey] = [][]byte{[]byte(tt.protection)}
+			}
+			if tt.protectionE != nil {
+				errs[policyProtectKey] = tt.protectionE
+			}
+			if tt.rules != "" {
+				outputs[policyRulesKey] = [][]byte{[]byte(tt.rules)}
+			}
+			if tt.rulesE != nil {
+				errs[policyRulesKey] = tt.rulesE
+			}
+			runner := policyStatusRunner(`{"check_runs":[]}`, outputs, errs)
+			status, err := DevPRStatus(repo, 227, runner)
+			if err != nil {
+				t.Fatalf("DevPRStatus error: %v", err)
+			}
+			wantState := tt.wantState
+			if wantState == "" {
+				wantState = DevPRChecksPolicyUnknown
+			}
+			wantSource := tt.wantSource
+			if wantSource == "" {
+				wantSource = "unavailable"
+			}
+			if status.ChecksPolicy == nil || status.ChecksPolicy.State != wantState || status.ChecksPolicy.Source != wantSource || status.ChecksPolicy.Reason != tt.wantReason {
+				t.Fatalf("policy = %+v, want state=%s source=%s reason=%s", status.ChecksPolicy, wantState, wantSource, tt.wantReason)
+			}
+			if strings.Join(status.ChecksPolicy.RequiredChecks, ",") != strings.Join(tt.wantRequired, ",") {
+				t.Fatalf("required = %v, want %v", status.ChecksPolicy.RequiredChecks, tt.wantRequired)
+			}
+		})
+	}
+}
+
+func TestDevPRStatusRejectsIncompleteRestCheckEvidence(t *testing.T) {
+	repo := RepoRef{Owner: "StatPan", Name: "gira"}
+	invalidChecks := []string{`null`, `{}`, `[{}]`, `[null]`, `{"check_runs":null}`, `{"check_runs":{}}`, `{"check_runs":[null]}`, `[]`, `[{"check_runs":[]},null]`}
+	for _, payload := range invalidChecks {
+		t.Run("check-runs "+payload, func(t *testing.T) {
+			runner := policyStatusRunner(payload, map[string][][]byte{
+				policyRulesKey: {[]byte(`[[]]`)},
+			}, map[string]error{policyProtectKey: fmt.Errorf("gh: Branch not protected (HTTP 404)")})
+			status, err := DevPRStatus(repo, 227, runner)
+			if err != nil {
+				t.Fatalf("DevPRStatus error: %v", err)
+			}
+			if !status.ChecksUnavailable || status.ChecksPolicy != nil || !containsString(status.Blockers, "checks") || status.Ready {
+				t.Fatalf("incomplete check-runs payload %q must fail closed: %+v", payload, status)
+			}
+			for _, key := range []string{policyProtectKey, policyRulesKey} {
+				if containsCall(runner.calls, key) {
+					t.Fatalf("incomplete check evidence must not query policy %q: %v", key, runner.calls)
+				}
+			}
+		})
+	}
+	invalidStatuses := []string{`null`, `{}`, `{"statuses":null}`, `{"statuses":{}}`, `{"statuses":[null]}`, `{"statuses":[1]}`}
+	for _, payload := range invalidStatuses {
+		t.Run("statuses "+payload, func(t *testing.T) {
+			runner := policyStatusRunner(`{"check_runs":[]}`, map[string][][]byte{
+				policyStatusKey: {[]byte(payload)},
+				policyRulesKey:  {[]byte(`[[]]`)},
+			}, map[string]error{policyProtectKey: fmt.Errorf("gh: Branch not protected (HTTP 404)")})
+			status, err := DevPRStatus(repo, 227, runner)
+			if err != nil {
+				t.Fatalf("DevPRStatus error: %v", err)
+			}
+			if !status.ChecksUnavailable || status.ChecksPolicy != nil || !containsString(status.Blockers, "checks") || status.Ready {
+				t.Fatalf("incomplete statuses payload %q must fail closed: %+v", payload, status)
+			}
+			for _, key := range []string{policyProtectKey, policyRulesKey} {
+				if containsCall(runner.calls, key) {
+					t.Fatalf("incomplete status evidence must not query policy %q: %v", key, runner.calls)
+				}
+			}
+		})
+	}
+	t.Run("slurped valid empty check-runs page stays available", func(t *testing.T) {
+		runner := policyStatusRunner(`[{"check_runs":[]}]`, map[string][][]byte{
+			policyRulesKey: {[]byte(`[[]]`)},
+		}, map[string]error{policyProtectKey: fmt.Errorf("gh: Branch not protected (HTTP 404)")})
+		status, err := DevPRStatus(repo, 227, runner)
+		if err != nil {
+			t.Fatalf("DevPRStatus error: %v", err)
+		}
+		if status.ChecksUnavailable || status.ChecksPolicy == nil || status.ChecksPolicy.State != DevPRChecksPolicyNoRequired || !status.Ready {
+			t.Fatalf("valid slurped empty check-runs should allow confirmed no-required policy: %+v", status)
+		}
+	})
+}
+
+func TestDevPRStatusGraphQLRollupPresenceIsRequiredForZeroChecks(t *testing.T) {
+	repo := RepoRef{Owner: "StatPan", Name: "gira"}
+	base := `{"number":220,"title":"x","body":"Closes #219","state":"OPEN","url":"u","reviewDecision":"APPROVED","isDraft":false,"mergeStateStatus":"CLEAN","headRefName":"issue-219-finish","baseRefName":"main","headRefOid":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",%s}`
+	emptyRollup := fmt.Sprintf(base, `"statusCheckRollup":[]`)
+	absentRollup := fmt.Sprintf(base, `"reviewDecision":"APPROVED"`)
+	for _, tt := range []struct {
+		name      string
+		prJSON    string
+		wantReady bool
+	}{
+		{name: "explicit empty rollup confirmed no required checks", prJSON: `[` + emptyRollup + `]`, wantReady: true},
+		{name: "absent rollup fails closed", prJSON: `[` + absentRollup + `]`, wantReady: false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			runner := &finishRunner{outputs: map[string][][]byte{
+				finishPRListKey: {[]byte(tt.prJSON)},
+				policyRulesKey:  {[]byte(`[[]]`)},
+			}, errs: map[string]error{policyProtectKey: fmt.Errorf("gh: Branch not protected (HTTP 404)")}}
+			status, err := DevPRStatus(repo, 219, runner)
+			if err != nil {
+				t.Fatalf("DevPRStatus error: %v", err)
+			}
+			if status.Ready != tt.wantReady {
+				t.Fatalf("ready=%t want %t; status=%+v", status.Ready, tt.wantReady, status)
+			}
+			if tt.wantReady {
+				if status.ChecksUnavailable || status.ChecksPolicy == nil || status.ChecksPolicy.State != DevPRChecksPolicyNoRequired {
+					t.Fatalf("empty rollup policy = %+v", status.ChecksPolicy)
+				}
+			} else {
+				if !status.ChecksUnavailable || status.ChecksPolicy != nil || !containsString(status.Blockers, "checks") {
+					t.Fatalf("absent rollup must be unavailable: %+v", status)
+				}
+				if containsCall(runner.calls, policyProtectKey) {
+					t.Fatalf("absent rollup must not query policy: %v", runner.calls)
+				}
+			}
+		})
+	}
+}
+
+func TestRequiredChecksPolicyEscapesBaseRefInAPIpaths(t *testing.T) {
+	repo := RepoRef{Owner: "StatPan", Name: "gira"}
+	for _, tt := range []struct {
+		baseRef string
+		escaped string
+	}{
+		{baseRef: "release%32", escaped: "release%2532"},
+		{baseRef: "release/2.0", escaped: "release%2F2.0"},
+	} {
+		t.Run(tt.baseRef, func(t *testing.T) {
+			protectionKey := "gh api repos/StatPan/gira/branches/" + tt.escaped + "/protection"
+			rulesKey := "gh api repos/StatPan/gira/rules/branches/" + tt.escaped + " -X GET -f per_page=100 --paginate --slurp"
+			runner := policyStatusRunnerForBase(tt.baseRef, `{"check_runs":[]}`, map[string][][]byte{
+				rulesKey: {[]byte(`[[]]`)},
+			}, map[string]error{protectionKey: fmt.Errorf("gh: Branch not protected (HTTP 404)")})
+			status, err := DevPRStatus(repo, 227, runner)
+			if err != nil {
+				t.Fatalf("DevPRStatus error: %v", err)
+			}
+			if status.ChecksPolicy == nil || status.ChecksPolicy.State != DevPRChecksPolicyNoRequired || status.ChecksPolicy.BaseRef != tt.baseRef || !status.Ready {
+				t.Fatalf("escaped policy = %+v", status.ChecksPolicy)
+			}
+			if !containsCall(runner.calls, protectionKey) || !containsCall(runner.calls, rulesKey) {
+				t.Fatalf("expected escaped lookups %q and %q in %v", protectionKey, rulesKey, runner.calls)
 			}
 		})
 	}

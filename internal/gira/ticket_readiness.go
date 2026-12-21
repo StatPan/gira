@@ -76,7 +76,7 @@ func EvaluateTicketReadinessWithPolicy(body string, labels []string, issueState 
 	}
 
 	statusLabels := managedStatusLabels(labels)
-	if len(statusLabels) == 0 {
+	if len(statusLabels) == 0 && !isStatuslessOpenIssue(issueState, labels) {
 		report.Findings = append(report.Findings, ticketReadinessFinding(
 			"error",
 			"missing_status_label",
@@ -201,6 +201,14 @@ func finalizeTicketReadiness(report *TicketReadinessReport) {
 			finding.FindingClass = ReviewFindingClassProvider
 			finding.Enforced = true
 			hasProviderBlocker = finding.Severity == "error"
+			continue
+		}
+		if finding.Kind == "blocked_ticket" {
+			finding.FindingClass = ReviewFindingClassPolicy
+			finding.Enforced = true
+			if finding.Severity == "error" {
+				hasEnforcedBlocker = true
+			}
 			continue
 		}
 		finding.FindingClass = ReviewFindingClassPolicy

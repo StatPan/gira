@@ -106,6 +106,33 @@ func TestStartWorkDeclaredWorkflowStatuslessOpenIssueStartsFromReady(t *testing.
 	}
 }
 
+func TestStartWorkDeclaredWorkflowDryRunApprovalNamesCustomStatus(t *testing.T) {
+	chdirDeclaredWorkflow(t, customLabelWorkflow)
+	runner := declaredStartRunner(map[string][]byte{
+		"gh api repos/StatPan/gira/issues/126": []byte(`{"number":126,"title":"Work command","state":"open","labels":[{"name":"type:task"}]}`),
+	})
+	result, err := StartWork(RepoRef{Owner: "StatPan", Name: "gira"}, 126, true, runner)
+	if err != nil {
+		t.Fatalf("StartWork dry-run error: %v", err)
+	}
+	if result.Approval == nil {
+		t.Fatalf("missing dry-run approval: %+v", result)
+	}
+	found := false
+	for _, action := range result.Approval.PlannedActions {
+		if action.Action != "issue_status:update" {
+			continue
+		}
+		found = true
+		if action.Detail != "move ticket to status:doing" {
+			t.Fatalf("approval status detail = %q, want status:doing", action.Detail)
+		}
+	}
+	if !found {
+		t.Fatalf("approval missing issue_status:update action: %+v", result.Approval.PlannedActions)
+	}
+}
+
 func TestStartWorkDeclaredWorkflowStatuslessMissingTransitionDoesNotSuggestAdopt(t *testing.T) {
 	chdirDeclaredWorkflow(t, `  statuses:
     - { name: ready, category: to_do }

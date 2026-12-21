@@ -3581,7 +3581,7 @@ func TestTicketStartDryRunJSONPreservesApplyTicketNumber(t *testing.T) {
 	if code != 0 {
 		t.Fatalf("exit code = %d, want 0; stderr: %s", code, stderr.String())
 	}
-	want := `"next_step": "gira ticket start 33 --apply"`
+	want := `"next_step": "gira ticket start 33 --repo StatPan/statpan-infra --apply"`
 	if !strings.Contains(stdout.String(), want) {
 		t.Fatalf("ticket start dry-run JSON missing apply next step:\n%s", stdout.String())
 	}
@@ -5094,7 +5094,7 @@ func TestTicketLifecycleNextStepsShortenWorkCommands(t *testing.T) {
 		Issue:    126,
 		NextStep: "gira work start --repo StatPan/gira --issue 126 --apply",
 	})
-	if start != "gira ticket start 126 --apply" {
+	if start != "gira ticket start 126 --repo StatPan/gira --apply" {
 		t.Fatalf("start next step = %q", start)
 	}
 
@@ -6120,9 +6120,21 @@ func TestTicketWorkStartNextStepKeepsIssueWhenBranchContainsDigits(t *testing.T)
 	got := ticketWorkStartNextStep(gira.WorkStartResult{
 		Repo:     "StatPan/gira",
 		Issue:    33,
-		NextStep: "gira work start --repo StatPan/gira --issue 33 --base release --branch issue-33-fix --apply",
+		NextStep: "gira work start --repo StatPan/gira --issue 33 --base release --branch fix--issue-33 --apply",
 	})
-	want := "gira ticket start 33 --base release --branch issue-33-fix --apply"
+	want := "gira ticket start 33 --repo StatPan/gira --base release --branch fix--issue-33 --apply"
+	if got != want {
+		t.Fatalf("next step = %q, want %q", got, want)
+	}
+}
+
+func TestTicketWorkStartNextStepPreservesEmbeddedCommandAndTicket(t *testing.T) {
+	got := ticketWorkStartNextStep(gira.WorkStartResult{
+		Repo:     "StatPan/gira",
+		Issue:    126,
+		NextStep: "resolve blockers and set status:ready, then gira work start --repo StatPan/gira --issue 126 --dry-run",
+	})
+	want := "resolve blockers and set status:ready, then gira ticket start 126 --repo StatPan/gira --dry-run"
 	if got != want {
 		t.Fatalf("next step = %q, want %q", got, want)
 	}

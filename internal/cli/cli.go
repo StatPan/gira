@@ -8518,25 +8518,102 @@ func ticketWorkStartNextStep(result gira.WorkStartResult) string {
 	if strings.HasPrefix(next, "gira adopt issues ") {
 		return next
 	}
-	next = strings.ReplaceAll(next, "gira work status", "gira ticket status")
-	next = strings.ReplaceAll(next, "gira work pr", "gira ticket pr")
-	next = strings.ReplaceAll(next, "gira work start", "gira ticket start")
-	next = strings.ReplaceAll(next, "--issue", "--ticket")
-	next = shortenTicketNextStep(next, result.Repo, result.Issue)
-	if strings.HasPrefix(next, "gira ticket start ") && result.Issue > 0 {
-		rest := strings.TrimSpace(strings.TrimPrefix(next, "gira ticket start "))
-		if rest == "" {
-			next = fmt.Sprintf("gira ticket start %d", result.Issue)
-		} else if token, _, _ := strings.Cut(rest, " "); !isPositiveIntegerToken(token) {
-			next = fmt.Sprintf("gira ticket start %d %s", result.Issue, rest)
+	tokens := tokenizeCommandLine(next)
+	out := make([]string, 0, len(tokens)+1)
+	for i := 0; i < len(tokens); i++ {
+		if tokens[i] == "gira" && i+2 < len(tokens) && tokens[i+1] == "work" {
+			switch tokens[i+2] {
+			case "start":
+				ticketNumber := result.Issue
+				args := make([]string, 0, len(tokens)-i-3)
+				for j := i + 3; j < len(tokens); j++ {
+					arg := tokens[j]
+					switch {
+					case arg == "--issue" || arg == "--ticket":
+						if j+1 < len(tokens) {
+							if n, err := strconv.Atoi(tokens[j+1]); err == nil && n > 0 {
+								ticketNumber = n
+							}
+							j++
+						}
+					case strings.HasPrefix(arg, "--issue="):
+						if n, err := strconv.Atoi(strings.TrimPrefix(arg, "--issue=")); err == nil && n > 0 {
+							ticketNumber = n
+						}
+					case strings.HasPrefix(arg, "--ticket="):
+						if n, err := strconv.Atoi(strings.TrimPrefix(arg, "--ticket=")); err == nil && n > 0 {
+							ticketNumber = n
+						}
+					default:
+						args = append(args, arg)
+					}
+				}
+				out = append(out, "gira", "ticket", "start")
+				if ticketNumber > 0 {
+					out = append(out, strconv.Itoa(ticketNumber))
+				}
+				out = append(out, args...)
+				return strings.Join(out, " ")
+			case "pr", "status":
+				out = append(out, "gira", "ticket", tokens[i+2])
+				i += 2
+				continue
+			}
 		}
+		if tokens[i] == "--issue" {
+			out = append(out, "--ticket")
+			continue
+		}
+		if strings.HasPrefix(tokens[i], "--issue=") {
+			out = append(out, "--ticket="+strings.TrimPrefix(tokens[i], "--issue="))
+			continue
+		}
+		out = append(out, tokens[i])
 	}
-	return next
+	return strings.Join(out, " ")
 }
 
-func isPositiveIntegerToken(token string) bool {
-	value, err := strconv.Atoi(token)
-	return err == nil && value > 0
+func tokenizeCommandLine(value string) []string {
+	tokens := []string{}
+	var current strings.Builder
+	flush := func() {
+		if current.Len() > 0 {
+			tokens = append(tokens, current.String())
+			current.Reset()
+		}
+	}
+	var quote rune
+	escaped := false
+	for _, r := range value {
+		if escaped {
+			current.WriteRune(r)
+			escaped = false
+			continue
+		}
+		if quote != 0 {
+			current.WriteRune(r)
+			if quote == '"' && r == '\\' {
+				escaped = true
+			} else if r == quote {
+				quote = 0
+			}
+			continue
+		}
+		switch r {
+		case ' ', '\t', '\n', '\r':
+			flush()
+		case '\'', '"':
+			quote = r
+			current.WriteRune(r)
+		case '\\':
+			current.WriteRune(r)
+			escaped = true
+		default:
+			current.WriteRune(r)
+		}
+	}
+	flush()
+	return tokens
 }
 
 func readyTicketStatusNextStep(repo string, issue int) string {

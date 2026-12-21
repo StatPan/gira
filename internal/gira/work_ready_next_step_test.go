@@ -150,6 +150,25 @@ func TestStartWorkStatuslessOpenIssueDryRunNextStepPreservesBranchAndBase(t *tes
 	}
 }
 
+func TestStartWorkStatuslessEarlyErrorNextStepDoesNotSuggestAdopt(t *testing.T) {
+	repo := RepoRef{Owner: "StatPan", Name: "gira"}
+	issueJSON := []byte(`{"number":33,"title":"RAG Docling","state":"open","labels":[{"name":"type:task"}]}`)
+	runner := &workRunner{outputs: map[string][]byte{
+		"gh api repos/StatPan/gira/issues/33":              issueJSON,
+		"git branch --show-current":                        []byte("release\n"),
+		"git ls-remote --exit-code --heads origin release": []byte("abc\trefs/heads/release\n"),
+	}}
+
+	result, err := StartWorkWithOptions(repo, 33, WorkStartOptions{DryRun: true, Branch: "current", BaseOverride: "release"}, runner)
+	if err == nil || !strings.Contains(err.Error(), "cannot use resolved base branch") {
+		t.Fatalf("expected invalid current branch error, got %v", err)
+	}
+	want := "gira work start --repo StatPan/gira --issue 33 --dry-run"
+	if result.NextStep != want || strings.Contains(result.NextStep, "gira adopt issues") {
+		t.Fatalf("next step = %q, want %q without adopt", result.NextStep, want)
+	}
+}
+
 func TestFormatWorkStartUsesActionableReadyNextStep(t *testing.T) {
 	result := WorkStartResult{
 		Repo:       "StatPan/statpan-infra",

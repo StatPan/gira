@@ -18,7 +18,7 @@ func TestEvaluateTicketReadinessReportsMissingWorkOrderFields(t *testing.T) {
 
 func TestEvaluateTicketReadinessReportsMissingLabels(t *testing.T) {
 	body := "## Goal\nShip readiness\n\n## Scope\nCLI only\n\n## Acceptance Criteria\n- emits JSON\n"
-	report := EvaluateTicketReadiness(body, nil, "open")
+	report := EvaluateTicketReadiness(body, []string{"status:queued"}, "open")
 
 	for _, want := range []string{"missing_type_label", "missing_status_label"} {
 		if !ticketReadinessHasFinding(report, want) {
@@ -27,6 +27,15 @@ func TestEvaluateTicketReadinessReportsMissingLabels(t *testing.T) {
 	}
 	if report.Readiness != "needs_refinement" {
 		t.Fatalf("readiness = %q, want needs_refinement", report.Readiness)
+	}
+}
+
+func TestEvaluateTicketReadinessTreatsStatuslessOpenIssueAsReady(t *testing.T) {
+	body := "## Goal\nShip ticket readiness\n\n## Scope\nCLI status and ticket new output\n\n## Acceptance Criteria\n- emits ticket-readiness/v1\n- has tests\n\n## Doctor Impact\nUpdates status JSON only.\n\n## Expected Evidence\n- go test ./internal/gira\n\n## Expected Delivery\nOpen a draft PR for review.\n"
+	report := EvaluateTicketReadiness(body, []string{"type:task", "area:backend"}, "open")
+
+	if report.Readiness != "ready" || report.NextAction != "start_ticket" || ticketReadinessHasFinding(report, "missing_status_label") {
+		t.Fatalf("unexpected statusless ready report: %+v", report)
 	}
 }
 
@@ -68,6 +77,21 @@ func TestEvaluateTicketReadinessBlockedTicket(t *testing.T) {
 
 	if report.Readiness != "blocked" || report.NextAction != "blocked" || !ticketReadinessHasFinding(report, "blocked_ticket") {
 		t.Fatalf("unexpected blocked report: %+v", report)
+	}
+}
+
+func TestEvaluateTicketReadinessBlockedTicketStaysBlockedUnderObservation(t *testing.T) {
+	body := "## Goal\nBlocked\n\n## Scope\nKnown\n\n## Acceptance Criteria\n- clear blocker\n"
+	policy := ResolvedOperationPolicy{OperationMode: OperationModeObservation, DeliveryPolicy: DeliveryPolicyNone, Source: "repo"}
+	report := EvaluateTicketReadinessWithPolicy(body, []string{"type:task", "status:blocked"}, "open", policy)
+
+	if report.Readiness != "blocked" || report.NextAction != "blocked" || !ticketReadinessHasFinding(report, "blocked_ticket") {
+		t.Fatalf("unexpected blocked observation report: %+v", report)
+	}
+	for _, finding := range report.Findings {
+		if finding.Kind == "blocked_ticket" && (!finding.Enforced || finding.Severity != "error") {
+			t.Fatalf("blocked finding must stay enforced: %+v", finding)
+		}
 	}
 }
 

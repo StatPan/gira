@@ -52,16 +52,17 @@ func cleanupRunnerWithTicket(currentWorktree string, ticketBranch string) *finis
 	afterRemoval := cleanupWorktreeListAfterRemoval()
 	worktrees := [][]byte{withTicket, withTicket, afterRemoval, afterRemoval, afterRemoval, afterRemoval}
 	outputs := map[string][][]byte{
-		"git remote get-url origin":                                                                          {[]byte("git@github.com:StatPan/gira.git\n")},
-		"git rev-parse --show-toplevel":                                                                      {[]byte(currentWorktree + "\n")},
-		"git worktree list --porcelain -z":                                                                   worktrees,
-		"git symbolic-ref --quiet refs/heads/" + ticketBranch:                                                {nil},
-		"git symbolic-ref --quiet refs/heads/main":                                                           {nil},
-		"git show-ref --verify --quiet refs/heads/" + ticketBranch:                                           {nil},
-		"git rev-parse refs/heads/" + ticketBranch:                                                           {[]byte(cleanupPRHead + "\n")},
-		"git --no-replace-objects merge-base --is-ancestor refs/heads/" + ticketBranch + " " + cleanupPRHead: {nil},
-		"git -C /workspace/gira-wt1026 status --porcelain --untracked-files=all --ignored=matching":          {[]byte("")},
-		"git -C /workspace/gira-wt1026 ls-files -v -z":                                                       {[]byte("H README.md\x00")},
+		"git remote get-url origin":                                                                 {[]byte("git@github.com:StatPan/gira.git\n")},
+		"git rev-parse --path-format=absolute --git-path info/grafts":                               {[]byte("/nonexistent/gira-grafts\n")},
+		"git rev-parse --show-toplevel":                                                             {[]byte(currentWorktree + "\n")},
+		"git worktree list --porcelain -z":                                                          worktrees,
+		"git symbolic-ref --quiet refs/heads/" + ticketBranch:                                       {nil},
+		"git symbolic-ref --quiet refs/heads/main":                                                  {nil},
+		"git show-ref --verify --quiet refs/heads/" + ticketBranch:                                  {nil},
+		"git rev-parse refs/heads/" + ticketBranch:                                                  {[]byte(cleanupPRHead + "\n")},
+		"git --no-replace-objects merge-base --is-ancestor " + cleanupPRHead + " " + cleanupPRHead:  {nil},
+		"git -C /workspace/gira-wt1026 status --porcelain --untracked-files=all --ignored=matching": {[]byte("")},
+		"git -C /workspace/gira-wt1026 ls-files -v -z":                                              {[]byte("H README.md\x00")},
 		"git -C /workspace/gira rev-parse --path-format=absolute --git-path BISECT_START --git-path rebase-merge/head-name --git-path rebase-apply/head-name --git-path rebase-merge/update-refs":        repeatCleanupPayload([]byte("/nonexistent/gira-bisect\n/nonexistent/gira-rebase-merge\n/nonexistent/gira-rebase-apply\n/nonexistent/gira-update-refs\n"), 8),
 		"git -C /workspace/gira-wt1026 rev-parse --path-format=absolute --git-path BISECT_START --git-path rebase-merge/head-name --git-path rebase-apply/head-name --git-path rebase-merge/update-refs": repeatCleanupPayload([]byte("/nonexistent/wt-bisect\n/nonexistent/wt-rebase-merge\n/nonexistent/wt-rebase-apply\n/nonexistent/wt-update-refs\n"), 8),
 		"git show-ref --verify --quiet refs/heads/main":                                                   {nil},
@@ -152,18 +153,19 @@ func TestLocalCleanupFromCurrentLinkedWorktreeRefusesRemovalButSyncsBase(t *test
 func TestLocalCleanupPrimaryCheckoutLayoutUpdatesUnownedBaseWithoutCheckout(t *testing.T) {
 	repo := RepoRef{Owner: "StatPan", Name: "gira"}
 	runner := &finishRunner{outputs: map[string][][]byte{
-		"git remote get-url origin":                                                                                 {[]byte("git@github.com:StatPan/gira.git\n")},
-		"git rev-parse --show-toplevel":                                                                             {[]byte("/workspace/gira\n")},
-		"git worktree list --porcelain -z":                                                                          repeatCleanupPayload([]byte("worktree /workspace/gira\x00HEAD aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\x00branch refs/heads/"+cleanupTicketBranch+"\x00\x00"), 4),
-		"git symbolic-ref --quiet refs/heads/" + cleanupTicketBranch:                                                {nil},
-		"git symbolic-ref --quiet refs/heads/main":                                                                  {nil},
-		"git show-ref --verify --quiet refs/heads/" + cleanupTicketBranch:                                           {nil},
-		"git rev-parse refs/heads/" + cleanupTicketBranch:                                                           {[]byte(cleanupPRHead + "\n")},
-		"git --no-replace-objects merge-base --is-ancestor refs/heads/" + cleanupTicketBranch + " " + cleanupPRHead: {nil},
-		"git show-ref --verify --quiet refs/heads/main":                                                             {nil},
-		"git rev-parse refs/heads/main":                                                                             {[]byte(cleanupLocalBase + "\n"), []byte(cleanupLocalBase + "\n"), []byte(cleanupRemoteBase + "\n")},
-		"git ls-remote --exit-code --heads origin refs/heads/main":                                                  {[]byte(cleanupRemoteBase + "\trefs/heads/main\n"), []byte(cleanupRemoteBase + "\trefs/heads/main\n")},
-		"git --no-replace-objects merge-base --is-ancestor " + cleanupLocalBase + " " + cleanupRemoteBase:           {nil},
+		"git remote get-url origin":                                                                       {[]byte("git@github.com:StatPan/gira.git\n")},
+		"git rev-parse --path-format=absolute --git-path info/grafts":                                     {[]byte("/nonexistent/gira-grafts\n")},
+		"git rev-parse --show-toplevel":                                                                   {[]byte("/workspace/gira\n")},
+		"git worktree list --porcelain -z":                                                                repeatCleanupPayload([]byte("worktree /workspace/gira\x00HEAD aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\x00branch refs/heads/"+cleanupTicketBranch+"\x00\x00"), 4),
+		"git symbolic-ref --quiet refs/heads/" + cleanupTicketBranch:                                      {nil},
+		"git symbolic-ref --quiet refs/heads/main":                                                        {nil},
+		"git show-ref --verify --quiet refs/heads/" + cleanupTicketBranch:                                 {nil},
+		"git rev-parse refs/heads/" + cleanupTicketBranch:                                                 {[]byte(cleanupPRHead + "\n")},
+		"git --no-replace-objects merge-base --is-ancestor " + cleanupPRHead + " " + cleanupPRHead:        {nil},
+		"git show-ref --verify --quiet refs/heads/main":                                                   {nil},
+		"git rev-parse refs/heads/main":                                                                   {[]byte(cleanupLocalBase + "\n"), []byte(cleanupLocalBase + "\n"), []byte(cleanupRemoteBase + "\n")},
+		"git ls-remote --exit-code --heads origin refs/heads/main":                                        {[]byte(cleanupRemoteBase + "\trefs/heads/main\n"), []byte(cleanupRemoteBase + "\trefs/heads/main\n")},
+		"git --no-replace-objects merge-base --is-ancestor " + cleanupLocalBase + " " + cleanupRemoteBase: {nil},
 		"git -C /workspace/gira rev-parse --path-format=absolute --git-path BISECT_START --git-path rebase-merge/head-name --git-path rebase-apply/head-name --git-path rebase-merge/update-refs": repeatCleanupPayload([]byte("/nonexistent/gira-bisect\n/nonexistent/gira-rebase-merge\n/nonexistent/gira-rebase-apply\n/nonexistent/gira-update-refs\n"), 4),
 		"git fetch --no-write-fetch-head --no-tags --refmap= origin refs/heads/main":                                                                                                              {nil},
 		"git --no-replace-objects rev-parse --verify " + cleanupRemoteBase + "^{commit}":                                                                                                          {[]byte(cleanupRemoteBase + "\n")},
@@ -210,7 +212,7 @@ func TestLocalCleanupRefusesDirtyWorktreeUnmergedBranchAndNonFastForwardBase(t *
 
 	t.Run("unmerged local commits", func(t *testing.T) {
 		runner := cleanupRunner("/workspace/gira")
-		runner.errs["git --no-replace-objects merge-base --is-ancestor refs/heads/"+cleanupTicketBranch+" "+cleanupPRHead] = fmt.Errorf("exit status 1")
+		runner.errs["git --no-replace-objects merge-base --is-ancestor "+cleanupPRHead+" "+cleanupPRHead] = fmt.Errorf("exit status 1")
 		runner.outputs["git ls-remote --exit-code --heads origin refs/heads/main"] = [][]byte{[]byte(cleanupLocalBase + "\trefs/heads/main\n")}
 		cleanup, _ := runLocalCleanup(repo, runner, false, true, cleanupDevPRStatus(), true)
 		if cleanup.Branch.Status != "refused" || cleanup.Branch.Reason != "unmerged_local_commits" {
@@ -278,7 +280,7 @@ func TestLocalCleanupRefusesDirtyWorktreeUnmergedBranchAndNonFastForwardBase(t *
 		if cleanup.Branch.Status != "refused" || cleanup.Branch.Reason != "branch_reserved" {
 			t.Fatalf("update-refs reserved cleanup = %+v", cleanup)
 		}
-		if containsCall(runner.calls, "git --no-replace-objects merge-base --is-ancestor refs/heads/"+cleanupTicketBranch+" "+cleanupPRHead) {
+		if containsCall(runner.calls, "git --no-replace-objects merge-base --is-ancestor "+cleanupPRHead+" "+cleanupPRHead) {
 			t.Fatalf("reserved branch should not reach ancestry delete path: %v", runner.calls)
 		}
 	})
@@ -323,11 +325,42 @@ func TestLocalCleanupRefusesDirtyWorktreeUnmergedBranchAndNonFastForwardBase(t *
 	t.Run("replacement object cannot fake containment", func(t *testing.T) {
 		// Command-level regression: ancestry uses --no-replace-objects.
 		runner := cleanupRunner("/workspace/gira")
-		runner.errs["git --no-replace-objects merge-base --is-ancestor refs/heads/"+cleanupTicketBranch+" "+cleanupPRHead] = fmt.Errorf("exit status 1")
+		runner.errs["git --no-replace-objects merge-base --is-ancestor "+cleanupPRHead+" "+cleanupPRHead] = fmt.Errorf("exit status 1")
 		runner.outputs["git ls-remote --exit-code --heads origin refs/heads/main"] = [][]byte{[]byte(cleanupLocalBase + "\trefs/heads/main\n")}
 		cleanup, _ := runLocalCleanup(repo, runner, false, true, cleanupDevPRStatus(), true)
 		if cleanup.Branch.Status != "refused" || cleanup.Branch.Reason != "unmerged_local_commits" {
 			t.Fatalf("replacement ancestry cleanup = %+v", cleanup.Branch)
+		}
+	})
+
+	t.Run("legacy grafts present fails closed", func(t *testing.T) {
+		graftsPath := t.TempDir() + "/grafts"
+		if err := os.WriteFile(graftsPath, []byte(cleanupPRHead+" "+cleanupLocalBase+"\n"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		runner := cleanupRunner("/workspace/gira")
+		runner.outputs["git rev-parse --path-format=absolute --git-path info/grafts"] = [][]byte{[]byte(graftsPath + "\n")}
+		cleanup, _ := runLocalCleanup(repo, runner, false, true, cleanupDevPRStatus(), true)
+		if cleanup == nil || !cleanup.Skipped || cleanup.Reason != "legacy_grafts_present" {
+			t.Fatalf("legacy grafts cleanup = %+v", cleanup)
+		}
+		for _, call := range runner.calls {
+			if strings.HasPrefix(call, "git worktree remove") || strings.Contains(call, "update-ref --no-deref") || strings.Contains(call, " merge --ff-only") {
+				t.Fatalf("legacy grafts mutated repository: %v", runner.calls)
+			}
+		}
+	})
+
+	t.Run("comment-only legacy grafts file is inactive", func(t *testing.T) {
+		graftsPath := t.TempDir() + "/grafts"
+		if err := os.WriteFile(graftsPath, []byte("# comment\n\n"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		runner := cleanupRunner("/workspace/gira")
+		runner.outputs["git rev-parse --path-format=absolute --git-path info/grafts"] = [][]byte{[]byte(graftsPath + "\n")}
+		cleanup, _ := runLocalCleanup(repo, runner, true, true, cleanupDevPRStatus(), true)
+		if cleanup == nil || cleanup.Skipped || cleanup.Base.Status != "planned" {
+			t.Fatalf("comment-only grafts cleanup = %+v", cleanup)
 		}
 	})
 

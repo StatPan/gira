@@ -613,3 +613,97 @@ func TestLocalCleanupRealGitIgnoresReplaceObjectsForBaseAncestry(t *testing.T) {
 		t.Fatalf("base changed despite real non-fast-forward: %s", got)
 	}
 }
+
+type cleanupBranchFlipRunner struct {
+	dir       string
+	branchRef string
+	switchTo  string
+	restoreTo string
+	flipped   bool
+}
+
+func cleanupUpdateRefQuiet(dir string, ref string, sha string) error {
+	cmd := exec.Command("git", "-C", dir, "update-ref", ref, sha)
+	cmd.Env = append(os.Environ(), "GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_NOSYSTEM=1")
+	return cmd.Run()
+}
+
+func (r *cleanupBranchFlipRunner) Run(name string, args ...string) ([]byte, error) {
+	if !r.flipped && name == "git" && len(args) >= 2 && args[0] == "--no-replace-objects" && args[1] == "merge-base" {
+		r.flipped = true
+		if err := cleanupUpdateRefQuiet(r.dir, r.branchRef, r.switchTo); err != nil {
+			return nil, err
+		}
+		output, err := cleanupGitRunner{dir: r.dir}.Run(name, args...)
+		if restoreErr := cleanupUpdateRefQuiet(r.dir, r.branchRef, r.restoreTo); restoreErr != nil {
+			return nil, restoreErr
+		}
+		return output, err
+	}
+	return cleanupGitRunner{dir: r.dir}.Run(name, args...)
+}
+
+func TestLocalCleanupRealGitAncestryProofUsesCapturedBranchTip(t *testing.T) {
+	root := t.TempDir()
+	server := root + "/server"
+	clone := root + "/clone"
+	cleanupGit(t, root, "init", "-b", "main", server)
+	cleanupGit(t, server, "commit", "--allow-empty", "-m", "base")
+	cleanupGit(t, root, "clone", server, clone)
+	cleanupGit(t, clone, "checkout", "-b", cleanupTicketBranch)
+	cleanupGit(t, clone, "commit", "--allow-empty", "-m", "unmerged ticket")
+	ticketHead := cleanupGit(t, clone, "rev-parse", "HEAD")
+	cleanupGit(t, clone, "checkout", "main")
+	cleanupGit(t, clone, "commit", "--allow-empty", "-m", "pr head")
+	prHead := cleanupGit(t, clone, "rev-parse", "HEAD")
+	if cleanupGitOK(t, clone, "merge-base", "--is-ancestor", ticketHead, prHead) {
+		t.Fatalf("test setup has ticket tip contained in PR head")
+	}
+	runner := &cleanupBranchFlipRunner{dir: clone, branchRef: "refs/heads/" + cleanupTicketBranch, switchTo: prHead, restoreTo: ticketHead}
+
+	cleanup, _ := runLocalCleanup(RepoRef{Owner: "demo", Name: "repo"}, runner, false, true, cleanupStatusFor(prHead, cleanupTicketBranch), true)
+	if cleanup == nil || cleanup.Branch.Status != "refused" || cleanup.Branch.Reason != "unmerged_local_commits" {
+		t.Fatalf("captured-tip ancestry cleanup = %+v", cleanup)
+	}
+	if !runner.flipped {
+		t.Fatalf("test runner did not simulate branch ref flip")
+	}
+	if got := cleanupGit(t, clone, "rev-parse", "refs/heads/"+cleanupTicketBranch); got != ticketHead {
+		t.Fatalf("unmerged ticket branch changed or deleted: %s", got)
+	}
+}
+
+func TestLocalCleanupRealGitRefusesLegacyGrafts(t *testing.T) {
+	root := t.TempDir()
+	server := root + "/server"
+	clone := root + "/clone"
+	cleanupGit(t, root, "init", "-b", "main", server)
+	cleanupGit(t, server, "commit", "--allow-empty", "-m", "base")
+	cleanupGit(t, root, "clone", server, clone)
+	cleanupGit(t, clone, "checkout", "-b", cleanupTicketBranch)
+	cleanupGit(t, clone, "commit", "--allow-empty", "-m", "unmerged ticket")
+	ticketHead := cleanupGit(t, clone, "rev-parse", "HEAD")
+	cleanupGit(t, clone, "checkout", "main")
+	cleanupGit(t, clone, "commit", "--allow-empty", "-m", "pr head")
+	prHead := cleanupGit(t, clone, "rev-parse", "HEAD")
+	if cleanupGitOK(t, clone, "merge-base", "--is-ancestor", ticketHead, prHead) {
+		t.Fatalf("test setup has ticket tip contained in PR head")
+	}
+	if err := os.MkdirAll(clone+"/.git/info", 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(clone+"/.git/info/grafts", []byte(prHead+" "+ticketHead+"\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if !cleanupGitOK(t, clone, "--no-replace-objects", "merge-base", "--is-ancestor", ticketHead, prHead) {
+		t.Skip("installed Git does not honor legacy grafts")
+	}
+
+	cleanup, _ := runLocalCleanup(RepoRef{Owner: "demo", Name: "repo"}, cleanupGitRunner{dir: clone}, false, true, cleanupStatusFor(prHead, cleanupTicketBranch), true)
+	if cleanup == nil || !cleanup.Skipped || cleanup.Reason != "legacy_grafts_present" {
+		t.Fatalf("legacy grafts cleanup = %+v", cleanup)
+	}
+	if got := cleanupGit(t, clone, "rev-parse", "refs/heads/"+cleanupTicketBranch); got != ticketHead {
+		t.Fatalf("legacy-grafted ticket branch changed or deleted: %s", got)
+	}
+}

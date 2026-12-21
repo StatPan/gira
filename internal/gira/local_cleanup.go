@@ -93,6 +93,17 @@ func runLocalCleanup(repo RepoRef, runner CommandRunner, dryRun bool, merged boo
 	if err != nil || !strings.EqualFold(currentRepo.FullName(), repo.FullName()) {
 		return skipAll("checkout_repo_mismatch")
 	}
+	graftsOut, graftsErr := runner.Run("git", "rev-parse", "--path-format=absolute", "--git-path", "info/grafts")
+	if graftsErr != nil {
+		return skipAll("worktree_state_unavailable")
+	}
+	activeGrafts, graftsReadErr := localActiveLegacyGrafts(trimGitLineOutput(graftsOut))
+	if graftsReadErr != nil {
+		return skipAll("worktree_state_unavailable")
+	}
+	if activeGrafts {
+		return skipAll("legacy_grafts_present")
+	}
 	toplevelOut, err := runner.Run("git", "rev-parse", "--show-toplevel")
 	if err != nil {
 		return skipAll("current_worktree_unavailable")
@@ -146,7 +157,7 @@ func runLocalCleanup(repo RepoRef, runner CommandRunner, dryRun bool, merged boo
 		if !IsFullCommitSHA(branchTipSHA) {
 			branchStep = WorkFinishLocalCleanupStep{Status: "failed", Reason: "branch_lookup_failed", Target: ticketBranch, Detail: "branch tip is not a full commit SHA"}
 			worktreeBlockReason = "branch_lookup_failed"
-		} else if _, err := runner.Run("git", "--no-replace-objects", "merge-base", "--is-ancestor", "refs/heads/"+ticketBranch, prHeadSHA); err != nil {
+		} else if _, err := runner.Run("git", "--no-replace-objects", "merge-base", "--is-ancestor", branchTipSHA, prHeadSHA); err != nil {
 			if localGitExitStatus(err, 1) {
 				branchStep = WorkFinishLocalCleanupStep{Status: "refused", Reason: "unmerged_local_commits", Target: ticketBranch, Detail: fmt.Sprintf("branch tip %s is not contained in merged PR head %s", branchTipSHA, prHeadSHA)}
 				worktreeBlockReason = "unmerged_local_commits"
@@ -689,6 +700,27 @@ func localWorktreeHiddenIndexFlags(runner CommandRunner, path string) (bool, err
 		if len(record) < 2 || record[0] != 'H' {
 			return true, nil
 		}
+	}
+	return false, nil
+}
+
+func localActiveLegacyGrafts(path string) (bool, error) {
+	if path == "" {
+		return false, fmt.Errorf("empty legacy grafts path")
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return false, nil
+		}
+		return false, err
+	}
+	for _, rawLine := range strings.Split(string(data), "\n") {
+		line := strings.TrimSpace(rawLine)
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		return true, nil
 	}
 	return false, nil
 }

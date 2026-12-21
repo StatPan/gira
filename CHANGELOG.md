@@ -21,9 +21,11 @@ Added:
   configured ref mappings disabled, re-observes the remote head after fetch,
   and dry-run plans without mutation (marking a remote base fetch as
   provisional). Ancestry and fast-forward operations ignore local replacement
-  objects, paths with trailing spaces or newlines and tag/branch name
-  collisions are handled safely, and the published finish receipt records
-  cleanup state without local paths or raw diagnostics (#1026).
+  objects, branch ancestry is proven against the same captured tip SHA used by
+  compare-and-swap deletion, active legacy graft files fail closed, paths with
+  trailing spaces or newlines and tag/branch name collisions are handled
+  safely, and the published finish receipt records cleanup state without local
+  paths or raw diagnostics (#1026).
 - `ticket finish` now allows PRs with zero reported checks when the PR base
   branch confirms no required checks are configured (both classic protection
   and all ruleset pages validly report none), records the `no_required_checks`

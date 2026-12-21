@@ -289,8 +289,10 @@ verified merged and never forces:
   Unparsable reservation state fails closed. Unmerged local commits are refused
   (`unmerged_local_commits`) without removing the worktree; reserved branches
   are refused (`branch_reserved`); symbolic refs are refused before mutation;
-  ancestry uses `--no-replace-objects` so local replacement grafts cannot fake
-  containment;
+  ancestry is proven against the captured branch tip SHA (the same immutable
+  SHA used by compare-and-swap deletion) with `--no-replace-objects` so local
+  replacement grafts cannot fake containment; an active legacy graft file makes
+  cleanup fail closed (`legacy_grafts_present`) before any mutation;
   deletion rechecks ownership and reservation and uses a non-dereferencing
   compare-and-swap `git update-ref --no-deref -d` bounded to the planned tip.
   Stale `branch.<name>` config is removed after deletion.

@@ -88,8 +88,10 @@ handoff path.
   `--update-refs`), unmerged local commits, symbolic refs, and non-fast-forward,
   dirty, changed, hidden-index-flagged, or ignored-file-conflicting base
   worktrees are refused or reported without forcing; ancestry and merge checks
-  ignore local replacement objects, and stale branch config is removed after
-  branch deletion. The published receipt omits local paths and raw Git
+  ignore local replacement objects, branch ancestry is proven against the
+  exact tip SHA being deleted, active legacy grafts fail closed, and stale
+  branch config is removed after branch deletion. The published receipt omits
+  local paths and raw Git
   diagnostics. The current worktree cannot be removed while finish runs inside
   it (reported as `current_worktree`); run cleanup from the primary checkout to
   remove the linked ticket worktree and branch.

@@ -613,7 +613,25 @@ func StartWorkWithOptions(repo RepoRef, issueNumber int, options WorkStartOption
 
 	var start DevStartResult
 	branchSource := strings.TrimSpace(base.WorkBranchSource)
-	statusLabels := append([]string(nil), issue.Labels...)
+	statusLabels := append([]string{}, issue.Labels...)
+	validateFreshIssue := func(fresh devStartIssue) error {
+		statusLabels = append([]string{}, fresh.Labels...)
+		if gate.declared {
+			freshMove, moveErr := gate.moveForIssue("start", fresh.Labels, fresh.State)
+			if moveErr != nil {
+				if isStatuslessOpenIssue(fresh.State, fresh.Labels) {
+					return fmt.Errorf("%w; configure a declared start transition from a ready status in .gira/config.yaml before retrying", moveErr)
+				}
+				return moveErr
+			}
+			startMove = freshMove
+			if label := strings.TrimSpace(freshMove.label); label != "" {
+				nextStatusLabel = label
+				result.nextStatusLabel = label
+			}
+		}
+		return nil
+	}
 	switch strategy {
 	case "current":
 		branch, err := currentWorkBranch(runner)
@@ -642,10 +660,7 @@ func StartWorkWithOptions(repo RepoRef, issueNumber int, options WorkStartOption
 		result.BranchSource = "adopted"
 		branchSource = "adopted"
 	default:
-		start, err = StartDevBranchWithOptions(repo, issueNumber, DevStartOptions{Pattern: pattern, Branch: base.WorkBranch, Base: base.BaseBranch, DryRun: options.DryRun, Force: alreadyStarted || (!operationPolicy.RequiresManagedDelivery() && strings.EqualFold(issue.State, "open") && !explicitBlocked), RequireCleanWorktree: true}, runner)
-		if start.labels != nil {
-			statusLabels = append([]string(nil), start.labels...)
-		}
+		start, err = StartDevBranchWithOptions(repo, issueNumber, DevStartOptions{Pattern: pattern, Branch: base.WorkBranch, Base: base.BaseBranch, DryRun: options.DryRun, Force: alreadyStarted || (!operationPolicy.RequiresManagedDelivery() && strings.EqualFold(issue.State, "open") && !explicitBlocked), RequireCleanWorktree: true, validate: validateFreshIssue}, runner)
 		result.Title = start.Title
 		result.Branch = start.Branch
 		result.CreatedBranch = start.Created

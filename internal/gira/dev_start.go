@@ -22,8 +22,6 @@ type DevStartResult struct {
 	Failures    map[string]string          `json:"failures,omitempty"`
 	BranchReuse *DevStartBranchReuseCheck  `json:"branch_reuse,omitempty"`
 	Preflight   *DevStartWorktreePreflight `json:"preflight,omitempty"`
-
-	labels []string
 }
 
 // DevStartWorktreePreflight records the local context checked before a ticket
@@ -59,6 +57,7 @@ type DevStartOptions struct {
 	DryRun               bool
 	Force                bool
 	RequireCleanWorktree bool
+	validate             func(devStartIssue) error
 }
 
 type devStartIssue struct {
@@ -98,7 +97,12 @@ func StartDevBranchWithOptions(repo RepoRef, issueNumber int, options DevStartOp
 	if err := validateGitBranchPushName(branch); err != nil {
 		return DevStartResult{}, fmt.Errorf("invalid work branch: %w", err)
 	}
-	result := DevStartResult{Repo: repo.FullName(), Issue: issue.Number, Title: issue.Title, Branch: branch, Base: base, DryRun: options.DryRun, Checked: map[string]bool{}, Failures: map[string]string{}, labels: append([]string(nil), issue.Labels...)}
+	result := DevStartResult{Repo: repo.FullName(), Issue: issue.Number, Title: issue.Title, Branch: branch, Base: base, DryRun: options.DryRun, Checked: map[string]bool{}, Failures: map[string]string{}}
+	if options.validate != nil {
+		if err := options.validate(issue); err != nil {
+			return result, err
+		}
+	}
 
 	result.Checked["issue_exists"] = true
 	if issue.IsPR {

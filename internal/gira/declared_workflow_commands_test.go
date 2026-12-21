@@ -174,6 +174,48 @@ func TestWorkflowDefaultReadyStatusUsesNamedStartSource(t *testing.T) {
 	}
 }
 
+func TestStartWorkDeclaredWorkflowRejectsFreshInvalidStartSourceBeforeMutation(t *testing.T) {
+	chdirDeclaredWorkflow(t, `  statuses:
+    - { name: ready, category: to_do }
+    - { name: triage, category: to_do }
+    - { name: doing, category: in_progress }
+    - { name: done, category: done }
+  transitions:
+    - { name: start, from: triage, to: doing }
+    - { name: reject, from: ready, to: done }
+    - { name: finish, from: doing, to: done }
+  finish_target: done
+`)
+	repo := RepoRef{Owner: "StatPan", Name: "gira"}
+	issueKey := "gh api repos/StatPan/gira/issues/126"
+	runner := &workRunner{
+		queues: map[string][][]byte{
+			issueKey: {
+				[]byte(`{"number":126,"title":"Work command","state":"open","labels":[{"name":"type:task"}]}`),
+				[]byte(`{"number":126,"title":"Work command","state":"open","labels":[{"name":"status:ready"}]}`),
+			},
+		},
+		outputs: map[string][]byte{
+			"git checkout -b issue-126-work-command origin/main":                           nil,
+			"gh api repos/StatPan/gira/issues/126/labels/status:ready -X DELETE":           nil,
+			"gh api repos/StatPan/gira/issues/126/labels -X POST -f labels[]=status:doing": nil,
+		},
+		errs: map[string]error{
+			"git show-ref --verify --quiet refs/heads/issue-126-work-command": fmt.Errorf("exit status 1"),
+			"git ls-remote --exit-code --heads origin issue-126-work-command": fmt.Errorf("exit status 2"),
+		},
+	}
+	_, err := StartWork(repo, 126, false, runner)
+	if err == nil || !strings.Contains(err.Error(), "missing_transition") {
+		t.Fatalf("expected fresh source transition rejection, got %v", err)
+	}
+	for _, call := range runner.calls {
+		if strings.HasPrefix(call, "git checkout") || strings.Contains(call, "/labels") {
+			t.Fatalf("fresh invalid source mutated state: %v", runner.calls)
+		}
+	}
+}
+
 func TestStartWorkDeclaredWorkflowStatuslessOpenIssueUsesValidStartSource(t *testing.T) {
 	chdirDeclaredWorkflow(t, `  statuses:
     - { name: backlog, category: to_do }

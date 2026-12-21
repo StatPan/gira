@@ -608,6 +608,40 @@ func TestStartWorkUsesFreshLabelsForStatusMutationAfterSecondRead(t *testing.T) 
 	}
 }
 
+func TestStartWorkUsesEmptyFreshLabelsAfterSecondReadClearsStatus(t *testing.T) {
+	configureManagedRequiredPolicyTest(t)
+	repo := RepoRef{Owner: "StatPan", Name: "gira"}
+	issueKey := "gh api repos/StatPan/gira/issues/126"
+	runner := &workRunner{
+		queues: map[string][][]byte{
+			issueKey: {
+				[]byte(`{"number":126,"title":"Work command","state":"open","labels":[{"name":"status:ready"}]}`),
+				[]byte(`{"number":126,"title":"Work command","state":"open","labels":[]}`),
+			},
+		},
+		outputs: map[string][]byte{
+			"git checkout -b issue-126-work-command origin/main":                                 nil,
+			"gh api repos/StatPan/gira/issues/126/labels -X POST -f labels[]=status:in-progress": nil,
+		},
+		errs: map[string]error{
+			"git show-ref --verify --quiet refs/heads/issue-126-work-command": fmt.Errorf("exit status 1"),
+			"git ls-remote --exit-code --heads origin issue-126-work-command": fmt.Errorf("exit status 2"),
+		},
+	}
+	result, err := StartWork(repo, 126, false, runner)
+	if err != nil {
+		t.Fatalf("StartWork error: %v", err)
+	}
+	if !result.Started || !containsCall(runner.calls, "gh api repos/StatPan/gira/issues/126/labels -X POST -f labels[]=status:in-progress") {
+		t.Fatalf("statusless fresh snapshot did not receive in-progress label: %+v calls=%v", result, runner.calls)
+	}
+	for _, call := range runner.calls {
+		if strings.Contains(call, "labels/status:ready") && strings.Contains(call, "-X DELETE") {
+			t.Fatalf("stale status label deletion attempted: %v", runner.calls)
+		}
+	}
+}
+
 func TestStartWorkObservationDoesNotForcePastBlockerOnSecondRead(t *testing.T) {
 	configureObservationPolicyTest(t)
 	repo := RepoRef{Owner: "StatPan", Name: "gira"}

@@ -129,7 +129,8 @@ classifies changed files with `scripts/ci-changes.sh`:
   the direct installer smoke.
 - `docs/`, `docs-site/`, `README.md`, `AGENTS.md`, and `CHANGELOG.md`: docs
   contract refresh/diff with tracked-file verification, docs-dependent Go tests,
-  link check, and docs site build. Changes to the docs refresh entry point or
+  analytics loader and output verification, link check, and docs site build.
+  Changes to the docs refresh entry point or
   generator implementation (`scripts/refresh-docs-contract.go`,
   `internal/gira/docs_contract.go`, `internal/gira/agent_guidance.go`, and
   `internal/gira/command_registry.go`) also select the docs check.

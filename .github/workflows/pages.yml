@@ -28,6 +28,8 @@ jobs:
         run: npm ci
 
       - name: Validate docs contract and build docs site
+        env:
+          GIRA_DOCS_CF_WEB_ANALYTICS_TOKEN: ${{ secrets.GIRA_DOCS_CF_WEB_ANALYTICS_TOKEN }}
         run: sh scripts/check-docs-contract.sh .
 
       - name: Configure Pages

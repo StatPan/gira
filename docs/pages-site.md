@@ -19,6 +19,27 @@ For local editing:
 npm run docs:dev
 ```
 
+## Production Analytics
+
+The production docs site loads Cloudflare Web Analytics at most once per
+document on the exact origin `https://gira.statpan.com`. The Docs site workflow
+passes the repository secret `GIRA_DOCS_CF_WEB_ANALYTICS_TOKEN` as the build
+environment variable of the same name only to its main-push build step.
+
+The VitePress configuration reads that variable at build time and injects a
+guarded loader into the generated `head`. The loader refuses non-production
+origins and duplicate insertion, and appends the Cloudflare beacon module with
+its `data-cf-beacon` token configuration. When the variable is absent or empty,
+the build emits no analytics markup. A configured value with unexpected
+characters fails the build without printing the value.
+
+Local builds, PR checks, release-validation docs builds, previews, and other
+origins never load the beacon. Keep Cloudflare automatic Web Analytics
+injection off for this host to avoid duplicate beacons. The docs contract runs
+`node scripts/test-docs-analytics.mjs` and verifies the rendered `site` output
+with `node scripts/check-docs-analytics.mjs site`; the Pages workflow runs the
+same contract with the repository secret available to the main-push build.
+
 ## Deployment
 
 Pull requests do not run this workflow. Docs changes are validated by the `Go

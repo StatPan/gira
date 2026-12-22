@@ -23,7 +23,18 @@ manual report shape has been reused across release cycles.
 | Release assets | GitHub Release asset `download_count` | Native binary pull proxy | Checksums and archives should be counted separately. |
 | Repo engagement | GitHub stars, forks, watchers, issues, PRs | Public project interest | Low counts do not prove no usage. |
 | Repo traffic | GitHub views, clones, referrers, paths | Short-window discovery | GitHub traffic is a 14-day aggregate and clone spikes may be automation-heavy. |
-| Docs traffic | Privacy-safe aggregate docs analytics, if enabled | Onboarding interest | Not enabled by default; do not add invasive tracking. |
+| Docs traffic | Cloudflare Web Analytics on the production docs site | Onboarding interest | Cookie-free aggregate page views only; production origin only. |
+
+## Docs Analytics And Privacy
+
+The production documentation site at `https://gira.statpan.com` uses Cloudflare
+Web Analytics for aggregate, cookie-free page-view measurement. The beacon
+loader runs only on that exact production origin, loads the beacon at most once
+per document, and is included only in the production docs build. Local builds,
+previews, PR checks, and other origins do not load it.
+
+Gira's CLI does not send telemetry, and this report does not use user-level
+events or attempt to identify individual readers.
 
 ## Snapshot Commands
 
@@ -48,8 +59,8 @@ monthly while the project is early.
   binary acquisition.
 - Treat GitHub stars, forks, issues, and PRs as engagement, not usage.
 - Treat GitHub traffic as short-window discovery only.
-- Treat docs traffic as unknown until privacy-safe aggregate measurement is
-  deliberately enabled.
+- Treat docs traffic as onboarding interest from cookie-free aggregate page
+  views, not as proof of active use.
 - Never store IP addresses, user agents, or user-level events for this report.
 
 ## Related Docs

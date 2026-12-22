@@ -91,7 +91,7 @@ out=$(run_pr scripts-only)
 expect scripts-only false false false false false true "$out"
 
 # Docs tooling and refresh generator affect docs and their own areas.
-commit_changes docs-script scripts/check-docs-contract.sh scripts/check-docs-links.mjs scripts/build-docs-site.sh scripts/check-generated-docs.sh scripts/test-generated-docs.sh
+commit_changes docs-script scripts/check-docs-contract.sh scripts/check-docs-links.mjs scripts/build-docs-site.sh scripts/check-generated-docs.sh scripts/test-generated-docs.sh scripts/check-docs-analytics.mjs scripts/test-docs-analytics.mjs
 out=$(run_pr docs-script)
 expect docs-script false false true false false true "$out"
 commit_changes refresh-docs scripts/refresh-docs-contract.go

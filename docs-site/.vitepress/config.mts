@@ -1,9 +1,11 @@
 import { defineConfig } from 'vitepress'
+import { buildAnalyticsHead } from './analytics.mjs'
 
 export default defineConfig({
   title: 'Gira',
   description: 'Jira-style project flow on GitHub',
   cleanUrls: true,
+  head: buildAnalyticsHead(),
   sitemap: {
     hostname: 'https://gira.statpan.com'
   },

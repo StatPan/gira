@@ -30,7 +30,7 @@ snapshots with the same fields and the reporting format stabilizes.
 | Binary pull signal | GitHub Release asset `download_count` | GitHub Releases REST API | Native release archive or checksum was downloaded. Closest public proxy for actual binary acquisition. | Installers may download checksums separately; package wrappers may pull assets; repeated downloads inflate counts. |
 | Repo engagement | stars, forks, watchers, issues, PRs | GitHub repo API and issue/PR APIs | Lightweight public interest and contribution signal. | Very early projects can be used without stars; low counts do not prove no usage. |
 | Repo traffic | views, clones, referrers, paths | GitHub traffic API | Short-window anonymous repo discovery and clone signal. | GitHub exposes only recent aggregate traffic and clone spikes can be bot/scraper-heavy. |
-| Docs interest | docs visits and top pages | Privacy-safe docs analytics, if explicitly enabled | Product education and onboarding interest. | GitHub Pages does not provide a full product analytics surface; adding client analytics is a product/privacy decision. |
+| Docs interest | aggregate docs visits and top pages | Cloudflare Web Analytics manual beacon on the production docs origin | Product education and onboarding interest. | Cookie-free aggregate measurement only; loaded only on the exact production origin. |
 | Release health | publish channel success and smoke checks | GitHub Actions release workflow plus manual smoke tests | Whether each channel is healthy enough to trust signal from it. | A channel with failed publishing should not be interpreted as low adoption. |
 
 ## Current Baseline Snapshot
@@ -166,6 +166,14 @@ Privacy-safe docs measurement options, in order:
    note and no user-identifying tracking.
 3. Server-side CDN analytics if the domain is fronted by a provider that exposes
    aggregate page metrics.
+
+The production docs site at `https://gira.statpan.com` uses option 2: a
+Cloudflare Web Analytics manual beacon for aggregate, cookie-free page-view
+measurement. The VitePress build injects a guarded loader only when
+`GIRA_DOCS_CF_WEB_ANALYTICS_TOKEN` is configured, and the loader loads the
+beacon only on the exact production origin, at most once per document. Local
+builds, PR checks, previews, and other origins do not load it. The public
+privacy note is in [Adoption Signals](../docs-site/adoption-signals.md).
 
 Do not add Google Analytics or user-identifying telemetry by default.
 

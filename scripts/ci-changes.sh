@@ -88,7 +88,7 @@ classify_path() {
   esac
 
   case "$path" in
-    scripts/check-docs-contract.sh|scripts/check-docs-links.mjs|scripts/build-docs-site.sh|scripts/check-generated-docs.sh|scripts/test-generated-docs.sh)
+    scripts/check-docs-contract.sh|scripts/check-docs-links.mjs|scripts/build-docs-site.sh|scripts/check-generated-docs.sh|scripts/test-generated-docs.sh|scripts/check-docs-analytics.mjs|scripts/test-docs-analytics.mjs)
       docs=true
       scripts=true
       known=true

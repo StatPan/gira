@@ -11,12 +11,17 @@ Changed:
 - `gira run receipt` converts a completed reviewer run result into the
   `gira:independent-review/v1` PR review receipt. It requires the run to record
   the reviewed PR head/base, rechecks that binding against the current PR,
-  validates the committed base-branch review policy, refuses author or
-  ambiguous recorders, pins the posted review to the reviewed head, and rejects
-  contradictory reviewer verdicts. `request_changes` becomes a `BLOCKED` receipt
-  with an open blocking finding; a later approving run with a stable reviewer
-  identity can resolve it with `--resolve`. Recorded-review verification also
-  excludes author-posted receipts without vetoing later valid evidence (#1056).
+  validates the recorded-review policy read from
+  `config/independent-review-gate.v1.json` at the PR base, pins the posted
+  review to the reviewed head, and rejects contradictory reviewer verdicts.
+  Independence is enforced on distinct reviewer and implementer run identities,
+  so the recording GitHub account may be the PR author and main-only
+  repositories can allow `main` as the recorded base. Missing or invalid gate
+  files fail closed. `gira run complete` stores a result from a reviewer
+  executed outside Gira's codex launcher and marks that run completed.
+  `request_changes` becomes a `BLOCKED` receipt with an open blocking finding; a
+  later approving run with a stable reviewer identity can resolve it with
+  `--resolve`.
 
 - Judgment points are inventoried in `docs/judgment-points.md` with their code
   location, pass/fail condition, automatic trigger, and whether they have

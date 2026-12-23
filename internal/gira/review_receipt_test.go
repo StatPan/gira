@@ -28,12 +28,16 @@ profiles:
     labels: []
 `
 
+const reviewReceiptTestGate = `{"schema_version":"independent-review-gate/v1","policy":"required_or_recorded_independent","allowed_recorders":["review-bot","implementer"],"allowed_base_branches":["dev"]}`
+
 type reviewReceiptTestRunner struct {
 	login      string
 	posts      []string
 	postCommit string
 	reviews    []finishReview
 	config     string
+	gate       string
+	noGate     bool
 }
 
 func (r *reviewReceiptTestRunner) Run(name string, args ...string) ([]byte, error) {
@@ -50,6 +54,15 @@ func (r *reviewReceiptTestRunner) Run(name string, args ...string) ([]byte, erro
 		return json.Marshal(map[string]string{
 			"type": "file", "path": ".gira/config.yaml", "encoding": "base64", "content": content,
 		})
+	case "gh api repos/StatPan/gira/contents/config/independent-review-gate.v1.json --method GET -f ref=" + reviewReceiptTestBase:
+		if r.noGate {
+			return nil, fmt.Errorf("HTTP 404: Not Found")
+		}
+		gate := r.gate
+		if gate == "" {
+			gate = reviewReceiptTestGate
+		}
+		return githubContentsFile(RecordedReviewGatePath, gate), nil
 	case "gh api repos/StatPan/gira/pulls/8/reviews --paginate --slurp":
 		return json.Marshal([][]finishReview{r.reviews})
 	}
@@ -459,12 +472,12 @@ func TestBuildReviewReceiptRequestChangesCarriesBlockingFinding(t *testing.T) {
 	}
 }
 
-func TestBuildReviewReceiptRejectsAuthorRecorder(t *testing.T) {
+func TestBuildReviewReceiptAllowsAuthorRecorder(t *testing.T) {
 	stateRoot := t.TempDir()
 	writeReviewerRunFixture(t, stateRoot, "review-run-3", "reviewer", "recommended_action: approve\n")
 	status := reviewReceiptTestStatus(strings.Repeat("a", 40), strings.Repeat("b", 40))
 	runner := &reviewReceiptTestRunner{login: status.Author}
-	_, err := BuildReviewReceiptReport(ReviewReceiptInput{
+	report, err := BuildReviewReceiptReport(ReviewReceiptInput{
 		Repo:              RepoRef{Owner: "StatPan", Name: "gira"},
 		Ticket:            7,
 		RunID:             "review-run-3",
@@ -473,8 +486,25 @@ func TestBuildReviewReceiptRejectsAuthorRecorder(t *testing.T) {
 		ImplementerRunRef: "worker://implementer-run-3",
 		DryRun:            true,
 	}, &status, runner)
-	if err == nil || !strings.Contains(err.Error(), "pull request author") {
-		t.Fatalf("author recorder must be rejected, got %v", err)
+	if err != nil {
+		t.Fatalf("the PR author may record a receipt when reviewer and implementer runs differ: %v", err)
+	}
+	if report.Receipt == nil || report.Receipt.Recorder != status.Author ||
+		report.Receipt.Reviewer.RunRef == report.Receipt.Implementer.RunRef ||
+		report.Receipt.Reviewer.ID == report.Receipt.Implementer.ID {
+		t.Fatalf("receipt must keep the recorder account and distinct run identities: %+v", report.Receipt)
+	}
+	review := finishReview{ID: 5, State: "COMMENTED", CommitID: reviewReceiptTestHead, SubmittedAt: "2026-12-23T10:00:00Z", Body: report.Body}
+	review.User.Login = status.Author
+	resolved, _, _, _, _ := evaluateIndependentReviewReceipts(RepoRef{Owner: "StatPan", Name: "gira"}, status, FinishReviewPolicy{
+		Value: FinishReviewPolicyRecordedIndependent,
+		RecordedReview: &RecordedReviewConfig{
+			AllowedRecorders:    []string{"implementer"},
+			AllowedBaseBranches: []string{"dev"},
+		},
+	}, []finishReview{review})
+	if resolved.Status != "independent_recorded" {
+		t.Fatalf("an author-recorded receipt with separate run identities must satisfy the verifier: %+v", resolved)
 	}
 }
 
@@ -497,7 +527,7 @@ func TestBuildReviewReceiptRequiresReviewerRole(t *testing.T) {
 	}
 }
 
-func TestRecordedReviewRejectsAuthorReceipt(t *testing.T) {
+func TestRecordedReviewAcceptsAuthorRecordedReceipt(t *testing.T) {
 	const (
 		headSHA = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
 		baseSHA = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
@@ -537,8 +567,8 @@ func TestRecordedReviewRejectsAuthorReceipt(t *testing.T) {
 	}}
 	evidence := FinishReviewEvidence{HeadSHA: headSHA, BaseSHA: baseSHA, Decision: "COMMENTED"}
 	got := recordedIndependentReviewEvidence(repo, status, policy, runner, evidence)
-	if got.Blocker != "recorded_review_author" {
-		t.Fatalf("author receipt blocker=%q, want recorded_review_author (%+v)", got.Blocker, got)
+	if got.Status != "independent_recorded" || got.Blocker != "" || got.Recorder != "implementer" {
+		t.Fatalf("author-recorded receipt with distinct reviewer run must satisfy the gate: %+v", got)
 	}
 }
 
@@ -566,7 +596,7 @@ func TestRecordedReviewBlocksWithoutAnyReceipt(t *testing.T) {
 	}
 }
 
-func TestRecordedReviewRequiresAuthorMetadata(t *testing.T) {
+func TestRecordedReviewDoesNotDependOnAuthorMetadata(t *testing.T) {
 	const (
 		headSHA = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
 		baseSHA = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
@@ -603,16 +633,13 @@ func TestRecordedReviewRequiresAuthorMetadata(t *testing.T) {
 
 	evidence := FinishReviewEvidence{HeadSHA: headSHA, BaseSHA: baseSHA, Decision: "COMMENTED"}
 	runner := &finishPolicyTestRunner{outputs: map[string][]byte{reviewsKey: mustJSON(t, [][]finishReview{{review}})}}
-	if got := recordedIndependentReviewEvidence(repo, status, policy, runner, evidence); got.Blocker != "review_evidence_unavailable" {
-		t.Fatalf("unreadable author metadata must fail closed, got %+v", got)
+	if got := recordedIndependentReviewEvidence(repo, status, policy, runner, evidence); got.Status != "independent_recorded" || got.Blocker != "" {
+		t.Fatalf("a valid receipt must not require pull request author metadata, got %+v", got)
 	}
-
-	runner = &finishPolicyTestRunner{outputs: map[string][]byte{
-		reviewsKey: mustJSON(t, [][]finishReview{{review}}),
-		"gh pr view 8 --repo StatPan/gira --json author --jq .author.login": []byte("review-bot\n"),
-	}}
-	if got := recordedIndependentReviewEvidence(repo, status, policy, runner, evidence); got.Blocker != "recorded_review_author" {
-		t.Fatalf("a fetched author receipt must be rejected, got %+v", got)
+	for _, call := range runner.calls {
+		if strings.Contains(call, "author") {
+			t.Fatalf("finish must not read author metadata to evaluate independence: %v", runner.calls)
+		}
 	}
 }
 
@@ -654,7 +681,7 @@ func TestBuildReviewReceiptRequiresCompletedRunAndTrustedBinding(t *testing.T) {
 	}
 }
 
-func TestRecordedReviewRecoversFromAuthorReceipt(t *testing.T) {
+func TestRecordedReviewUsesLatestReceiptFromSameAccount(t *testing.T) {
 	const (
 		headSHA = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
 		baseSHA = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
@@ -665,7 +692,7 @@ func TestRecordedReviewRecoversFromAuthorReceipt(t *testing.T) {
 	policy := FinishReviewPolicy{
 		Value: FinishReviewPolicyRecordedIndependent,
 		RecordedReview: &RecordedReviewConfig{
-			AllowedRecorders:    []string{"review-bot"},
+			AllowedRecorders:    []string{"review-bot", "implementer"},
 			AllowedBaseBranches: []string{"dev"},
 		},
 	}
@@ -700,8 +727,8 @@ func TestRecordedReviewRecoversFromAuthorReceipt(t *testing.T) {
 
 	evidence := FinishReviewEvidence{HeadSHA: headSHA, BaseSHA: baseSHA, Decision: "COMMENTED"}
 	got := recordedIndependentReviewEvidence(repo, status, policy, runner, evidence)
-	if got.Status != "independent_recorded" || got.Blocker != "" {
-		t.Fatalf("a later valid receipt must recover from an author receipt: %+v", got)
+	if got.Status != "independent_recorded" || got.Blocker != "" || got.ReviewerID != "reviewer-a" {
+		t.Fatalf("the latest valid receipt from the same recorder must win: %+v", got)
 	}
 
 	mainOnly := status
@@ -709,7 +736,7 @@ func TestRecordedReviewRecoversFromAuthorReceipt(t *testing.T) {
 	nativeEvidence := FinishReviewEvidence{HeadSHA: headSHA, BaseSHA: baseSHA, Decision: "APPROVED"}
 	got = recordedIndependentReviewEvidence(repo, mainOnly, policy, runner, nativeEvidence)
 	if got.Status != "approved" || got.Source != "github_approval" || got.Blocker != "" {
-		t.Fatalf("an author receipt must not veto a native current-head approval: %+v", got)
+		t.Fatalf("a receipt from an allowlisted base must not veto a native current-head approval: %+v", got)
 	}
 }
 

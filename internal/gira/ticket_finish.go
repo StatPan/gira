@@ -986,7 +986,7 @@ func revalidateRecordedReviewBeforeMerge(repo RepoRef, issueNumber int, reviewed
 		}
 	}
 	freshPolicy := resolveFinishReviewPolicy(repo, fresh, runner)
-	if freshPolicy.ValidationError != "" || freshPolicy.Value != reviewedPolicy.Value || freshPolicy.Source != reviewedPolicy.Source {
+	if freshPolicy.ValidationError != "" || !sameFinishReviewPolicy(freshPolicy, reviewedPolicy) {
 		return fresh, fmt.Errorf("committed review policy changed or could not be revalidated")
 	}
 	evidence := finishReviewEvidence(repo, fresh, freshPolicy, runner)

@@ -1769,6 +1769,22 @@ func CoreCommandSpecs() []CommandSpec {
 			Docs: []string{"docs/local-runtime-projection-storage.md", "docs-site/command-reference.md"},
 		},
 		{
+			Path:    []string{"run", "complete"},
+			Summary: "Store an externally executed run result and mark the run completed.",
+			Usage:   "gira run complete --id RUN_ID --result-file PATH|- [--ticket N] [--repo OWNER/REPO] [--state-root PATH] --dry-run|--apply [--json]",
+			Flags: []FlagSpec{
+				{Name: "--id", Summary: "Local run id to complete."},
+				{Name: "--result-file", Summary: "Read the completed run result from file, or - for stdin."},
+				{Name: "--ticket", Summary: "Filter by ticket number. Inferred from the selected run when omitted."},
+				{Name: "--repo", Summary: "Target GitHub repo in OWNER/REPO format."},
+				{Name: "--state-root", Summary: "Override private local Gira state root."},
+				{Name: "--dry-run", Summary: "Preview without writing the result or manifest."},
+				{Name: "--apply", Summary: "Write the result and mark the run completed."},
+				{Name: "--json", Summary: "Emit stable run-complete-report JSON."},
+			},
+			Docs: []string{"docs/finish-review-policy.md", "docs/local-runtime-projection-storage.md", "docs-site/command-reference.md"},
+		},
+		{
 			Path:    []string{"run", "receipt"},
 			Summary: "Convert a completed reviewer run result into a COMMENTED independent-review receipt.",
 			Usage:   "gira run receipt --id RUN_ID [--ticket N] [--repo OWNER/REPO] [--reviewer-id ID] --implementer-id ID --implementer-run-ref REF [--resolve FINDING_ID] --dry-run|--apply [--json]",
@@ -2368,6 +2384,8 @@ func applyAdapterCapabilities(specs []CommandSpec) {
 			specs[i].Adapter = adapterApply("writes sprint iteration and rollover state to GitHub; --dry-run previews changes", JSONSupportStable)
 		case "run start":
 			specs[i].Adapter = adapterApply("writes private local run manifests and optionally starts Codex; --dry-run previews local files", JSONSupportStable)
+		case "run complete":
+			specs[i].Adapter = adapterApply("stores an externally executed run result and marks the run completed in private local state; --dry-run previews without writing", JSONSupportStable)
 		case "run receipt":
 			specs[i].Adapter = adapterApply("posts one COMMENTED PR review carrying a gira:independent-review/v1 receipt pinned to the reviewed head/base after checking the committed recorded-review policy; --dry-run previews the body and never posts", JSONSupportStable)
 		case "epic finish":

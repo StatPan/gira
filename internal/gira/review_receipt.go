@@ -168,19 +168,9 @@ func BuildReviewReceiptReport(input ReviewReceiptInput, status *DevPRStatusResul
 	if err != nil {
 		return ReviewReceiptReport{}, err
 	}
-	author := strings.TrimSpace(status.Author)
-	if author == "" {
-		author, err = reviewReceiptAuthor(input.Repo, status.PRNumber, runner)
-		if err != nil {
-			return ReviewReceiptReport{}, err
-		}
-	}
-	if author == "" {
-		return ReviewReceiptReport{}, fmt.Errorf("pull request author is unavailable; cannot verify recorder independence")
-	}
-	if strings.EqualFold(author, recorder) {
-		return ReviewReceiptReport{}, fmt.Errorf("recorder %q is the pull request author; post the receipt from a separate reviewer account", recorder)
-	}
+	// The recorder may be the pull request author. Independence comes from
+	// the reviewer run identity below, which must differ from the implementer
+	// identity and run reference recorded in the receipt.
 	policy := resolveFinishReviewPolicy(input.Repo, *status, runner)
 	if policy.ValidationError != "" {
 		return ReviewReceiptReport{}, fmt.Errorf("repository finish-review policy is invalid: %s", policy.ValidationError)
@@ -599,14 +589,6 @@ func reviewReceiptRecorder(runner CommandRunner) (string, error) {
 		return "", fmt.Errorf("authenticated recorder login is empty")
 	}
 	return login, nil
-}
-
-func reviewReceiptAuthor(repo RepoRef, pullRequest int, runner CommandRunner) (string, error) {
-	out, err := runner.Run("gh", "pr", "view", strconv.Itoa(pullRequest), "--repo", repo.FullName(), "--json", "author", "--jq", ".author.login")
-	if err != nil {
-		return "", fmt.Errorf("read pull request author: %w", err)
-	}
-	return strings.TrimSpace(string(out)), nil
 }
 
 func uniqueNonEmptyStrings(values []string) []string {

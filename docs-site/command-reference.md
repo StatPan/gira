@@ -2460,6 +2460,31 @@ Flags:
 
 Documented in: `docs/local-runtime-projection-storage.md`, `docs-site/command-reference.md`
 
+## `run complete`
+
+Store an externally executed run result and mark the run completed.
+
+Discovery tier: `supporting`.
+
+Usage:
+
+```bash
+gira run complete --id RUN_ID --result-file PATH|- [--ticket N] [--repo OWNER/REPO] [--state-root PATH] --dry-run|--apply [--json]
+```
+
+Flags:
+
+- `--id`: Local run id to complete.
+- `--result-file`: Read the completed run result from file, or - for stdin.
+- `--ticket`: Filter by ticket number. Inferred from the selected run when omitted.
+- `--repo`: Target GitHub repo in OWNER/REPO format.
+- `--state-root`: Override private local Gira state root.
+- `--dry-run`: Preview without writing the result or manifest.
+- `--apply`: Write the result and mark the run completed.
+- `--json`: Emit stable run-complete-report JSON.
+
+Documented in: `docs/finish-review-policy.md`, `docs/local-runtime-projection-storage.md`, `docs-site/command-reference.md`
+
 ## `run receipt`
 
 Convert a completed reviewer run result into a COMMENTED independent-review receipt.

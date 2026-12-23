@@ -22,23 +22,34 @@ for repositories whose PR base has no readable `.gira/config.yaml` or
 ## Recorded independent review
 
 A repository may opt into `required_or_recorded_independent` when native
-approval is not available for its development PRs. The opt-in must itself
-already exist at the PR base. It is limited to the explicitly declared
-development branch; every other target, including the production branch,
-continues to require a native current-head approval.
+approval is not available for its PRs. The opt-in must itself already exist at
+the PR base. It is not limited to a development branch: any base branch listed
+in the gate policy can accept receipts, so a main-only repository keeps `main`.
 
 ```yaml
 finish_review_policy: required_or_recorded_independent
 branch_policy:
   mode: github-flow
-  development_base: dev
-  production_base: main
-recorded_review:
-  allowed_recorders:
-    - gira-review-bot
-  allowed_base_branches:
-    - dev
 ```
+
+The recorded settings are read from `config/independent-review-gate.v1.json` at
+the same immutable base commit:
+
+```json
+{
+  "schema_version": "independent-review-gate/v1",
+  "policy": "required_or_recorded_independent",
+  "allowed_recorders": ["OWNER"],
+  "allowed_base_branches": ["main"]
+}
+```
+
+The gate file is the authority for the recorded allowlists. If the base config
+selects recorded mode but the file is missing, malformed, tries to disable
+itself with another policy, or has an empty allowlist, finish fails closed with
+`review_policy_invalid`. A candidate-branch copy of the gate file is never
+read. `recorded_review` in `.gira/config.yaml` is optional and never
+authoritative; the file above supplies the effective settings.
 
 `allowed_recorders` lists GitHub logins whose submitted PR review may carry the
 receipt. Gira trusts the authenticated GitHub `user.login` on that review and
@@ -56,7 +67,7 @@ begin with the marker, followed by one JSON object with no extra properties:
   "repository": "OWNER/REPO",
   "pull_request": 123,
   "head_sha": "<exact 40-character PR head SHA>",
-  "base_ref": "dev",
+  "base_ref": "main",
   "base_sha": "<exact 40-character PR base SHA>",
   "verdict": "GO",
   "reviewer": {"id": "reviewer-run-2026-10-04", "kind": "ai", "run_ref": "https://example.test/reviewer-run"},
@@ -69,35 +80,30 @@ begin with the marker, followed by one JSON object with no extra properties:
 }
 ```
 
-The reviewer and implementer IDs and run references must be distinct. `GO`
-cannot contain an open blocking finding. `BLOCKED` must identify at least one
-open blocking finding. Finding IDs are scoped to the trusted recorder and
-reviewer identity. An open finding remains active across later PR heads until
-that same trusted recorder and reviewer explicitly records it as `resolved`
-with evidence references. A later empty `GO` does not erase it. A malformed
-trusted receipt remains blocking until the same recorder explicitly lists its
-GitHub review ID in `supersedes_review_ids` on a valid receipt.
+The reviewer and implementer IDs and run references must be distinct. Identity
+is an execution unit, not a GitHub account: the reviewer must run in a
+different session or process from the implementer, and that run identity is
+what the receipt records. The recording account may be the PR author; finish
+does not use the author login to accept or reject a receipt. `GO` cannot
+contain an open blocking finding. `BLOCKED` must identify at least one open
+blocking finding. Finding IDs are scoped to the trusted recorder and reviewer
+identity. An open finding remains active across later PR heads until that same
+trusted recorder and reviewer explicitly records it as `resolved` with evidence
+references. A later empty `GO` does not erase it. A malformed trusted receipt
+remains blocking until the same recorder explicitly lists its GitHub review ID
+in `supersedes_review_ids` on a valid receipt.
 
 Only a receipt bound to the current PR head, current base SHA, and current base
 branch can satisfy finish. A stale `GO` is historical evidence only. Gira
 rechecks the PR and receipt immediately before merge and pins the merge to the
-reviewed head SHA. On the allowlisted development branch, Gira checks trusted
-receipt history for unresolved malformed receipts and blocking findings before
-considering native approval.
-
-The pull request author cannot record an independent receipt. A marked receipt
-submitted by the PR author is excluded from recorded evidence. If it is the only
-recorded evidence, finish blocks with `recorded_review_author`; a later valid
-receipt from a separate allowlisted recorder, or a native approval on a
-native-only base, can still recover. If a marked receipt exists and the PR author
-login cannot be read, finish fails closed with `review_evidence_unavailable`
-rather than accepting the receipt. Once that history is clear, either a native
-approval on the exact current head or a valid current `GO` can satisfy the
-policy. Native approval does not erase an unresolved recorded blocker. On every
-other base branch, including production, recorded receipts cannot satisfy
-review; a native approval on the exact current head remains required. Active
-`CHANGES_REQUESTED` reviews block until the reviewer changes or dismisses
-their review.
+reviewed head SHA. On an allowlisted base branch, Gira checks trusted receipt
+history for unresolved malformed receipts and blocking findings before
+considering native approval. Either a native approval on the exact current head
+or a valid current `GO` can satisfy the policy. Native approval does not erase
+an unresolved recorded blocker. On a base branch that is not allowlisted,
+recorded receipts cannot satisfy review; a native approval on the exact current
+head remains required. Active `CHANGES_REQUESTED` reviews block until the
+reviewer changes or dismisses their review.
 
 ## Reviewer run receipts
 
@@ -118,13 +124,20 @@ the execution stays identifiable even when a stable reviewer identity is used.
 PR review pinned to the reviewed head SHA and verifies the returned commit
 binding.
 
-The command reads the committed base-branch policy and refuses when the
+A reviewer run executed outside Gira's codex launcher (for example by a
+subagent) becomes complete with `gira run complete --id RUN_ID --result-file
+PATH --apply`. It stores the reviewer output as `result.md` and marks the
+manifest `completed`; it never invents a verdict. The command refuses to
+overwrite an already completed run, so each reviewer execution keeps exactly
+one result.
+
+The command reads the committed base policy and gate file and refuses when the
 repository is not in recorded-review mode, when the authenticated recorder is
-not in `recorded_review.allowed_recorders`, or when the base branch is not in
-`recorded_review.allowed_base_branches`. It also refuses when the recorder is the
-PR author or when the linked PR binding is ambiguous. It requires
-`--implementer-id` and `--implementer-run-ref` so the implementer side is
-inspectable rather than inferred.
+not in the gate's `allowed_recorders`, or when the base branch is not in the
+gate's `allowed_base_branches`. The recorder may be the PR author; only an
+ambiguous or untrusted linked-PR binding is refused. It requires
+`--implementer-id` and `--implementer-run-ref` so the implementer execution is
+inspectable and distinct from the reviewer run rather than inferred.
 
 The result may contain a fenced JSON document, a whole-document JSON object, or a
 key-value verdict. Conflicting verdicts are rejected. `--verdict` may confirm a

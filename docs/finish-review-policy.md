@@ -8,6 +8,13 @@ If the PR base SHA, committed config, or policy cannot be read, finish remains
 blocked. This exact-base requirement applies to the existing `required` and
 `none` modes as well as the recorded-review mode.
 
+**Scope limit:** every finish review policy, including the strict
+`recorded_only` mode, is enforced only when a merge goes through
+`gira ticket finish`. A merge performed directly on GitHub never invokes
+finish, so no policy value closes that path. Repositories that need to close
+it must enforce a required status check on the base branch or run their own
+pre-check script in CI; this engine cannot substitute for those.
+
 Before evaluating any policy, finish reads the current tip of the pull
 request's base branch and compares it with the PR base commit. If they differ,
 finish blocks with `review_policy_stale_base` and records both values in
@@ -90,10 +97,23 @@ supplies the effective settings.
 `recorded_only` accepts only a current-head GO receipt on a base branch listed
 in the gate's `allowed_base_branches`. A native approval, even on the exact
 head, does not satisfy it; a base branch outside the allowlist reports
-`recorded_review_target_not_allowed`. This mode tightens merges that go through
-`gira ticket finish` only. Merging directly on GitHub never invokes finish, so
-the web-merge path stays open unless the repository enforces a required status
-check or runs its own pre-check script in CI.
+`recorded_review_target_not_allowed`. Direct web merges never invoke finish, as
+stated in the scope limit at the top of this page.
+
+### Switching an existing repository to recorded_only
+
+Change both files in one commit on the base branch:
+
+1. `.gira/config.yaml`: set `finish_review_policy: recorded_only`.
+2. `config/independent-review-gate.v1.json`: set `"policy": "recorded_only"`.
+
+The switching pull request is itself judged by its base commit, which still
+carries the old mode, so it passes under the old rules and the new mode applies
+to the next pull request. Splitting the two edits across commits blocks the
+pull requests in between: the base then holds a config and a gate that disagree
+(`review_policy_invalid`), or a config that needs a gate the base does not yet
+have. Do not switch modes while another review is in flight against the old
+base; land the transition as its own change after that work completes.
 
 `allowed_recorders` lists GitHub logins whose submitted PR review may carry the
 receipt. Gira trusts the authenticated GitHub `user.login` on that review and

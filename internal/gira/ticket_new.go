@@ -65,6 +65,7 @@ type TicketNewReport struct {
 	TicketReadiness TicketReadinessReport   `json:"ticket_readiness"`
 	Created         TicketCreatedIssue      `json:"created,omitempty"`
 	StartResult     WorkStartResult         `json:"start_result,omitempty"`
+	DuplicateIssues []TicketDuplicateIssue  `json:"duplicate_issues,omitempty"`
 	NextStep        string                  `json:"next_step"`
 	Approval        *ApprovalEvidence       `json:"approval,omitempty"`
 }
@@ -130,6 +131,7 @@ func BuildTicketNewReport(input TicketNewInput, runner CommandRunner) (TicketNew
 		TicketReadiness: EvaluateTicketReadinessWithPolicy(body, labels, "open", operationPolicy),
 		NextStep:        "gira ticket new --apply",
 	}
+	report.DuplicateIssues = FindDuplicateOpenTickets(input.Repo, input.Title, runner)
 	if err := preflightTicketNewLabels(input.Repo, labels, runner); err != nil {
 		return report, err
 	}
@@ -463,6 +465,7 @@ func FormatTicketNew(report TicketNewReport) string {
 			b.WriteString("after create: start ticket\n")
 		}
 		b.WriteString(formatTicketReadinessHuman(report.TicketReadiness))
+		writeTicketDuplicateWarnings(&b, report.DuplicateIssues)
 		fmt.Fprintf(&b, "body:\n%s\nnext step: %s\n", strings.TrimSpace(report.Body), report.NextStep)
 		return b.String()
 	}
@@ -473,6 +476,13 @@ func FormatTicketNew(report TicketNewReport) string {
 	if report.LabelOutcome.Status == "warning" {
 		fmt.Fprintf(&b, "label warning: missing=%s capability=%s\n", strings.Join(report.LabelOutcome.MissingLabels, ","), report.LabelOutcome.RequiredCapability)
 	}
+	writeTicketDuplicateWarnings(&b, report.DuplicateIssues)
 	fmt.Fprintf(&b, "next step: %s\n", report.NextStep)
 	return b.String()
+}
+
+func writeTicketDuplicateWarnings(b *strings.Builder, duplicates []TicketDuplicateIssue) {
+	for _, duplicate := range duplicates {
+		fmt.Fprintf(b, "warning: open ticket #%d has the same title; reuse it with `gira ticket start %d` or close it before creating another ticket\n", duplicate.Number, duplicate.Number)
+	}
 }

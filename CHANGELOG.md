@@ -6,6 +6,20 @@ Gira uses SemVer tags. The bump rule is in `docs/release-distribution.md` ("Vers
 
 ## Unreleased
 
+Added:
+
+- First-run guidance now follows an order that does not stall: the quickstart
+  and `gira guide quickstart` land the adopted repository contract (commit,
+  push, and `ops sync`) before the first ticket, `gira adopt repo` and
+  `gira init` print those onboarding requirements, and `gira ticket new --help`
+  documents the supported `--goal`, `--scope`, `--acceptance`, and `--notes`
+  flags. `gira ticket new` also warns with the existing issue number when an
+  open ticket has the same title, so a retry after a partial failure does not
+  silently create a duplicate. `gira adopt repo` also adds `.gira/audit/` to
+  `.gitignore`, so its own local audit state no longer leaves the worktree
+  dirty and blocks the first `ticket start`. The warning is advisory and never
+  blocks creation (#1048).
+
 Fixed:
 
 - `ticket start` now treats an open issue without any status label (for example

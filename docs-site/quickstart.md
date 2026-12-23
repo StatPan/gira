@@ -1,37 +1,69 @@
 # Quick Start
 
-The shortest successful Gira flow is install, authenticate, create one ticket,
-open a PR, wait for checks, and finish. Mutating commands are always previewed
-with `--dry-run` before `--apply`.
+The shortest successful Gira flow is install, authenticate, prepare the
+repository contract, create one ticket, open a PR, wait for checks, and finish.
+Mutating commands are always previewed with `--dry-run` before `--apply`.
 
-## 1. Authenticate and Inspect
+## 1. Prepare The Repository Contract
+
+Do this once per repository, before creating tickets:
 
 ```bash
 gh auth status
 gira version
 gira init --repo OWNER/REPO --path . --dry-run
-gira adopt repo --repo OWNER/REPO --path . --strategy merge --dry-run
+gira adopt repo --repo OWNER/REPO --path . --dry-run
 gira adopt repo --repo OWNER/REPO --path . --strategy merge --apply
-gira status --repo OWNER/REPO
 ```
 
-`gira init --dry-run` only plans onboarding; `gira adopt repo --strategy merge
---apply` is the explicit mutation that installs the reviewed repository
-contract. Use the strategy emitted by the preview when it differs.
+`gira init --dry-run` only plans onboarding. `gira adopt repo --strategy merge
+--apply` writes the reviewed repository contract to `.gira/config.yaml`, an
+agent contract to `AGENTS.md`, and a `.gitignore` entry for `.gira/audit/` so
+Gira's local audit state does not block branch creation. It does not commit
+them.
 
-## 2. Create and Start a Ticket
+Complete the contract before your first ticket:
+
+1. Open `.gira/config.yaml` and set `finish_review_policy: none` or
+   `finish_review_policy: required`. `ticket finish` reads this value from the
+   pull request's base commit, so it must be on the base branch before the PR
+   opens. See `docs/finish-review-policy.md` in the repository for the full
+   policy surface.
+2. Commit `.gira/`, `AGENTS.md`, and `.gitignore` and push them to the base
+   branch. On a protected branch, land them through a small pull request
+   instead of pushing directly.
+3. Create the taxonomy tickets need:
+
+```bash
+gira ops sync --repo OWNER/REPO --dry-run
+gira ops sync --repo OWNER/REPO
+```
+
+Ticket branches start from the remote base commit, so a locally committed
+contract that was never pushed is not carried into the ticket branch. A missing
+contract also leaves `ticket finish` blocked with
+`review_policy_not_configured`.
+
+## 2. Create And Start A Ticket
 
 ```bash
 gira new "Add login retry" \
   --goal "Retry transient auth failures" \
+  --scope "CLI auth path only" \
   --acceptance "retries 3 times;does not retry 401;has tests" \
   --start --dry-run
 
 gira new "Add login retry" \
   --goal "Retry transient auth failures" \
+  --scope "CLI auth path only" \
   --acceptance "retries 3 times;does not retry 401;has tests" \
   --start --apply
 ```
+
+`--scope` is what makes a ticket ready to start. `gira ticket new --help` lists
+the structured flags: `--goal`, `--scope`, `--acceptance`, `--notes`, `--type`,
+and `--priority`. Use `--body` or `--body-file` for a complete Markdown packet
+instead.
 
 `gira new` and `gira t n` are short aliases for `gira ticket new`. With the
 default `--branch auto`, Gira creates a suggested issue branch from the
@@ -40,6 +72,10 @@ pushing it, and handles a detached checkout safely. Use
 `--branch new|current|NAME` when the branch choice must be explicit. See
 [Branch Behavior](/branch-policy) for `--branch auto` and explicit-policy
 repositories.
+
+If `ticket new --apply` fails after creating the issue, reuse that ticket with
+`gira ticket start TICKET --apply` instead of running `ticket new` again; a
+repeated creation prints a duplicate warning but still creates a second issue.
 
 ## 3. Open and Check the PR
 

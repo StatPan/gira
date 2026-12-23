@@ -2191,6 +2191,7 @@ Since: `v1.0.0`
 Flags:
 
 - `--goal`: Structured issue goal.
+- `--scope`: Bounded issue scope; required before a ticket can start.
 - `--acceptance`: Semicolon-separated acceptance criteria.
 - `--type`: Ticket type: epic, story, task, bug, spike, or chore.
 - `--priority`: Priority: p0, p1, p2, or p3.
@@ -2208,7 +2209,7 @@ Examples:
 - Preview structured ticket
 
 ```bash
-gira ticket new "TITLE" --goal "GOAL" --acceptance "a;b;c" --dry-run
+gira ticket new "TITLE" --goal "GOAL" --scope "SCOPE" --acceptance "a;b;c" --dry-run
 ```
 
 - Preview full Markdown packet

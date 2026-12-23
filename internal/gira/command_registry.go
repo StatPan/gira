@@ -1168,6 +1168,7 @@ func CoreCommandSpecs() []CommandSpec {
 			Since:   "v1.0.0",
 			Flags: []FlagSpec{
 				{Name: "--goal", Summary: "Structured issue goal."},
+				{Name: "--scope", Summary: "Bounded issue scope; required before a ticket can start."},
 				{Name: "--acceptance", Summary: "Semicolon-separated acceptance criteria."},
 				{Name: "--type", Summary: "Ticket type: epic, story, task, bug, spike, or chore."},
 				{Name: "--priority", Summary: "Priority: p0, p1, p2, or p3."},
@@ -1184,7 +1185,7 @@ func CoreCommandSpecs() []CommandSpec {
 			GuideTopics: []string{"quickstart", "ticket", "agent"},
 			GuideOrder:  10,
 			Examples: []CommandExample{
-				{Summary: "Preview structured ticket", Command: "gira ticket new \"TITLE\" --goal \"GOAL\" --acceptance \"a;b;c\" --dry-run"},
+				{Summary: "Preview structured ticket", Command: "gira ticket new \"TITLE\" --goal \"GOAL\" --scope \"SCOPE\" --acceptance \"a;b;c\" --dry-run"},
 				{Summary: "Preview full Markdown packet", Command: "gira ticket new --title \"TITLE\" --body-file issue.md --dry-run"},
 			},
 		},

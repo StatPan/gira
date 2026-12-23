@@ -19,6 +19,7 @@ type InitReport struct {
 	Failures           map[string]string `json:"failures,omitempty"`
 	Remediations       map[string]string `json:"remediations,omitempty"`
 	PlannedSteps       []string          `json:"planned_steps"`
+	Onboarding         []string          `json:"onboarding,omitempty"`
 	NextStep           string            `json:"next_step"`
 }
 
@@ -47,7 +48,12 @@ func BuildInitReportWithConfig(repo RepoRef, path string, dryRun bool, configPat
 			"gira adopt repo --repo " + repo.FullName() + " --path " + absPath + " --dry-run",
 			"gira adopt repo --repo " + repo.FullName() + " --path " + absPath + " --strategy merge --apply",
 			"gira ops sync --repo " + repo.FullName() + " --dry-run",
+			"gira ops sync --repo " + repo.FullName(),
 			"gira status --repo " + repo.FullName() + " --json",
+		},
+		Onboarding: []string{
+			"commit the adopted files and push them to the base branch before creating tickets: ticket branches start from the remote base",
+			"set finish_review_policy: none or required in .gira/config.yaml before the first PR: finish reads it from the PR base commit",
 		},
 	}
 	if config != nil {
@@ -148,6 +154,12 @@ func FormatInitReport(report InitReport) string {
 		fmt.Fprintf(&b, "next:\n")
 		for _, step := range report.PlannedSteps {
 			fmt.Fprintf(&b, "- %s\n", step)
+		}
+	}
+	if len(report.Onboarding) > 0 {
+		b.WriteString("onboarding:\n")
+		for _, note := range report.Onboarding {
+			fmt.Fprintf(&b, "  - %s\n", note)
 		}
 	}
 	if strings.TrimSpace(report.NextStep) != "" {

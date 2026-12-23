@@ -276,8 +276,8 @@ func TestBuildAdoptRepoReportApplyMergeWritesConfigAndManagedBlock(t *testing.T)
 	if err != nil {
 		t.Fatalf("BuildAdoptRepoReport error: %v", err)
 	}
-	if report.Counts.AppliedActions != 2 {
-		t.Fatalf("applied actions = %d, want 2: %+v", report.Counts.AppliedActions, report.Actions)
+	if report.Counts.AppliedActions != 3 {
+		t.Fatalf("applied actions = %d, want 3: %+v", report.Counts.AppliedActions, report.Actions)
 	}
 	if report.SchemaVersion != AdoptRepoReportSchemaVersion || report.Approval != nil {
 		t.Fatalf("apply report should have schema and omit dry-run approval: %+v", report)
@@ -293,10 +293,18 @@ func TestBuildAdoptRepoReportApplyMergeWritesConfigAndManagedBlock(t *testing.T)
 	if !strings.Contains(agents, "# Custom") || !strings.Contains(agents, "<!-- gira:start -->") || !strings.Contains(agents, "gira ticket finish") {
 		t.Fatalf("AGENTS managed block not inserted safely:\n%s", agents)
 	}
+	gitignore := readText(t, filepath.Join(dir, ".gitignore"))
+	if !strings.Contains(gitignore, ".gira/audit/") {
+		t.Fatalf(".gitignore missing Gira audit entry:\n%s", gitignore)
+	}
 	output := FormatAdoptRepoReport(report)
 	for _, want := range []string{
 		"config: scope=repo-local workspace_ready=false",
 		"workspace next step: choose an inbox repo, then run: gira workspace init --inbox-repo StatPan/backlog --repo StatPan/gira --path",
+		"onboarding:",
+		"commit the adopted files and push them to the base branch before creating tickets",
+		"set finish_review_policy: none or required in .gira/config.yaml before the first PR",
+		"gira ops sync --repo StatPan/gira --dry-run",
 	} {
 		if !strings.Contains(output, want) {
 			t.Fatalf("formatted report missing %q:\n%s", want, output)
@@ -360,4 +368,25 @@ func readText(t *testing.T, path string) string {
 		t.Fatalf("read %s: %v", path, err)
 	}
 	return string(content)
+}
+
+func TestEnsureGitignoreEntryAppendsToExistingFile(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, ".gitignore")
+	if err := os.WriteFile(path, []byte("node_modules"), 0o644); err != nil {
+		t.Fatalf("write gitignore: %v", err)
+	}
+	if gitignoreCoversGiraAudit(path) {
+		t.Fatal("gitignore unexpectedly covers Gira audit before update")
+	}
+	if err := ensureGitignoreEntry(path, ".gira/audit/"); err != nil {
+		t.Fatalf("ensureGitignoreEntry error: %v", err)
+	}
+	got := readText(t, path)
+	if got != "node_modules\n.gira/audit/\n" {
+		t.Fatalf("unexpected gitignore content: %q", got)
+	}
+	if !gitignoreCoversGiraAudit(path) {
+		t.Fatal("gitignore should cover Gira audit after update")
+	}
 }

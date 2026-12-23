@@ -156,10 +156,12 @@ Start and finish development from a ticket:
 gira status
 gira ticket new "Add login retry" \
   --goal "Retry transient auth failures" \
+  --scope "CLI auth path only" \
   --acceptance "retries 3 times;does not retry 401;has tests" \
   --dry-run
 gira ticket new "Add login retry" \
   --goal "Retry transient auth failures" \
+  --scope "CLI auth path only" \
   --acceptance "retries 3 times;does not retry 401;has tests" \
   --apply --start
 gira ticket list --state open --label status:ready --limit 20
@@ -245,6 +247,7 @@ Most first-time work creates a repo-bound ticket, then starts with the repositor
 ```bash
 gira ticket new "Fix install retry" \
   --goal "Retry transient install downloads" \
+  --scope "installer download retry only" \
   --acceptance "retries temporary network failures;does not hide checksum errors;has tests" \
   --apply
 gira ticket start TICKET --apply
@@ -284,9 +287,9 @@ gira init --repo OWNER/REPO --path . --dry-run
 gira adopt repo --repo OWNER/REPO --path . --dry-run
 gira status --repo OWNER/REPO
 
-# 2. Create and start a repo-bound ticket.
-gira ticket new "TITLE" --goal "GOAL" --acceptance "item 1;item 2" --dry-run
-gira ticket new "TITLE" --goal "GOAL" --acceptance "item 1;item 2" --apply --start
+# 2. Create and start a repo-bound ticket with an explicit scope.
+gira ticket new "TITLE" --goal "GOAL" --scope "SCOPE" --acceptance "item 1;item 2" --dry-run
+gira ticket new "TITLE" --goal "GOAL" --scope "SCOPE" --acceptance "item 1;item 2" --apply --start
 gira ticket new --title "TITLE" --body-file issue.md --dry-run
 gira ticket new --title "TITLE" --body-file issue.md --apply --start
 

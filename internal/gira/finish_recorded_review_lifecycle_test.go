@@ -38,6 +38,7 @@ type recordedFinishLifecycleRunner struct {
 	root                string
 	initial             recordedFinishLifecycleSnapshot
 	revalidation        recordedFinishLifecycleSnapshot
+	tipSHA              string
 	issueState          string
 	issueLabels         []string
 	merged              bool
@@ -164,6 +165,12 @@ func (r *recordedFinishLifecycleRunner) Run(name string, args ...string) ([]byte
 		return githubContentsFile(".gira/config.yaml", recordedPolicyYAML()), nil
 	case strings.HasPrefix(key, "gh api repos/StatPan/gira/contents/"+RecordedReviewGatePath+" --method GET -f ref="):
 		return githubContentsFile(RecordedReviewGatePath, recordedReviewGateJSON("dev")), nil
+	case strings.HasPrefix(key, "gh api repos/StatPan/gira/git/ref/heads/"):
+		tip := r.tipSHA
+		if tip == "" {
+			tip = r.activeSnapshot().BaseSHA
+		}
+		return []byte(tip + "\n"), nil
 	case key == "gh api repos/StatPan/gira/issues/219":
 		return r.issueResponse(), nil
 	case key == "gh api repos/StatPan/gira/labels --paginate --slurp -X GET -f per_page=100":
@@ -422,4 +429,26 @@ func TestFinishRecordedIndependentRevalidatesZeroChecksAttestation(t *testing.T)
 		}
 	})
 
+}
+
+func TestQARecordedFinishLifecycleRejectsStaleBase(t *testing.T) {
+	runner := newRecordedFinishLifecycleRunner(t)
+	runner.tipSHA = strings.Repeat("9", 40)
+
+	result, err := FinishWorkWithOptions(RepoRef{Owner: "StatPan", Name: "gira"}, 219, false, 0, WorkFinishOptions{}, runner)
+	if err == nil {
+		t.Fatal("a stale base must block finish")
+	}
+	if !containsString(result.Blockers, "review_policy_stale_base") {
+		t.Fatalf("blockers = %v, want review_policy_stale_base (error %v)", result.Blockers, err)
+	}
+	if result.Merged || len(runner.mergeCalls) != 0 {
+		t.Fatalf("a stale base must never merge: merged=%t merge calls=%v", result.Merged, runner.mergeCalls)
+	}
+	if len(runner.mutations) != 0 {
+		t.Fatalf("a stale base must not mutate GitHub state: %v", runner.mutations)
+	}
+	if result.ReviewEvidence.BaseTipSHA != runner.tipSHA || result.ReviewEvidence.BaseSHA != recordedFinishLifecycleBase {
+		t.Fatalf("stale-base evidence must expose both commits: %+v", result.ReviewEvidence)
+	}
 }

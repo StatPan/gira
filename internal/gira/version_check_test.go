@@ -32,7 +32,7 @@ func TestVersionCheckComparesBuildWithRepoHead(t *testing.T) {
 	)
 	branchKey := "gh repo view " + repoArg + " --json defaultBranchRef --jq .defaultBranchRef.name"
 	headKey := "gh api repos/" + repoArg + "/commits/main --jq {sha:.sha,date:.commit.committer.date}"
-	compareKey := "gh api repos/" + repoArg + "/compare/" + build + "..." + head + " --jq {status:.status,ahead_by:.ahead_by,behind_by:.behind_by}"
+	compareKey := "gh api repos/" + repoArg + "/compare/" + head + "..." + build + " --jq {status:.status,ahead_by:.ahead_by,behind_by:.behind_by}"
 	binary := VersionInfo{Version: "dev-test", Commit: build, Date: "2026-12-23T00:00:00Z"}
 
 	tests := []struct {
@@ -117,7 +117,7 @@ func TestVersionCheckDefaultsToGiraSourceRepo(t *testing.T) {
 	const head = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
 	const build = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
 	headKey := "gh api repos/StatPan/gira/commits/main --jq {sha:.sha,date:.commit.committer.date}"
-	compareKey := "gh api repos/StatPan/gira/compare/" + build + "..." + head + " --jq {status:.status,ahead_by:.ahead_by,behind_by:.behind_by}"
+	compareKey := "gh api repos/StatPan/gira/compare/" + head + "..." + build + " --jq {status:.status,ahead_by:.ahead_by,behind_by:.behind_by}"
 	runner := &versionCheckTestRunner{outputs: map[string][]byte{
 		"gh repo view StatPan/gira --json defaultBranchRef --jq .defaultBranchRef.name": []byte("main\n"),
 		headKey:    []byte(`{"sha":"` + head + `","date":"2026-12-23T00:00:00Z"}`),

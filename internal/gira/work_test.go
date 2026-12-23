@@ -70,6 +70,9 @@ func defaultBranchPolicyTestOutput(key string) ([]byte, bool) {
 	if strings.HasPrefix(key, "gh api repos/") && strings.HasSuffix(key, "/reviews --paginate --slurp") {
 		return []byte(`[[{"id":9001,"state":"APPROVED","commit_id":"head220","submitted_at":"2026-07-22T00:00:00Z","user":{"login":"native-reviewer"}}]]`), true
 	}
+	if strings.Contains(key, "/git/ref/heads/") && strings.HasSuffix(key, "--jq .object.sha") {
+		return []byte("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\n"), true
+	}
 	if strings.HasPrefix(key, "gh repo view ") && strings.HasSuffix(key, " --json nameWithOwner,viewerPermission,defaultBranchRef") {
 		return []byte(`{"nameWithOwner":"StatPan/gira","viewerPermission":"WRITE","defaultBranchRef":{"name":"main"}}`), true
 	}

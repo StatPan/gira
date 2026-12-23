@@ -8,6 +8,14 @@ If the PR base SHA, committed config, or policy cannot be read, finish remains
 blocked. This exact-base requirement applies to the existing `required` and
 `none` modes as well as the recorded-review mode.
 
+Before evaluating any policy, finish reads the current tip of the pull
+request's base branch and compares it with the PR base commit. If they differ,
+finish blocks with `review_policy_stale_base` and records both values in
+`base_sha` and `base_tip_sha`. This check runs for every policy value,
+including `none`, so a pull request opened before a gate commit cannot inherit
+the older policy. Merge or rebase the current base-branch tip into the pull
+request and retry.
+
 ```yaml
 finish_review_policy: required # or: none
 ```

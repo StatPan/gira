@@ -236,6 +236,8 @@ func (r *recordedReviewLifecycleRunner) Run(name string, args ...string) ([]byte
 		return githubContentsFile(".gira/config.yaml", recordedPolicyYAML()), nil
 	case strings.HasPrefix(key, "gh api repos/StatPan/gira/contents/"+RecordedReviewGatePath+" --method GET -f ref="):
 		return githubContentsFile(RecordedReviewGatePath, recordedReviewGateJSON("dev")), nil
+	case strings.HasPrefix(key, "gh api repos/StatPan/gira/git/ref/heads/"):
+		return []byte(r.baseSHA + "\n"), nil
 	case key == "gh api repos/StatPan/gira/issues/219":
 		body := r.issueBody
 		if body == "" {
@@ -331,7 +333,8 @@ func TestRecordedReviewPolicyReadsBaseGateFile(t *testing.T) {
 	runner := &finishPolicyTestRunner{outputs: map[string][]byte{
 		baseConfigKey: githubContentsFile(".gira/config.yaml", recordedPolicyYAML()),
 		gateKey:       githubContentsFile(RecordedReviewGatePath, recordedReviewGateJSON("main")),
-		"gh api repos/StatPan/gira/pulls/8/reviews --paginate --slurp": mustJSON(t, [][]finishReview{{}}),
+		"gh api repos/StatPan/gira/pulls/8/reviews --paginate --slurp":  mustJSON(t, [][]finishReview{{}}),
+		"gh api repos/StatPan/gira/git/ref/heads/main --jq .object.sha": []byte(baseSHA + "\n"),
 	}}
 	status := DevPRStatusResult{
 		Repo:     "StatPan/gira",

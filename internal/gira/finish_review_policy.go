@@ -49,6 +49,7 @@ type FinishReviewEvidence struct {
 	Decision    string `json:"decision,omitempty"`
 	HeadSHA     string `json:"head_sha,omitempty"`
 	BaseSHA     string `json:"base_sha,omitempty"`
+	BaseTipSHA  string `json:"base_tip_sha,omitempty"`
 	ApprovalSHA string `json:"approval_sha,omitempty"`
 	Source      string `json:"source,omitempty"`
 	Recorder    string `json:"recorder,omitempty"`
@@ -382,6 +383,20 @@ func finishReviewEvidence(repo RepoRef, status DevPRStatusResult, policy FinishR
 	if policy.ValidationError != "" {
 		return blockedFinishReview(evidence, "review_policy_invalid", "Repair the repository finish-review configuration and retry.")
 	}
+	// The policy is read from the PR base commit. If that commit is no longer
+	// the tip of the base branch, a PR opened before a gate commit would be
+	// judged by the old policy. Refuse to judge from a stale starting point.
+	baseRef := strings.TrimSpace(status.Binding.BaseRef)
+	if baseRef != "" && isFullCommitSHA(evidence.BaseSHA) {
+		tipSHA, err := readBaseTipSHA(repo, baseRef, runner)
+		if err != nil {
+			return blockedFinishReview(evidence, "review_evidence_unavailable", "Restore read access to the current base branch tip and rerun ticket finish.")
+		}
+		evidence.BaseTipSHA = tipSHA
+		if !strings.EqualFold(tipSHA, evidence.BaseSHA) {
+			return blockedFinishReview(evidence, "review_policy_stale_base", "The pull request base commit is not the current "+baseRef+" tip; merge or rebase the current tip into the pull request so finish reads the committed policy, then retry.")
+		}
+	}
 	if policy.Value == FinishReviewPolicyNone {
 		evidence.Status = "not_required"
 		return evidence
@@ -421,6 +436,21 @@ func blockedFinishReview(evidence FinishReviewEvidence, blocker, remediation str
 	evidence.Blocker = blocker
 	evidence.Remediation = remediation
 	return evidence
+}
+
+func readBaseTipSHA(repo RepoRef, baseRef string, runner CommandRunner) (string, error) {
+	if runner == nil {
+		return "", fmt.Errorf("GitHub reader is unavailable")
+	}
+	out, err := runner.Run("gh", "api", fmt.Sprintf("repos/%s/git/ref/heads/%s", repo.FullName(), baseRef), "--jq", ".object.sha")
+	if err != nil {
+		return "", err
+	}
+	sha := strings.TrimSpace(string(out))
+	if !isFullCommitSHA(sha) {
+		return "", fmt.Errorf("base branch %q tip SHA is unavailable", baseRef)
+	}
+	return sha, nil
 }
 
 func fetchFinishReviews(repo RepoRef, prNumber int, runner CommandRunner) ([]finishReview, error) {

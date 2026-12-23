@@ -36,6 +36,9 @@ func (r *finishRunner) Run(name string, args ...string) ([]byte, error) {
 	if len(queue) == 0 && strings.HasPrefix(key, "gh issue comment ") {
 		return nil, nil
 	}
+	if len(queue) == 0 && strings.Contains(key, "/git/ref/heads/") && strings.HasSuffix(key, "--jq .object.sha") {
+		return []byte(finishBaseSHA + "\n"), nil
+	}
 	if len(queue) == 0 {
 		if out, err, handled := finishReviewPolicyFixtureResponse(key); handled {
 			return out, err

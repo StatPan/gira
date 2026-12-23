@@ -3,6 +3,7 @@ package gira
 import (
 	"encoding/json"
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 )
@@ -12,20 +13,32 @@ const (
 	qaRecordedReviewHead2 = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
 	qaRecordedReviewHead3 = "cccccccccccccccccccccccccccccccccccccccc"
 	qaRecordedReviewBase1 = "dddddddddddddddddddddddddddddddddddddddd"
+	qaRecordedReviewBase2 = "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
 )
 
-// qaRecordedReviewRunner is intentionally limited to one read-only review
-// endpoint. Its synthetic identities and evidence URLs are test fixtures, not
-// human reviewers or production review evidence.
+// qaRecordedReviewRunner is intentionally limited to read-only review and
+// base-tip endpoints. Its synthetic identities and evidence URLs are test
+// fixtures, not human reviewers or production review evidence.
 type qaRecordedReviewRunner struct {
 	reviews []finishReview
+	baseTip string
 	err     error
 	calls   int
 }
 
 func (r *qaRecordedReviewRunner) Run(name string, args ...string) ([]byte, error) {
 	r.calls++
-	if name != "gh" || len(args) != 4 || args[0] != "api" || args[1] != "repos/StatPan/gira/pulls/220/reviews" || args[2] != "--paginate" || args[3] != "--slurp" {
+	if name != "gh" || len(args) != 4 || args[0] != "api" {
+		return nil, fmt.Errorf("unexpected QA review fixture request")
+	}
+	if strings.HasPrefix(args[1], "repos/StatPan/gira/git/ref/heads/") && args[2] == "--jq" && args[3] == ".object.sha" {
+		tip := r.baseTip
+		if tip == "" {
+			tip = qaRecordedReviewBase1
+		}
+		return []byte(tip + "\n"), nil
+	}
+	if args[1] != "repos/StatPan/gira/pulls/220/reviews" || args[2] != "--paginate" || args[3] != "--slurp" {
 		return nil, fmt.Errorf("unexpected QA review fixture request")
 	}
 	if r.err != nil {
@@ -45,8 +58,42 @@ func TestQARecordedReviewKeepsNativeCurrentHeadApprovalOnMain(t *testing.T) {
 	if evidence.Status != "approved" || evidence.Source != "github_approval" || evidence.ApprovalSHA != qaRecordedReviewHead1 || evidence.Blocker != "" {
 		t.Fatalf("required native review on main must retain its existing current-head behavior: %+v", evidence)
 	}
-	if runner.calls != 1 {
-		t.Fatalf("native lane review reads = %d, want 1", runner.calls)
+	if runner.calls != 2 {
+		t.Fatalf("native lane reads = %d, want base tip plus one review read", runner.calls)
+	}
+}
+
+func TestQARecordedReviewRejectsStaleBase(t *testing.T) {
+	repo := RepoRef{Owner: "StatPan", Name: "gira"}
+	status := qaRecordedReviewStatus(qaRecordedReviewHead1, qaRecordedReviewBase1, "main", "REVIEW_REQUIRED")
+	receipt := qaIndependentReceipt(status, "qa-recorder")
+	policy := qaRecordedPolicy("qa-recorder")
+	policy.RecordedReview.AllowedBaseBranches = []string{"main"}
+	runner := &qaRecordedReviewRunner{reviews: []finishReview{qaReceiptReview(t, 31, "qa-recorder", receipt)}, baseTip: qaRecordedReviewBase2}
+
+	evidence := finishReviewEvidence(repo, status, policy, runner)
+	if evidence.Blocker != "review_policy_stale_base" || evidence.Status != "blocked" {
+		t.Fatalf("a PR whose base commit is not the branch tip must fail closed, got %+v", evidence)
+	}
+	if evidence.BaseTipSHA != qaRecordedReviewBase2 || evidence.BaseSHA != qaRecordedReviewBase1 {
+		t.Fatalf("stale-base evidence must expose both commits: %+v", evidence)
+	}
+}
+
+func TestQARecordedReviewStaleBaseBlocksEvenUnderNone(t *testing.T) {
+	repo := RepoRef{Owner: "StatPan", Name: "gira"}
+	status := qaRecordedReviewStatus(qaRecordedReviewHead1, qaRecordedReviewBase1, "main", "REVIEW_REQUIRED")
+	runner := &qaRecordedReviewRunner{baseTip: qaRecordedReviewBase2}
+
+	evidence := finishReviewEvidence(repo, status, FinishReviewPolicy{Value: FinishReviewPolicyNone}, runner)
+	if evidence.Blocker != "review_policy_stale_base" || evidence.Status == "not_required" {
+		t.Fatalf("a stale base must not inherit an old none policy, got %+v", evidence)
+	}
+
+	current := &qaRecordedReviewRunner{baseTip: qaRecordedReviewBase1}
+	evidence = finishReviewEvidence(repo, status, FinishReviewPolicy{Value: FinishReviewPolicyNone}, current)
+	if evidence.Status != "not_required" || evidence.Blocker != "" {
+		t.Fatalf("a current base must keep the none policy, got %+v", evidence)
 	}
 }
 

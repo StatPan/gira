@@ -101,7 +101,7 @@ func BuildVersionCheckReport(input VersionCheckInput, runner CommandRunner) (Ver
 		report.OK = true
 		return report, nil
 	}
-	out, err = runner.Run("gh", "api", fmt.Sprintf("repos/%s/compare/%s...%s", input.Repo.FullName(), binary.Commit, head.SHA), "--jq", "{status:.status,ahead_by:.ahead_by,behind_by:.behind_by}")
+	out, err = runner.Run("gh", "api", fmt.Sprintf("repos/%s/compare/%s...%s", input.Repo.FullName(), head.SHA, binary.Commit), "--jq", "{status:.status,ahead_by:.ahead_by,behind_by:.behind_by}")
 	if err != nil {
 		if isGitHubNotFound(err) {
 			return fail("unknown", fmt.Sprintf("build commit %s is not on %s; install a build from the current branch", shortCommit(binary.Commit), input.Repo.FullName())), nil

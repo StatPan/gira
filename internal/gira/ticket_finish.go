@@ -423,6 +423,7 @@ func FinishWorkWithOptions(repo RepoRef, issueNumber int, dryRun bool, wait time
 		if baseSHA, tipSHA, blocker, remediation := finishReviewBaseFreshness(repo, status, runner); blocker != "" {
 			result.ReviewEvidence = blockedFinishReview(FinishReviewEvidence{HeadSHA: strings.TrimSpace(status.HeadSHA), BaseSHA: baseSHA, BaseTipSHA: tipSHA}, blocker, remediation)
 			result.Blockers = appendUniqueStrings(result.Blockers, mergeBlockers(status.Blockers)...)
+			result.Blockers = appendUniqueStrings(result.Blockers, jiraDone.Blockers...)
 			result.Blockers = appendUniqueStrings(result.Blockers, blocker)
 			result.Actions = append(result.Actions, WorkFinishAction{Action: "review:verify", Status: "blocked", Detail: blocker})
 			appendJiraDoneBlockedAction(&result, jiraDone)

@@ -505,3 +505,19 @@ func TestQARecordedReviewStaleBasePrecedesPolicyInterpretation(t *testing.T) {
 		t.Fatalf("an invalid policy on a current base must stay review_policy_invalid: %+v", current)
 	}
 }
+
+func TestQARecordedReviewInvalidPolicyRemediationNamesTheDefect(t *testing.T) {
+	repo := RepoRef{Owner: "StatPan", Name: "gira"}
+	status := qaRecordedReviewStatus(qaRecordedReviewHead1, qaRecordedReviewBase1, "main", "REVIEW_REQUIRED")
+	policy := FinishReviewPolicy{
+		Value:           FinishReviewPolicyRecordedIndependent,
+		ValidationError: "recorded review requires config/independent-review-gate.v1.json at the pull request base commit " + qaRecordedReviewBase1,
+	}
+	evidence := finishReviewEvidence(repo, status, policy, &qaRecordedReviewRunner{baseTip: qaRecordedReviewBase1})
+	if evidence.Blocker != "review_policy_invalid" {
+		t.Fatalf("invalid policy must block, got %+v", evidence)
+	}
+	if !strings.Contains(evidence.Remediation, RecordedReviewGatePath) || !strings.Contains(evidence.Remediation, qaRecordedReviewBase1) {
+		t.Fatalf("remediation must name the missing gate file and base commit: %q", evidence.Remediation)
+	}
+}

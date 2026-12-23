@@ -196,13 +196,23 @@ func loadFinishReviewPolicyAtCommit(repo RepoRef, commitSHA string, runner Comma
 	return policy, nil
 }
 
+// finishPolicyReadError marks a provider read failure while loading the
+// committed review policy. A caller can distinguish "the policy could not be
+// read" from "the policy is present but invalid" without parsing messages.
+type finishPolicyReadError struct {
+	err error
+}
+
+func (e *finishPolicyReadError) Error() string { return e.err.Error() }
+func (e *finishPolicyReadError) Unwrap() error { return e.err }
+
 func readBaseContentsFile(repo RepoRef, path string, commitSHA string, runner CommandRunner) ([]byte, bool, error) {
 	out, err := runner.Run("gh", "api", fmt.Sprintf("repos/%s/contents/%s", repo.FullName(), path), "--method", "GET", "-f", "ref="+commitSHA)
 	if err != nil {
 		if isGitHubNotFound(err) {
 			return nil, false, nil
 		}
-		return nil, false, fmt.Errorf("read %s at PR base %s: %w", path, commitSHA, err)
+		return nil, false, &finishPolicyReadError{err: fmt.Errorf("read %s at PR base %s: %w", path, commitSHA, err)}
 	}
 	var file struct {
 		Type     string `json:"type"`
@@ -211,14 +221,14 @@ func readBaseContentsFile(repo RepoRef, path string, commitSHA string, runner Co
 		Content  string `json:"content"`
 	}
 	if err := json.Unmarshal(out, &file); err != nil {
-		return nil, false, fmt.Errorf("decode base file metadata for %s: %w", path, err)
+		return nil, false, &finishPolicyReadError{err: fmt.Errorf("decode base file metadata for %s: %w", path, err)}
 	}
 	if file.Type != "file" || file.Path != path || file.Encoding != "base64" || strings.TrimSpace(file.Content) == "" {
-		return nil, false, fmt.Errorf("base file %s is not a complete file response", path)
+		return nil, false, &finishPolicyReadError{err: fmt.Errorf("base file %s is not a complete file response", path)}
 	}
 	content, err := base64.StdEncoding.DecodeString(strings.Join(strings.Fields(file.Content), ""))
 	if err != nil {
-		return nil, false, fmt.Errorf("decode base file content for %s: %w", path, err)
+		return nil, false, &finishPolicyReadError{err: fmt.Errorf("decode base file content for %s: %w", path, err)}
 	}
 	return content, true, nil
 }
@@ -391,7 +401,7 @@ func finishReviewEvidence(repo RepoRef, status DevPRStatusResult, policy FinishR
 		evidence.BaseTipSHA = tipSHA
 	}
 	if policy.ValidationError != "" {
-		return blockedFinishReview(evidence, "review_policy_invalid", "Repair the repository finish-review configuration and retry.")
+		return blockedFinishReview(evidence, "review_policy_invalid", "Repair the repository finish-review configuration: "+policy.ValidationError)
 	}
 	if policy.Value == FinishReviewPolicyNone {
 		evidence.Status = "not_required"

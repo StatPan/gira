@@ -1017,6 +1017,12 @@ func revalidateRecordedReviewBeforeMerge(repo RepoRef, issueNumber int, reviewed
 	}
 	freshPolicy := resolveFinishReviewPolicy(repo, fresh, runner)
 	if freshPolicy.ValidationError != "" || !sameFinishReviewPolicy(freshPolicy, reviewedPolicy) {
+		// A base tip that moved is the root cause even when the committed
+		// policy can no longer be re-read; report it instead of asking for a
+		// repair of configuration that may simply be obsolete.
+		if baseSHA, tipSHA, blocker, remediation := finishReviewBaseFreshness(repo, fresh, runner); blocker != "" {
+			return fresh, blockedFinishReview(FinishReviewEvidence{HeadSHA: strings.TrimSpace(fresh.HeadSHA), BaseSHA: baseSHA, BaseTipSHA: tipSHA}, blocker, remediation), fmt.Errorf("current recorded review is not satisfied: %s", blocker)
+		}
 		return fresh, FinishReviewEvidence{}, fmt.Errorf("committed review policy changed or could not be revalidated")
 	}
 	// Carry the observed evidence back even when it blocks, so the caller can

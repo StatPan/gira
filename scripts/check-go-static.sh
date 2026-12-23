@@ -30,7 +30,7 @@ case "$current" in
 esac
 
 gofmt_path="$($run_go env GOROOT)/bin/gofmt"
-unformatted="$(git ls-files -z '*.go' | xargs -0 -r "$gofmt_path" -l)"
+unformatted="$(git ls-files -z '*.go' | xargs -0 "$gofmt_path" -l)"
 if [ -n "$unformatted" ]; then
 	echo "Go files need gofmt ($($run_go version)):" >&2
 	printf '%s\n' "$unformatted" >&2

@@ -84,6 +84,7 @@ Schema version: `gira-command-capabilities/v1`
 | `gira report wbs` | `assist` | `none` | none | `read` | `stable_json` | none | README.md, docs-site/command-reference.md |
 | `gira report weekly` | `assist` | `none` | none | `read` | `stable_json` | none | README.md, docs-site/command-reference.md |
 | `gira run collect` | `supporting` | `none` | none | `read` | `stable_json` | none | docs/local-runtime-projection-storage.md, docs-site/command-reference.md |
+| `gira run receipt` | `supporting` | `none` | none | `apply_mutation` | `stable_json` | posts one COMMENTED PR review carrying a gira:independent-review/v1 receipt bound to the current head and base; --dry-run previews the body and refuses without a non-author recorder | docs/finish-review-policy.md, docs/worker-run-manifest.md, docs-site/command-reference.md |
 | `gira run start` | `supporting` | `none` | none | `apply_mutation` | `stable_json` | writes private local run manifests and optionally starts Codex; --dry-run previews local files | docs/local-runtime-projection-storage.md, docs-site/command-reference.md |
 | `gira run status` | `supporting` | `none` | none | `read` | `stable_json` | none | docs/local-runtime-projection-storage.md, docs-site/command-reference.md |
 | `gira setup global` | `supporting` | `none` | none | `apply_mutation` | `stable_json` | writes global config and repo registry files; --dry-run previews file changes | README.md, docs/global-config-registry.md, docs-site/global-config.md, docs/workspace.md |

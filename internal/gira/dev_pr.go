@@ -36,6 +36,7 @@ type DevPRStatusResult struct {
 	Issue             int                `json:"issue"`
 	PRNumber          int                `json:"pr_number,omitempty"`
 	PRURL             string             `json:"pr_url,omitempty"`
+	Author            string             `json:"author,omitempty"`
 	State             string             `json:"state,omitempty"`
 	Mergeable         string             `json:"mergeable,omitempty"`
 	ReviewDecision    string             `json:"review_decision,omitempty"`
@@ -109,11 +110,14 @@ type DevPRCheck struct {
 }
 
 type prSummary struct {
-	Number         int    `json:"number"`
-	Title          string `json:"title"`
-	Body           string `json:"body"`
-	State          string `json:"state"`
-	URL            string `json:"url"`
+	Number int    `json:"number"`
+	Title  string `json:"title"`
+	Body   string `json:"body"`
+	State  string `json:"state"`
+	URL    string `json:"url"`
+	Author struct {
+		Login string `json:"login"`
+	} `json:"author"`
 	ReviewDecision string `json:"reviewDecision"`
 	IsDraft        bool   `json:"isDraft"`
 	MergeState     string `json:"mergeStateStatus"`
@@ -151,11 +155,14 @@ type restTimelineEvent struct {
 }
 
 type restPull struct {
-	Number         int     `json:"number"`
-	Title          string  `json:"title"`
-	Body           string  `json:"body"`
-	State          string  `json:"state"`
-	HTMLURL        string  `json:"html_url"`
+	Number  int    `json:"number"`
+	Title   string `json:"title"`
+	Body    string `json:"body"`
+	State   string `json:"state"`
+	HTMLURL string `json:"html_url"`
+	User    struct {
+		Login string `json:"login"`
+	} `json:"user"`
 	Draft          bool    `json:"draft"`
 	MergedAt       *string `json:"merged_at"`
 	MergeCommitSHA string  `json:"merge_commit_sha"`
@@ -289,7 +296,7 @@ func devPRGraphQLFallbackEnabled() bool {
 
 func devPRStatusGraphQLFallback(repo RepoRef, issueNumber int, bindingPolicy devPRBindingPolicy, runner CommandRunner) (DevPRStatusResult, error) {
 	search := fmt.Sprintf("repo:%s is:pr %d", repo.FullName(), issueNumber)
-	out, err := runner.Run("gh", "pr", "list", "--repo", repo.FullName(), "--state", "all", "--search", search, "--json", "number,title,body,state,url,reviewDecision,isDraft,mergeStateStatus,statusCheckRollup,headRefName,baseRefName,headRefOid,baseRefOid", "--limit", "20")
+	out, err := runner.Run("gh", "pr", "list", "--repo", repo.FullName(), "--state", "all", "--search", search, "--json", "number,title,body,state,url,author,reviewDecision,isDraft,mergeStateStatus,statusCheckRollup,headRefName,baseRefName,headRefOid,baseRefOid", "--limit", "20")
 	if err != nil {
 		return DevPRStatusResult{}, err
 	}
@@ -439,6 +446,7 @@ func devPRStatusFromRESTPull(repo RepoRef, issueNumber int, pr restPull, binding
 	result := DevPRStatusResult{Repo: repo.FullName(), Issue: issueNumber, Blockers: []string{}}
 	result.PRNumber = pr.Number
 	result.PRURL = pr.HTMLURL
+	result.Author = strings.TrimSpace(pr.User.Login)
 	result.State = restPRState(pr)
 	result.Mergeable = strings.ToUpper(strings.TrimSpace(pr.MergeableState))
 	result.ReviewDecision = restPRReviewDecision(repo, pr.Number, pr.Base.Ref, runner)
@@ -483,6 +491,7 @@ func devPRStatusFromSummary(repo RepoRef, issueNumber int, pr prSummary, binding
 		Issue:            issueNumber,
 		PRNumber:         pr.Number,
 		PRURL:            pr.URL,
+		Author:           strings.TrimSpace(pr.Author.Login),
 		State:            pr.State,
 		Mergeable:        pr.MergeState,
 		ReviewDecision:   pr.ReviewDecision,

@@ -2460,6 +2460,36 @@ Flags:
 
 Documented in: `docs/local-runtime-projection-storage.md`, `docs-site/command-reference.md`
 
+## `run receipt`
+
+Convert a completed reviewer run result into a COMMENTED independent-review receipt.
+
+Discovery tier: `supporting`.
+
+Usage:
+
+```bash
+gira run receipt --id RUN_ID [--ticket N] [--repo OWNER/REPO] --implementer-id ID --implementer-run-ref REF --dry-run|--apply [--json]
+```
+
+Flags:
+
+- `--id`: Reviewer run id whose result.md becomes the receipt.
+- `--ticket`: Ticket number. Inferred from the selected run when omitted.
+- `--repo`: Target GitHub repo in OWNER/REPO format.
+- `--state-root`: Override private local Gira state root.
+- `--implementer-id`: Implementer identity recorded in the receipt.
+- `--implementer-kind`: Implementer kind: ai or human. Default: ai.
+- `--implementer-run-ref`: Implementer run reference recorded in the receipt.
+- `--verdict`: Override the reviewer result with approve or request_changes.
+- `--evidence-ref`: Inspectable https evidence reference. Repeatable.
+- `--limitation`: Explicit review limitation. Repeatable.
+- `--dry-run`: Preview the receipt without posting it.
+- `--apply`: Post the receipt as a COMMENTED PR review.
+- `--json`: Emit stable review-receipt-report JSON.
+
+Documented in: `docs/finish-review-policy.md`, `docs/worker-run-manifest.md`, `docs-site/command-reference.md`
+
 ## `run start`
 
 Store a ticket handoff prompt and prepared Codex command in private local state.

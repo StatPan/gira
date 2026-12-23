@@ -1769,6 +1769,27 @@ func CoreCommandSpecs() []CommandSpec {
 			Docs: []string{"docs/local-runtime-projection-storage.md", "docs-site/command-reference.md"},
 		},
 		{
+			Path:    []string{"run", "receipt"},
+			Summary: "Convert a completed reviewer run result into a COMMENTED independent-review receipt.",
+			Usage:   "gira run receipt --id RUN_ID [--ticket N] [--repo OWNER/REPO] --implementer-id ID --implementer-run-ref REF --dry-run|--apply [--json]",
+			Flags: []FlagSpec{
+				{Name: "--id", Summary: "Reviewer run id whose result.md becomes the receipt."},
+				{Name: "--ticket", Summary: "Ticket number. Inferred from the selected run when omitted."},
+				{Name: "--repo", Summary: "Target GitHub repo in OWNER/REPO format."},
+				{Name: "--state-root", Summary: "Override private local Gira state root."},
+				{Name: "--implementer-id", Summary: "Implementer identity recorded in the receipt."},
+				{Name: "--implementer-kind", Summary: "Implementer kind: ai or human. Default: ai."},
+				{Name: "--implementer-run-ref", Summary: "Implementer run reference recorded in the receipt."},
+				{Name: "--verdict", Summary: "Override the reviewer result with approve or request_changes."},
+				{Name: "--evidence-ref", Summary: "Inspectable https evidence reference. Repeatable."},
+				{Name: "--limitation", Summary: "Explicit review limitation. Repeatable."},
+				{Name: "--dry-run", Summary: "Preview the receipt without posting it."},
+				{Name: "--apply", Summary: "Post the receipt as a COMMENTED PR review."},
+				{Name: "--json", Summary: "Emit stable review-receipt-report JSON."},
+			},
+			Docs: []string{"docs/finish-review-policy.md", "docs/worker-run-manifest.md", "docs-site/command-reference.md"},
+		},
+		{
 			Path:    []string{"epic", "list"},
 			Summary: "List repo epics backed by type:epic GitHub issues.",
 			Usage:   "gira epic list [--repo OWNER/REPO] [--state open|closed|all] [--label LABEL] [--assignee LOGIN] [--milestone TITLE] [--limit N] [--json]",
@@ -2345,6 +2366,8 @@ func applyAdapterCapabilities(specs []CommandSpec) {
 			specs[i].Adapter = adapterApply("writes sprint iteration and rollover state to GitHub; --dry-run previews changes", JSONSupportStable)
 		case "run start":
 			specs[i].Adapter = adapterApply("writes private local run manifests and optionally starts Codex; --dry-run previews local files", JSONSupportStable)
+		case "run receipt":
+			specs[i].Adapter = adapterApply("posts one COMMENTED PR review carrying a gira:independent-review/v1 receipt bound to the current head and base; --dry-run previews the body and refuses without a non-author recorder", JSONSupportStable)
 		case "epic finish":
 			specs[i].Adapter = adapterApply("closes the epic and normalizes status labels after child readiness passes; --dry-run previews", JSONSupportStable)
 		case "cache prune":

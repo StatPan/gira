@@ -264,6 +264,16 @@ func recordedIndependentReviewEvidence(repo RepoRef, status DevPRStatusResult, p
 	if hasActiveChangesRequestedReview(reviews) {
 		return blockedFinishReview(evidence, "review_changes_requested", "Resolve every active CHANGES_REQUESTED review before finish.")
 	}
+	if author := strings.TrimSpace(status.Author); author != "" {
+		for _, review := range reviews {
+			if !strings.EqualFold(strings.TrimSpace(review.User.Login), author) {
+				continue
+			}
+			if _, marked, _ := decodeIndependentReviewReceipt(review.Body); marked {
+				return blockedFinishReview(evidence, "recorded_review_author", "The pull request author cannot record an independent review; post the receipt from a separate reviewer account.")
+			}
+		}
+	}
 	baseRef := strings.TrimSpace(status.Binding.BaseRef)
 	if baseRef == "" || !containsExactTrimmed(policy.RecordedReview.AllowedBaseBranches, baseRef) {
 		if evidence.Decision == "APPROVED" && hasCurrentHeadApproval(reviews, evidence.HeadSHA) {

@@ -545,7 +545,7 @@ func FinishWorkWithOptions(repo RepoRef, issueNumber int, dryRun bool, wait time
 		result.HeadConstraint = &WorkFinishHeadConstraint{ExpectedSource: "observed"}
 		return blockFinishHeadConstraint(repo, issueNumber, runner, result, status, "expected_head_verification_unavailable", "a full PR head SHA was unavailable at intake")
 	}
-	if policy.Value != FinishReviewPolicyRecordedIndependent {
+	if !isRecordedReviewPolicy(policy.Value) {
 		if blocker, reason := validateFinishHeadIdentity(repo, issueNumber, expectedHeadSHA, initialStatus, status, "merge readiness"); reason != "" {
 			return blockFinishHeadConstraint(repo, issueNumber, runner, result, status, blocker, reason)
 		}
@@ -567,7 +567,7 @@ func FinishWorkWithOptions(repo RepoRef, issueNumber int, dryRun bool, wait time
 		return finishWithLocalSync(repo, issueNumber, runner, result, true, &status, &status, options)
 	}
 
-	if expectedHeadSHA != "" && policy.Value != FinishReviewPolicyRecordedIndependent {
+	if expectedHeadSHA != "" && !isRecordedReviewPolicy(policy.Value) {
 		fresh, refreshErr := DevPRStatus(repo, issueNumber, runner)
 		if refreshErr == nil {
 			applyFinishNoChecksAttestation(&fresh, attestationAuthorized)
@@ -611,7 +611,7 @@ func FinishWorkWithOptions(repo RepoRef, issueNumber int, dryRun bool, wait time
 		policy = freshPolicy
 		review = freshReview
 	}
-	if policy.Value == FinishReviewPolicyRecordedIndependent {
+	if isRecordedReviewPolicy(policy.Value) {
 		if result.HeadConstraint == nil {
 			result.HeadConstraint = &WorkFinishHeadConstraint{
 				ExpectedHeadSHA:         strings.TrimSpace(status.HeadSHA),
@@ -627,7 +627,7 @@ func FinishWorkWithOptions(repo RepoRef, issueNumber int, dryRun bool, wait time
 		}
 	}
 	nativeMergedVerified := false
-	if policy.Value == FinishReviewPolicyRecordedIndependent {
+	if isRecordedReviewPolicy(policy.Value) {
 		freshStatus, freshEvidence, mergeErr := finishRecordedReviewMerge(repo, issueNumber, status, policy, result.HeadConstraint.ExpectedHeadSHA, runner, &result, attestationAuthorized)
 		if mergeErr == nil {
 			status = freshStatus

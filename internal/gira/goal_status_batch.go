@@ -403,7 +403,7 @@ func goalStatusReviewEvidenceForPR(issue devStartIssue, status DevPRStatusResult
 		evidence.Remediation = "Restore a valid finish-review policy at the exact PR base commit and retry."
 		return &evidence
 	}
-	if policy.Value == FinishReviewPolicyRecordedIndependent {
+	if isRecordedReviewPolicy(policy.Value) {
 		evidence.Status = "blocked"
 		evidence.Blocker = "review_evidence_unavailable"
 		evidence.Remediation = "Recorded-review details are not present in the bounded goal snapshot; use ticket status to verify the full review receipt."

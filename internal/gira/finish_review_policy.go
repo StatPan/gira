@@ -19,13 +19,21 @@ const (
 	FinishReviewPolicyRequired            = "required"
 	FinishReviewPolicyNone                = "none"
 	FinishReviewPolicyRecordedIndependent = "required_or_recorded_independent"
-	FinishReviewPolicyMissing             = "not_configured"
-	FinishReviewPolicyNotEvaluated        = "not_evaluated"
-	IndependentReviewReceiptSchema        = "gira-independent-review/v1"
-	IndependentReviewReceiptMarker        = "<!-- gira:independent-review/v1 -->"
-	RecordedReviewGatePath                = "config/independent-review-gate.v1.json"
-	RecordedReviewGateSchema              = "independent-review-gate/v1"
+	// FinishReviewPolicyRecordedOnly accepts only a current-head recorded GO
+	// receipt on an allowlisted base branch. A native GitHub approval alone
+	// never satisfies it.
+	FinishReviewPolicyRecordedOnly = "recorded_only"
+	FinishReviewPolicyMissing      = "not_configured"
+	FinishReviewPolicyNotEvaluated = "not_evaluated"
+	IndependentReviewReceiptSchema = "gira-independent-review/v1"
+	IndependentReviewReceiptMarker = "<!-- gira:independent-review/v1 -->"
+	RecordedReviewGatePath         = "config/independent-review-gate.v1.json"
+	RecordedReviewGateSchema       = "independent-review-gate/v1"
 )
+
+func isRecordedReviewPolicy(value string) bool {
+	return value == FinishReviewPolicyRecordedIndependent || value == FinishReviewPolicyRecordedOnly
+}
 
 // RecordedReviewGate is the repository gate policy. It is read only from the
 // immutable commit at the pull request base, so a candidate branch cannot
@@ -175,7 +183,7 @@ func loadFinishReviewPolicyAtCommit(repo RepoRef, commitSHA string, runner Comma
 		policy = finishReviewPolicyFromConfig(cfg, "base_commit:"+commitSHA+":"+path)
 		break
 	}
-	if policy.Value != FinishReviewPolicyRecordedIndependent {
+	if !isRecordedReviewPolicy(policy.Value) {
 		return policy, nil
 	}
 	gate, gateFound, err := loadRecordedReviewGateAtCommit(repo, commitSHA, runner)
@@ -183,8 +191,12 @@ func loadFinishReviewPolicyAtCommit(repo RepoRef, commitSHA string, runner Comma
 		return FinishReviewPolicy{}, err
 	}
 	if gateFound {
+		if strings.ToLower(strings.TrimSpace(gate.Policy)) != policy.Value {
+			policy.ValidationError = fmt.Sprintf("%s at the pull request base commit %s declares policy %q while the base config selects %q; the gate cannot change the selected mode", RecordedReviewGatePath, commitSHA, gate.Policy, policy.Value)
+			return policy, nil
+		}
 		return FinishReviewPolicy{
-			Value:  FinishReviewPolicyRecordedIndependent,
+			Value:  policy.Value,
 			Source: "base_commit:" + commitSHA + ":" + RecordedReviewGatePath,
 			RecordedReview: &RecordedReviewConfig{
 				AllowedRecorders:    append([]string(nil), gate.AllowedRecorders...),
@@ -255,8 +267,8 @@ func loadRecordedReviewGateAtCommit(repo RepoRef, commitSHA string, runner Comma
 	if strings.TrimSpace(gate.SchemaVersion) != RecordedReviewGateSchema {
 		return nil, true, fmt.Errorf("%s at PR base %s must declare schema_version %q", RecordedReviewGatePath, commitSHA, RecordedReviewGateSchema)
 	}
-	if strings.ToLower(strings.TrimSpace(gate.Policy)) != FinishReviewPolicyRecordedIndependent {
-		return nil, true, fmt.Errorf("%s at PR base %s must declare policy %q; a base gate cannot be disabled from the candidate branch", RecordedReviewGatePath, commitSHA, FinishReviewPolicyRecordedIndependent)
+	if !isRecordedReviewPolicy(strings.ToLower(strings.TrimSpace(gate.Policy))) {
+		return nil, true, fmt.Errorf("%s at PR base %s must declare a recorded review policy (%q or %q); a base gate cannot be disabled from the candidate branch", RecordedReviewGatePath, commitSHA, FinishReviewPolicyRecordedIndependent, FinishReviewPolicyRecordedOnly)
 	}
 	if len(gate.AllowedRecorders) == 0 {
 		return nil, true, fmt.Errorf("%s at PR base %s must allow at least one recorder", RecordedReviewGatePath, commitSHA)
@@ -410,7 +422,7 @@ func finishReviewEvidence(repo RepoRef, status DevPRStatusResult, policy FinishR
 	if policy.Value == FinishReviewPolicyMissing {
 		return blockedFinishReview(evidence, "review_policy_not_configured", "Set an explicit finish_review_policy in the repository config.")
 	}
-	if policy.Value == FinishReviewPolicyRecordedIndependent {
+	if isRecordedReviewPolicy(policy.Value) {
 		return recordedIndependentReviewEvidence(repo, status, policy, runner, evidence)
 	}
 	if policy.Value != FinishReviewPolicyRequired {
@@ -517,7 +529,11 @@ func recordedIndependentReviewEvidence(repo RepoRef, status DevPRStatusResult, p
 	// in both identity and run reference. The recording account may be the PR
 	// author, so receipts are evaluated without an account-based exclusion.
 	baseRef := strings.TrimSpace(status.Binding.BaseRef)
+	strictRecorded := policy.Value == FinishReviewPolicyRecordedOnly
 	if baseRef == "" || !containsExactTrimmed(policy.RecordedReview.AllowedBaseBranches, baseRef) {
+		if strictRecorded {
+			return blockedFinishReview(evidence, "recorded_review_target_not_allowed", "The "+FinishReviewPolicyRecordedOnly+" policy accepts only a recorded receipt on a base branch listed in "+RecordedReviewGatePath+"; native approval cannot satisfy it.")
+		}
 		if evidence.Decision == "APPROVED" && hasCurrentHeadApproval(reviews, evidence.HeadSHA) {
 			evidence.Status = "approved"
 			evidence.Source = "github_approval"
@@ -544,7 +560,7 @@ func recordedIndependentReviewEvidence(repo RepoRef, status DevPRStatusResult, p
 		evidence.Source = "recorded_independent_review"
 		return evidence
 	}
-	if evidence.Decision == "APPROVED" && hasCurrentHeadApproval(reviews, evidence.HeadSHA) {
+	if !strictRecorded && evidence.Decision == "APPROVED" && hasCurrentHeadApproval(reviews, evidence.HeadSHA) {
 		evidence.Status = "approved"
 		evidence.Source = "github_approval"
 		evidence.ApprovalSHA = evidence.HeadSHA

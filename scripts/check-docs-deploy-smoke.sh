@@ -7,7 +7,7 @@ delay="${3:-5}"
 
 i=0
 while [ "$i" -lt "$attempts" ]; do
-	body="$(curl -fsS --max-time 10 "$url" 2>/dev/null || true)"
+	body="$(curl -fsSL --max-time 10 "$url" 2>/dev/null || true)"
 	if printf '%s' "$body" | grep -q '<title>Gira</title>'; then
 		echo "docs deploy smoke passed: $url"
 		exit 0

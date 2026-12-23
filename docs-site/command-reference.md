@@ -3510,19 +3510,21 @@ Documented in: `README.md`, `docs-site/install.md`
 
 ## `version`
 
-Show the Gira build version.
+Show the Gira build version and optionally compare it with the repository head.
 
 Discovery tier: `supporting`.
 
 Usage:
 
 ```bash
-gira version [--json]
+gira version [--check] [--repo OWNER/REPO] [--json]
 ```
 
 Flags:
 
-- `--json`: Emit stable JSON version info.
+- `--check`: Compare the build commit with the repository default branch head and exit nonzero when the build is stale.
+- `--repo`: Gira source repo to compare against for --check. Defaults to StatPan/gira.
+- `--json`: Emit stable JSON version or version-check info.
 
 Documented in: `README.md`, `docs-site/install.md`
 

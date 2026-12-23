@@ -8,6 +8,12 @@ Gira uses SemVer tags. The bump rule is in `docs/release-distribution.md` ("Vers
 
 Changed:
 
+- `gira version --check --repo OWNER/REPO` compares the build commit with the
+  repository's default branch head and exits nonzero when the binary is behind
+  or diverged. Finish reads review policy from the PR base commit, so a stale
+  binary can report `review_policy_invalid` instead of the real blocker; this
+  check makes the reader's freshness observable before trusting a verdict.
+
 - `gira run receipt` converts a completed reviewer run result into the
   `gira:independent-review/v1` PR review receipt. It requires the run to record
   the reviewed PR head/base, rechecks that binding against the current PR,

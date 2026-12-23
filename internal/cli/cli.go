@@ -603,9 +603,12 @@ const versionHelp = `Show Gira build version.
 
 Usage:
   gira version [--json]
+  gira version --check [--repo OWNER/REPO] [--json]
   gira --version
 
 Flags:
+  --check     Compare the build commit with the repository's default branch head
+  --repo      Gira source repo to compare against for --check (default StatPan/gira)
   --json      Emit stable JSON version info
   -h, --help  Show help
 `
@@ -3125,6 +3128,8 @@ func runVersion(args []string, stdout io.Writer, stderr io.Writer) int {
 	fs := flag.NewFlagSet("version", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
 	jsonOutput := fs.Bool("json", false, "Emit stable JSON version info")
+	check := fs.Bool("check", false, "Compare the build commit with the repository's default branch head")
+	repoValue := fs.String("repo", "", "Target GitHub repo in OWNER/REPO format for --check")
 	help := fs.Bool("help", false, "Show help")
 	fs.BoolVar(help, "h", false, "Show help")
 	if err := fs.Parse(args); err != nil {
@@ -3140,6 +3145,42 @@ func runVersion(args []string, stdout io.Writer, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "unexpected argument: %s\n\n", fs.Arg(0))
 		fmt.Fprint(stderr, versionHelp)
 		return 2
+	}
+	if !*check && strings.TrimSpace(*repoValue) != "" {
+		fmt.Fprint(stderr, "--repo requires --check\n\n")
+		fmt.Fprint(stderr, versionHelp)
+		return 2
+	}
+	if *check {
+		var sourceRepo gira.RepoRef
+		if strings.TrimSpace(*repoValue) != "" {
+			parsed, err := gira.ParseRepoRef(*repoValue)
+			if err != nil {
+				fmt.Fprintf(stderr, "%v\n\n", err)
+				fmt.Fprint(stderr, versionHelp)
+				return 2
+			}
+			sourceRepo = parsed
+		}
+		report, err := gira.BuildVersionCheckReport(gira.VersionCheckInput{Repo: sourceRepo}, repoContextRunner)
+		if err != nil {
+			fmt.Fprintf(stderr, "%v\n", err)
+			return 1
+		}
+		if *jsonOutput {
+			out, err := json.MarshalIndent(report, "", "  ")
+			if err != nil {
+				fmt.Fprintf(stderr, "encode version check JSON: %v\n", err)
+				return 2
+			}
+			fmt.Fprintf(stdout, "%s\n", out)
+		} else {
+			fmt.Fprint(stdout, gira.FormatVersionCheckReport(report))
+		}
+		if !report.OK {
+			return 1
+		}
+		return 0
 	}
 
 	info := gira.BuildVersionInfo()

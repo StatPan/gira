@@ -24,7 +24,15 @@ brew install gira
 
 ```bash
 gira version
+gira version --check --repo OWNER/REPO
 gh auth status
 ```
+
+`gira version --check` compares the build commit with the Gira source
+repository's default branch head (`StatPan/gira`; override with `--repo` for a
+fork). It exits nonzero when the build is behind or diverged from that head,
+because Gira reads review policy from the PR base commit and an older binary
+can misread the policy it is supposed to enforce. Reinstall from the current
+branch when the check reports `stale`.
 
 Gira uses GitHub as the execution backend and shells through `gh` for GitHub API access.

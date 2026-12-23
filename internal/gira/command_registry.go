@@ -1879,10 +1879,12 @@ func CoreCommandSpecs() []CommandSpec {
 		},
 		{
 			Path:    []string{"version"},
-			Summary: "Show the Gira build version.",
-			Usage:   "gira version [--json]",
+			Summary: "Show the Gira build version and optionally compare it with the repository head.",
+			Usage:   "gira version [--check] [--repo OWNER/REPO] [--json]",
 			Flags: []FlagSpec{
-				{Name: "--json", Summary: "Emit stable JSON version info."},
+				{Name: "--check", Summary: "Compare the build commit with the repository default branch head and exit nonzero when the build is stale."},
+				{Name: "--repo", Summary: "Gira source repo to compare against for --check. Defaults to StatPan/gira."},
+				{Name: "--json", Summary: "Emit stable JSON version or version-check info."},
 			},
 			Docs: []string{"README.md", "docs-site/install.md"},
 		},

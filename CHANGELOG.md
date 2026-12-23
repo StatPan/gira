@@ -8,6 +8,16 @@ Gira uses SemVer tags. The bump rule is in `docs/release-distribution.md` ("Vers
 
 Changed:
 
+- `gira run receipt` converts a completed reviewer run result into the
+  `gira:independent-review/v1` PR review receipt. It requires the run to record
+  the reviewed PR head/base, rechecks that binding against the current PR,
+  validates the committed base-branch review policy, refuses author or
+  ambiguous recorders, pins the posted review to the reviewed head, and rejects
+  contradictory reviewer verdicts. `request_changes` becomes a `BLOCKED` receipt
+  with an open blocking finding; a later approving run with a stable reviewer
+  identity can resolve it with `--resolve`. Recorded-review verification also
+  excludes author-posted receipts without vetoing later valid evidence (#1056).
+
 - Judgment points are inventoried in `docs/judgment-points.md` with their code
   location, pass/fail condition, automatic trigger, and whether they have
   caught a real failure. CI now runs a `gofmt`/`go vet` gate on Go changes, and

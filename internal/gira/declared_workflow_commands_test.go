@@ -279,7 +279,7 @@ func TestOpenWorkPRDeclaredWorkflowMissingReviewBlocksBeforePush(t *testing.T) {
 		"gh api repos/StatPan/gira/issues/126":                                                                  []byte(`{"number":126,"title":"Work command","state":"open","labels":[{"name":"status:doing"}]}`),
 		"gh api repos/StatPan/gira/issues/126/timeline --paginate":                                              []byte(`[]`),
 		"gh api repos/StatPan/gira/pulls -X GET -f state=all -f sort=updated -f direction=desc -f per_page=100": []byte(`[]`),
-		"gh pr list --repo StatPan/gira --state all --search repo:StatPan/gira is:pr 126 --json number,title,body,state,url,reviewDecision,isDraft,mergeStateStatus,statusCheckRollup,headRefName,baseRefName,headRefOid,baseRefOid --limit 20": []byte(`[]`),
+		"gh pr list --repo StatPan/gira --state all --search repo:StatPan/gira is:pr 126 --json number,title,body,state,url,author,reviewDecision,isDraft,mergeStateStatus,statusCheckRollup,headRefName,baseRefName,headRefOid,baseRefOid --limit 20": []byte(`[]`),
 	}}
 	_, err := OpenWorkPR(RepoRef{Owner: "StatPan", Name: "gira"}, 126, true, false, runner)
 	if err == nil || !strings.Contains(err.Error(), "missing_transition") {

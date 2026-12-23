@@ -77,6 +77,9 @@ type TicketHandoffLinkedPR struct {
 	ReviewDecision string       `json:"review_decision,omitempty"`
 	IsDraft        bool         `json:"is_draft,omitempty"`
 	Ready          bool         `json:"ready"`
+	HeadSHA        string       `json:"head_sha,omitempty"`
+	BaseRef        string       `json:"base_ref,omitempty"`
+	BaseSHA        string       `json:"base_sha,omitempty"`
 	Blockers       []string     `json:"blockers,omitempty"`
 	Checks         []DevPRCheck `json:"checks,omitempty"`
 	Status         string       `json:"status,omitempty"`
@@ -244,6 +247,9 @@ func buildTicketHandoffLinkedPR(repo RepoRef, issueNumber int, runner CommandRun
 		ReviewDecision: status.ReviewDecision,
 		IsDraft:        status.IsDraft,
 		Ready:          status.Ready,
+		HeadSHA:        strings.TrimSpace(status.HeadSHA),
+		BaseRef:        strings.TrimSpace(status.Binding.BaseRef),
+		BaseSHA:        strings.TrimSpace(status.BaseSHA),
 		Blockers:       append([]string(nil), status.Blockers...),
 		Checks:         append([]DevPRCheck(nil), status.Checks...),
 	}

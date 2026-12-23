@@ -348,6 +348,7 @@ func TestQARecordedReviewMalformedReceiptNeedsSameRecorderReplacement(t *testing
 func qaRecordedReviewStatus(headSHA, baseSHA, baseRef, decision string) DevPRStatusResult {
 	return DevPRStatusResult{
 		PRNumber:       220,
+		Author:         "pr-author-fixture",
 		ReviewDecision: decision,
 		HeadSHA:        headSHA,
 		BaseSHA:        baseSHA,

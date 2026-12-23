@@ -210,6 +210,7 @@ func (r *recordedFinishLifecycleRunner) pullResponse() ([]byte, error) {
 			"merge_commit_sha": "cccccccccccccccccccccccccccccccccccccccc", "html_url": "https://github.com/StatPan/gira/pull/220",
 			"mergeable_state": "unknown", "head": map[string]string{"ref": r.initial.HeadRef, "sha": r.initial.HeadSHA},
 			"base": map[string]string{"ref": r.initial.BaseRef, "sha": r.initial.BaseSHA},
+			"user": map[string]string{"login": "pr-author-fixture"},
 		})
 	}
 	r.pullReads++
@@ -219,6 +220,7 @@ func (r *recordedFinishLifecycleRunner) pullResponse() ([]byte, error) {
 		"draft": snapshot.Draft, "mergeable_state": "clean",
 		"head": map[string]string{"ref": snapshot.HeadRef, "sha": snapshot.HeadSHA},
 		"base": map[string]string{"ref": snapshot.BaseRef, "sha": snapshot.BaseSHA},
+		"user": map[string]string{"login": "pr-author-fixture"},
 	})
 }
 

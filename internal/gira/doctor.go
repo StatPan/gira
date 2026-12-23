@@ -127,6 +127,7 @@ func BuildDoctorReport(repoValue string, runner CommandRunner, checkedAt time.Ti
 				skippedDoctorCheck("metadata_drift", "operation policy could not be resolved", "fix `operation_policy`, then rerun `gira doctor`"),
 				skippedDoctorCheck("workflow_policy_labels", "operation policy could not be resolved", "fix `operation_policy`, then rerun `gira doctor`"),
 				skippedDoctorCheck("branch_policy", "operation policy could not be resolved", "fix `operation_policy`, then rerun `gira doctor`"),
+				skippedDoctorCheck("finish_review_policy", "operation policy could not be resolved", "fix `operation_policy`, then rerun `gira doctor`"),
 				skippedDoctorCheck("closed_issue_status_labels", "operation policy could not be resolved", "fix `operation_policy`, then rerun `gira doctor`"),
 				skippedDoctorCheck("workflow_nonconformance", "operation policy could not be resolved", "fix `operation_policy`, then rerun `gira doctor`"),
 				skippedDoctorCheck("onboard_readiness", "operation policy could not be resolved", "fix `operation_policy`, then rerun `gira doctor`"),
@@ -138,6 +139,7 @@ func BuildDoctorReport(repoValue string, runner CommandRunner, checkedAt time.Ti
 			report.Checks = append(report.Checks, metadataDriftDoctorCheck(repo, runner, policy))
 			report.Checks = append(report.Checks, workflowPolicyLabelsDoctorCheck(repo, runner, policy))
 			report.Checks = append(report.Checks, branchPolicyDoctorCheck(repo, runner, policy))
+			report.Checks = append(report.Checks, finishReviewPolicyDoctorCheck(repo, runner, policy))
 			report.Checks = append(report.Checks, closedIssueStatusLabelsDoctorCheck(repo, runner, policy))
 			report.Checks = append(report.Checks, workflowNonconformanceDoctorCheck(repo, runner, policy))
 			report.Checks = append(report.Checks, onboardReadinessDoctorCheck(repo, runner, checkedAt, policy))
@@ -148,6 +150,7 @@ func BuildDoctorReport(repoValue string, runner CommandRunner, checkedAt time.Ti
 			skippedDoctorCheck("metadata_drift", "repo context is unavailable", "fix `repo_context`, then rerun `gira doctor`"),
 			skippedDoctorCheck("workflow_policy_labels", "repo context is unavailable", "fix `repo_context`, then rerun `gira doctor`"),
 			skippedDoctorCheck("branch_policy", "repo context is unavailable", "fix `repo_context`, then rerun `gira doctor`"),
+			skippedDoctorCheck("finish_review_policy", "repo context is unavailable", "fix `repo_context`, then rerun `gira doctor`"),
 			skippedDoctorCheck("closed_issue_status_labels", "repo context is unavailable", "fix `repo_context`, then rerun `gira doctor`"),
 			skippedDoctorCheck("workflow_nonconformance", "repo context is unavailable", "fix `repo_context`, then rerun `gira doctor`"),
 			skippedDoctorCheck("onboard_readiness", "repo context is unavailable", "fix `repo_context`, then rerun `gira doctor`"),
@@ -311,6 +314,55 @@ func branchPolicyDoctorCheck(repo RepoRef, runner CommandRunner, operationPolicy
 	}
 	check := DoctorCheck{ID: "branch_policy", Status: DoctorCheckPass, Detail: detail, Remediation: ""}
 	check.FindingClass = DoctorFindingManagedPolicy
+	return check
+}
+
+// finishReviewPolicyDoctorCheck reads the review policy at the default
+// branch head, the same commit finish uses for a freshly based pull request.
+// It surfaces a missing gate file before anyone opens a pull request that
+// finish would reject as review_policy_invalid.
+func finishReviewPolicyDoctorCheck(repo RepoRef, runner CommandRunner, operationPolicy ResolvedOperationPolicy) DoctorCheck {
+	output, err := runner.Run("gh", "api", fmt.Sprintf("repos/%s", repo.FullName()), "--jq", ".default_branch")
+	if err != nil {
+		return providerObservationDoctorCheck("finish_review_policy", err.Error(), fmt.Sprintf("fix read access to %s, then rerun `gira doctor --repo %s`", repo.FullName(), repo.FullName()))
+	}
+	branch := strings.TrimSpace(string(output))
+	if branch == "" {
+		return providerObservationDoctorCheck("finish_review_policy", "default branch name is unavailable", fmt.Sprintf("rerun `gira doctor --repo %s` after GitHub metadata is readable", repo.FullName()))
+	}
+	head, err := readBaseTipSHA(repo, branch, runner)
+	if err != nil {
+		return providerObservationDoctorCheck("finish_review_policy", fmt.Sprintf("read %s head: %v", branch, err), fmt.Sprintf("fix read access to %s %s, then rerun `gira doctor --repo %s`", repo.FullName(), branch, repo.FullName()))
+	}
+	policy, err := loadFinishReviewPolicyAtCommit(repo, head, runner)
+	if err != nil {
+		return providerObservationDoctorCheck("finish_review_policy", fmt.Sprintf("read review policy at %s %s: %v", branch, shortCommit(head), err), fmt.Sprintf("fix read access to %s, then rerun `gira doctor --repo %s`", repo.FullName(), repo.FullName()))
+	}
+	if policy.Value == FinishReviewPolicyMissing {
+		return DoctorCheck{
+			ID:           "finish_review_policy",
+			Status:       DoctorCheckWarn,
+			Detail:       fmt.Sprintf("no finish_review_policy is committed at %s head %s; finish will not gate merges for this repository", branch, shortCommit(head)),
+			Remediation:  fmt.Sprintf("commit .gira/config.yaml with finish_review_policy to %s when ticket finish must gate merges", branch),
+			FindingClass: DoctorFindingManagedPolicy,
+		}
+	}
+	if policy.ValidationError != "" {
+		return policyFindingDoctorCheck(operationPolicy, "finish_review_policy",
+			fmt.Sprintf("policy=%s source=%s head=%s error=%s", policy.Value, policy.Source, shortCommit(head), policy.ValidationError),
+			fmt.Sprintf("commit %s to %s so finish can read the recorded gate, or change finish_review_policy, then rerun `gira doctor --repo %s`", RecordedReviewGatePath, branch, repo.FullName()))
+	}
+	check := DoctorCheck{
+		ID:           "finish_review_policy",
+		Status:       DoctorCheckPass,
+		Detail:       fmt.Sprintf("policy=%s source=%s head=%s", policy.Value, policy.Source, shortCommit(head)),
+		FindingClass: DoctorFindingManagedPolicy,
+		Enforced:     operationPolicy.RequiresManagedDelivery(),
+	}
+	if policy.Value == FinishReviewPolicyNone {
+		check.Status = DoctorCheckWarn
+		check.Remediation = fmt.Sprintf("finish merges without a review under none; change finish_review_policy in %s if that is not intended", branch)
+	}
 	return check
 }
 
@@ -655,6 +707,7 @@ func annotateDoctorChecks(checks []DoctorCheck, policy ResolvedOperationPolicy) 
 		"metadata_drift":             {},
 		"workflow_policy_labels":     {},
 		"branch_policy":              {},
+		"finish_review_policy":       {},
 		"closed_issue_status_labels": {},
 		"workflow_nonconformance":    {},
 		"onboard_readiness":          {},

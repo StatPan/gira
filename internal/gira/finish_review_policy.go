@@ -391,7 +391,7 @@ func finishReviewEvidence(repo RepoRef, status DevPRStatusResult, policy FinishR
 		evidence.BaseTipSHA = tipSHA
 	}
 	if policy.ValidationError != "" {
-		return blockedFinishReview(evidence, "review_policy_invalid", "Repair the repository finish-review configuration and retry.")
+		return blockedFinishReview(evidence, "review_policy_invalid", "Repair the repository finish-review configuration: "+policy.ValidationError)
 	}
 	if policy.Value == FinishReviewPolicyNone {
 		evidence.Status = "not_required"

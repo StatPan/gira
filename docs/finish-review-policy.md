@@ -21,6 +21,18 @@ evidence with the freshly observed blocker and tip, including when the
 committed policy can no longer be re-read. Merge or rebase the current
 base-branch tip into the pull request and retry.
 
+`gira doctor` reads the same policy at the default branch head and reports the
+failure before a pull request exists: a recorded policy whose head lacks
+`config/independent-review-gate.v1.json` fails with the gate path and head, a
+repository with no committed policy or with `none` warns, and a valid policy
+passes. `ticket finish` also names the exact validation error in its
+`review_policy_invalid` next step.
+
+Repository CI scripts that re-check stale bases are a second line of defense.
+`gira ticket finish` is the primary gate because a direct finish call does not
+pass through repository scripts, so those scripts stay as defense in depth and
+are not removed.
+
 ```yaml
 finish_review_policy: required # or: none
 ```
@@ -118,6 +130,21 @@ an unresolved recorded blocker. On a base branch that is not allowlisted,
 recorded receipts cannot satisfy review; a native approval on the exact current
 head remains required. Active `CHANGES_REQUESTED` reviews block until the
 reviewer changes or dismisses their review.
+
+## Bootstrapping a repository with no committed policy
+
+Policy is read from the pull request base commit, so the pull request that first
+adds `.gira/config.yaml` — and, for recorded mode,
+`config/independent-review-gate.v1.json` — cannot be judged by the policy it
+introduces: its base is the commit before the change. Finish blocks it with
+`review_policy_not_configured` (no committed config) or
+`review_policy_invalid` (recorded mode selected without the gate file at that
+base). Land that first change once through the repository's own review and
+merge path as an explicit bootstrap exception, record the exception on its
+ticket, and require gira finish for every later pull request. The same applies
+to the first gate-file commit in a repository that already selects recorded
+mode. Do not weaken the engine or add a bypass flag for this; the exception is
+a one-time repository decision, not an engine mode.
 
 ## Reviewer run receipts
 

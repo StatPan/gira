@@ -8,6 +8,13 @@ Gira uses SemVer tags. The bump rule is in `docs/release-distribution.md` ("Vers
 
 Changed:
 
+- `gira doctor` now reports the finish review policy read at the default branch
+  head. A recorded policy whose head lacks
+  `config/independent-review-gate.v1.json` fails with the gate path and head; a
+  repository with no committed policy or with `none` warns; a valid policy
+  passes. The `review_policy_invalid` next step from `ticket finish` now names
+  the exact validation error instead of a generic repair instruction.
+
 - `gira ticket finish` now verifies that the PR base commit it reads policy
   from is still the current tip of the base branch. A stale base blocks with
   `review_policy_stale_base` and records both the PR base SHA and the current

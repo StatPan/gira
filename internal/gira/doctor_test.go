@@ -363,6 +363,9 @@ func readyDoctorRunner() onboardFakeRunner {
 			"gh --version":   "gh version 2.0.0",
 			"gh auth status": "Logged in to github.com",
 			"gh repo view StatPan/gira --json nameWithOwner,viewerPermission,defaultBranchRef":                             `{"nameWithOwner":"StatPan/gira","viewerPermission":"WRITE","defaultBranchRef":{"name":"main"}}`,
+			"gh api repos/StatPan/gira --jq .default_branch":                                                               "main\n",
+			"gh api repos/StatPan/gira/git/ref/heads/main --jq .object.sha":                                                strings.Repeat("a", 40) + "\n",
+			"gh api repos/StatPan/gira/contents/.gira/config.yaml --method GET -f ref=" + strings.Repeat("a", 40):          string(githubContentsFile(".gira/config.yaml", "repo: StatPan/gira\nfinish_review_policy: required\nprofiles:\n  default:\n    labels: []\n")),
 			"gh label list --repo StatPan/gira --json name,color,description --limit 1000":                                 doctorReadyLabelsJSON(),
 			"gh label list --repo StatPan/gira --json name --limit 1000":                                                   doctorReadyLabelsJSON(),
 			"gh api repos/StatPan/gira/milestones --paginate --slurp -X GET -f state=all -f per_page=100":                  doctorDesiredMilestonesJSON(),
@@ -425,4 +428,55 @@ func TestBuildDoctorReportPassesOnboardReadinessWithClosedWorkOnly(t *testing.T)
 	if !strings.Contains(check.Detail, "closed issues=1") {
 		t.Fatalf("onboard_readiness detail = %q, want closed issue count", check.Detail)
 	}
+}
+
+func TestFinishReviewPolicyDoctorCheck(t *testing.T) {
+	repo := RepoRef{Owner: "StatPan", Name: "gira"}
+	const head = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	branchKey := "gh api repos/StatPan/gira --jq .default_branch"
+	headKey := "gh api repos/StatPan/gira/git/ref/heads/main --jq .object.sha"
+	configKey := "gh api repos/StatPan/gira/contents/.gira/config.yaml --method GET -f ref=" + head
+	gateKey := "gh api repos/StatPan/gira/contents/" + RecordedReviewGatePath + " --method GET -f ref=" + head
+	managed := ResolvedOperationPolicy{OperationMode: OperationModeManaged, DeliveryPolicy: DeliveryPolicyRequired}
+	base := func() *finishPolicyTestRunner {
+		return &finishPolicyTestRunner{outputs: map[string][]byte{branchKey: []byte("main\n"), headKey: []byte(head + "\n")}, errs: map[string]error{}}
+	}
+
+	t.Run("recorded policy without a base gate file fails", func(t *testing.T) {
+		runner := base()
+		runner.outputs[configKey] = githubContentsFile(".gira/config.yaml", recordedPolicyYAML())
+		runner.errs[gateKey] = fmt.Errorf("HTTP 404: Not Found")
+		check := finishReviewPolicyDoctorCheck(repo, runner, managed)
+		if check.Status != DoctorCheckFail || !strings.Contains(check.Detail, RecordedReviewGatePath) || !strings.Contains(check.Remediation, RecordedReviewGatePath) {
+			t.Fatalf("missing gate = %+v, want failing check naming the gate path", check)
+		}
+	})
+
+	t.Run("missing repository policy warns", func(t *testing.T) {
+		runner := base()
+		runner.errs[configKey] = fmt.Errorf("HTTP 404: Not Found")
+		runner.errs["gh api repos/StatPan/gira/contents/.gira/config.toml --method GET -f ref="+head] = fmt.Errorf("HTTP 404: Not Found")
+		check := finishReviewPolicyDoctorCheck(repo, runner, managed)
+		if check.Status != DoctorCheckWarn || !strings.Contains(check.Detail, "no finish_review_policy") {
+			t.Fatalf("missing config = %+v, want warning that no policy is committed", check)
+		}
+	})
+
+	t.Run("committed required policy passes", func(t *testing.T) {
+		runner := base()
+		runner.outputs[configKey] = githubContentsFile(".gira/config.yaml", "repo: StatPan/gira\nfinish_review_policy: required\nprofiles:\n  default:\n    labels: []\n")
+		check := finishReviewPolicyDoctorCheck(repo, runner, managed)
+		if check.Status != DoctorCheckPass || !strings.Contains(check.Detail, "policy=required") {
+			t.Fatalf("required policy = %+v, want pass", check)
+		}
+	})
+
+	t.Run("committed none policy warns", func(t *testing.T) {
+		runner := base()
+		runner.outputs[configKey] = githubContentsFile(".gira/config.yaml", "repo: StatPan/gira\nfinish_review_policy: none\nprofiles:\n  default:\n    labels: []\n")
+		check := finishReviewPolicyDoctorCheck(repo, runner, managed)
+		if check.Status != DoctorCheckWarn || !strings.Contains(check.Remediation, "none") {
+			t.Fatalf("none policy = %+v, want an explicit warning", check)
+		}
+	})
 }

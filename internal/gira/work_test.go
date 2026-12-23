@@ -68,7 +68,7 @@ func defaultBranchPolicyTestOutput(key string) ([]byte, bool) {
 		return []byte("https://github.com/StatPan/gira.git"), true
 	}
 	if strings.HasPrefix(key, "gh api repos/") && strings.HasSuffix(key, "/reviews --paginate --slurp") {
-		return []byte(`[[{"state":"APPROVED","commit_id":"head220"}]]`), true
+		return []byte(`[[{"id":9001,"state":"APPROVED","commit_id":"head220","submitted_at":"2026-07-22T00:00:00Z","user":{"login":"native-reviewer"}}]]`), true
 	}
 	if strings.HasPrefix(key, "gh repo view ") && strings.HasSuffix(key, " --json nameWithOwner,viewerPermission,defaultBranchRef") {
 		return []byte(`{"nameWithOwner":"StatPan/gira","viewerPermission":"WRITE","defaultBranchRef":{"name":"main"}}`), true
@@ -1107,7 +1107,7 @@ func TestGetWorkStatusPropagatesStaleApprovalEvidenceAcrossReadinessAndQueues(t 
 	runner := &workRunner{outputs: map[string][]byte{
 		"gh api repos/StatPan/gira/issues/126": []byte(`{"number":126,"title":"Stale review","state":"open","labels":[{"name":"status:in-review"}]}`),
 		"gh pr list --repo StatPan/gira --state all --search repo:StatPan/gira is:pr 126 --json number,title,body,state,url,author,reviewDecision,isDraft,mergeStateStatus,statusCheckRollup,headRefName,baseRefName,headRefOid,baseRefOid --limit 20": []byte(`[{"number":201,"title":"x","body":"Closes #126","state":"OPEN","url":"u","reviewDecision":"APPROVED","isDraft":false,"mergeStateStatus":"CLEAN","headRefName":"issue-126-stale-review","baseRefName":"main","headRefOid":"current-head","statusCheckRollup":[{"conclusion":"SUCCESS","status":"COMPLETED"}]}]`),
-		"gh api repos/StatPan/gira/pulls/201/reviews --paginate --slurp": []byte(`[[{"state":"APPROVED","commit_id":"old-head"}]]`),
+		"gh api repos/StatPan/gira/pulls/201/reviews --paginate --slurp": []byte(`[[{"id":9001,"state":"APPROVED","commit_id":"old-head","submitted_at":"2026-07-22T00:00:00Z","user":{"login":"native-reviewer"}}]]`),
 	}}
 
 	status, err := GetWorkStatus(repo, 126, runner)

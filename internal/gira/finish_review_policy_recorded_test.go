@@ -234,6 +234,8 @@ func (r *recordedReviewLifecycleRunner) Run(name string, args ...string) ([]byte
 		return []byte(`{"statuses":[{"state":"success"}]}`), nil
 	case strings.HasPrefix(key, "gh api repos/StatPan/gira/contents/.gira/config.yaml --method GET -f ref="):
 		return githubContentsFile(".gira/config.yaml", recordedPolicyYAML()), nil
+	case strings.HasPrefix(key, "gh api repos/StatPan/gira/contents/"+RecordedReviewGatePath+" --method GET -f ref="):
+		return githubContentsFile(RecordedReviewGatePath, recordedReviewGateJSON("dev")), nil
 	case key == "gh api repos/StatPan/gira/issues/219":
 		body := r.issueBody
 		if body == "" {
@@ -287,6 +289,20 @@ func finishReviewPolicyFixtureResponse(key string) ([]byte, error, bool) {
 	if err != nil {
 		return nil, fmt.Errorf("invalid repository in finish-policy fixture request: %w", err), true
 	}
+	if path == RecordedReviewGatePath {
+		localPath, _, err := loadLocalRepoInitConfig(repo)
+		if err != nil {
+			return nil, err, true
+		}
+		if localPath == "" {
+			return nil, fmt.Errorf("HTTP 404: Not Found"), true
+		}
+		root := filepath.Dir(filepath.Dir(localPath))
+		if content, err := os.ReadFile(filepath.Join(root, RecordedReviewGatePath)); err == nil {
+			return githubContentsFile(path, string(content)), nil, true
+		}
+		return githubContentsFile(path, recordedReviewGateJSON("dev", "main")), nil, true
+	}
 	if path != ".gira/config.yaml" && path != ".gira/config.toml" {
 		return nil, fmt.Errorf("unexpected config path: %s", path), true
 	}
@@ -304,16 +320,136 @@ func finishReviewPolicyFixtureResponse(key string) ([]byte, error, bool) {
 	return githubContentsFile(path, string(content)), nil, true
 }
 
+func TestRecordedReviewPolicyReadsBaseGateFile(t *testing.T) {
+	const baseSHA = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	repo := RepoRef{Owner: "StatPan", Name: "gira"}
+	root := t.TempDir()
+	writeTestFile(t, filepath.Join(root, ".gira", "config.yaml"), recordedPolicyYAML())
+	t.Chdir(root)
+	baseConfigKey := "gh api repos/StatPan/gira/contents/.gira/config.yaml --method GET -f ref=" + baseSHA
+	gateKey := "gh api repos/StatPan/gira/contents/" + RecordedReviewGatePath + " --method GET -f ref=" + baseSHA
+	runner := &finishPolicyTestRunner{outputs: map[string][]byte{
+		baseConfigKey: githubContentsFile(".gira/config.yaml", recordedPolicyYAML()),
+		gateKey:       githubContentsFile(RecordedReviewGatePath, recordedReviewGateJSON("main")),
+		"gh api repos/StatPan/gira/pulls/8/reviews --paginate --slurp": mustJSON(t, [][]finishReview{{}}),
+	}}
+	status := DevPRStatusResult{
+		Repo:     "StatPan/gira",
+		PRNumber: 8,
+		HeadSHA:  "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+		BaseSHA:  baseSHA,
+		Binding:  DevPRBinding{Trusted: true, Source: "test", BaseRef: "main"},
+	}
+	policy := resolveFinishReviewPolicy(repo, status, runner)
+	if policy.Value != FinishReviewPolicyRecordedIndependent || policy.ValidationError != "" {
+		t.Fatalf("base gate file must supply the recorded review policy: %+v", policy)
+	}
+	if policy.RecordedReview == nil || !sameTrimmedStrings(policy.RecordedReview.AllowedBaseBranches, []string{"main"}) || !containsFold(policy.RecordedReview.AllowedRecorders, "gira-review-bot") {
+		t.Fatalf("gate allowlists must come from the base commit file: %+v", policy.RecordedReview)
+	}
+	if !strings.Contains(policy.Source, RecordedReviewGatePath) || !strings.Contains(policy.Source, baseSHA) {
+		t.Fatalf("policy source must identify the base commit gate file: %q", policy.Source)
+	}
+	evidence := finishReviewEvidence(repo, status, policy, runner)
+	if evidence.Blocker != "review_required_but_absent" {
+		t.Fatalf("a receipt-less PR must block on the recorded gate, got %+v", evidence)
+	}
+}
+
+func TestRecordedReviewGateFailuresAreClosed(t *testing.T) {
+	const baseSHA = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	repo := RepoRef{Owner: "StatPan", Name: "gira"}
+	root := t.TempDir()
+	writeTestFile(t, filepath.Join(root, ".gira", "config.yaml"), recordedPolicyYAML())
+	t.Chdir(root)
+	baseConfigKey := "gh api repos/StatPan/gira/contents/.gira/config.yaml --method GET -f ref=" + baseSHA
+	gateKey := "gh api repos/StatPan/gira/contents/" + RecordedReviewGatePath + " --method GET -f ref=" + baseSHA
+	recordedBaseConfig := githubContentsFile(".gira/config.yaml", recordedPolicyYAML())
+
+	tests := []struct {
+		name   string
+		output []byte
+		err    error
+	}{
+		{name: "gate file missing", err: fmt.Errorf("HTTP 404: Not Found")},
+		{name: "gate file malformed", output: githubContentsFile(RecordedReviewGatePath, `{"schema_version":`)},
+		{name: "gate cannot disable itself", output: githubContentsFile(RecordedReviewGatePath, `{"schema_version":"independent-review-gate/v1","policy":"none","allowed_recorders":["review-bot"],"allowed_base_branches":["main"]}`)},
+		{name: "gate requires a recorder", output: githubContentsFile(RecordedReviewGatePath, `{"schema_version":"independent-review-gate/v1","policy":"required_or_recorded_independent","allowed_recorders":[],"allowed_base_branches":["main"]}`)},
+		{name: "gate requires a base branch", output: githubContentsFile(RecordedReviewGatePath, `{"schema_version":"independent-review-gate/v1","policy":"required_or_recorded_independent","allowed_recorders":["review-bot"],"allowed_base_branches":[]}`)},
+		{name: "gate rejects duplicate policy keys", output: githubContentsFile(RecordedReviewGatePath, `{"schema_version":"independent-review-gate/v1","policy":"none","policy":"required_or_recorded_independent","allowed_recorders":["review-bot"],"allowed_base_branches":["main"]}`)},
+		{name: "gate rejects case-folded duplicate keys", output: githubContentsFile(RecordedReviewGatePath, `{"Schema_Version":"independent-review-gate/v1","schema_version":"independent-review-gate/v1","policy":"required_or_recorded_independent","allowed_recorders":["review-bot"],"allowed_base_branches":["main"]}`)},
+		{name: "gate rejects duplicate recorder keys", output: githubContentsFile(RecordedReviewGatePath, `{"schema_version":"independent-review-gate/v1","policy":"required_or_recorded_independent","allowed_recorders":[],"allowed_recorders":["review-bot"],"allowed_base_branches":["main"]}`)},
+		{name: "gate rejects Unicode key aliases", output: githubContentsFile(RecordedReviewGatePath, `{"schema_version":"independent-review-gate/v1","policy":"required_or_recorded_independent","allowed_recorders":["review-bot"],"allowed_recorder\u017f":["other"],"allowed_base_branches":["main"]}`)},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			runner := &finishPolicyTestRunner{outputs: map[string][]byte{baseConfigKey: recordedBaseConfig}, errs: map[string]error{}}
+			if tt.err != nil {
+				runner.errs[gateKey] = tt.err
+			} else {
+				runner.outputs[gateKey] = tt.output
+			}
+			policy := resolveFinishReviewPolicy(repo, DevPRStatusResult{BaseSHA: baseSHA}, runner)
+			if policy.ValidationError == "" {
+				t.Fatalf("invalid base gate must fail closed: %+v", policy)
+			}
+			evidence := finishReviewEvidence(repo, DevPRStatusResult{PRNumber: 8, HeadSHA: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", BaseSHA: baseSHA, Binding: DevPRBinding{BaseRef: "main"}}, policy, runner)
+			if evidence.Blocker != "review_policy_invalid" {
+				t.Fatalf("invalid gate must block finish with review_policy_invalid, got %+v", evidence)
+			}
+		})
+	}
+}
+
+func TestValidateUniqueJSONKeys(t *testing.T) {
+	valid := []string{
+		`{"a":1,"b":{"c":2,"d":[{"e":3,"f":4}]}}`,
+		`[{"a":1},{"b":2}]`,
+		`{"a":"b","C":"d"}`,
+	}
+	for _, content := range valid {
+		if err := validateUniqueJSONKeys([]byte(content)); err != nil {
+			t.Fatalf("valid JSON %s rejected: %v", content, err)
+		}
+	}
+	invalid := []string{
+		`{"a":1,"a":2}`,
+		`{"A":1,"a":2}`,
+		`{"pol\u0069cy":1,"policy":2}`,
+		`{"\u0050olicy":1,"policy":2}`,
+		`{"allowed_recorders":1,"allowed_recorder\u017f":2}`,
+		`{"a":{"b":1,"B":2}}`,
+		`{"a":[{"b":1,"b":2}]}`,
+	}
+	for _, content := range invalid {
+		if err := validateUniqueJSONKeys([]byte(content)); err == nil {
+			t.Fatalf("duplicate keys accepted in %s", content)
+		}
+	}
+}
+
+func recordedReviewGateJSON(baseBranches ...string) string {
+	if len(baseBranches) == 0 {
+		baseBranches = []string{"main"}
+	}
+	gate := map[string]any{
+		"schema_version":        RecordedReviewGateSchema,
+		"policy":                FinishReviewPolicyRecordedIndependent,
+		"allowed_recorders":     []string{"gira-review-bot"},
+		"allowed_base_branches": baseBranches,
+	}
+	body, err := json.MarshalIndent(gate, "", "  ")
+	if err != nil {
+		panic(err)
+	}
+	return string(body)
+}
+
 func recordedPolicyYAML() string {
 	return `repo: StatPan/gira
 finish_review_policy: required_or_recorded_independent
 branch_policy:
   mode: github-flow
-  development_base: dev
-  production_base: main
-recorded_review:
-  allowed_recorders: [gira-review-bot]
-  allowed_base_branches: [dev]
 profiles:
   default:
     labels: []

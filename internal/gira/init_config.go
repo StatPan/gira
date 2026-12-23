@@ -181,19 +181,25 @@ func validateFinishReviewPolicyConfig(path string, cfg InitConfig) error {
 		}
 		return nil
 	}
+	// The recorded gate policy is read from the pull request base commit in
+	// RecordedReviewGatePath, so a local recorded_review block is optional and
+	// never the authority. When present it is still validated for shape.
 	if cfg.RecordedReview == nil {
-		return fmt.Errorf("invalid init config %q: recorded_review is required when finish_review_policy is %s", path, FinishReviewPolicyRecordedIndependent)
+		return nil
 	}
-	if cfg.BranchPolicy == nil || strings.TrimSpace(cfg.BranchPolicy.DevelopmentBase) == "" || strings.TrimSpace(cfg.BranchPolicy.ProductionBase) == "" {
-		return fmt.Errorf("invalid init config %q: recorded review requires explicit branch_policy.development_base and branch_policy.production_base", path)
+	if len(cfg.RecordedReview.AllowedBaseBranches) == 0 {
+		return fmt.Errorf("invalid init config %q: recorded_review.allowed_base_branches must include at least one base branch", path)
 	}
-	developmentBase := strings.TrimSpace(cfg.BranchPolicy.DevelopmentBase)
-	productionBase := strings.TrimSpace(cfg.BranchPolicy.ProductionBase)
-	if strings.EqualFold(developmentBase, productionBase) {
-		return fmt.Errorf("invalid init config %q: recorded review development and production bases must differ", path)
-	}
-	if len(cfg.RecordedReview.AllowedBaseBranches) != 1 || !strings.EqualFold(strings.TrimSpace(cfg.RecordedReview.AllowedBaseBranches[0]), developmentBase) {
-		return fmt.Errorf("invalid init config %q: recorded_review.allowed_base_branches must contain only branch_policy.development_base %q", path, developmentBase)
+	seenBaseBranches := map[string]struct{}{}
+	for index, raw := range cfg.RecordedReview.AllowedBaseBranches {
+		branch := strings.TrimSpace(raw)
+		if branch == "" {
+			return fmt.Errorf("invalid init config %q: recorded_review.allowed_base_branches[%d] cannot be empty", path, index)
+		}
+		if _, exists := seenBaseBranches[branch]; exists {
+			return fmt.Errorf("invalid init config %q: recorded_review.allowed_base_branches contains duplicate branch %q", path, branch)
+		}
+		seenBaseBranches[branch] = struct{}{}
 	}
 	seenRecorders := map[string]struct{}{}
 	for index, raw := range cfg.RecordedReview.AllowedRecorders {
@@ -206,9 +212,6 @@ func validateFinishReviewPolicyConfig(path string, cfg InitConfig) error {
 			return fmt.Errorf("invalid init config %q: recorded_review.allowed_recorders contains duplicate login %q", path, recorder)
 		}
 		seenRecorders[key] = struct{}{}
-	}
-	if len(seenRecorders) == 0 {
-		return fmt.Errorf("invalid init config %q: recorded_review.allowed_recorders must include at least one GitHub login", path)
 	}
 	return nil
 }

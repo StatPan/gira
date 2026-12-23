@@ -162,6 +162,8 @@ func (r *recordedFinishLifecycleRunner) Run(name string, args ...string) ([]byte
 	case strings.HasPrefix(key, "gh api repos/StatPan/gira/contents/.gira/config.yaml --method GET -f ref="):
 		r.policyReads++
 		return githubContentsFile(".gira/config.yaml", recordedPolicyYAML()), nil
+	case strings.HasPrefix(key, "gh api repos/StatPan/gira/contents/"+RecordedReviewGatePath+" --method GET -f ref="):
+		return githubContentsFile(RecordedReviewGatePath, recordedReviewGateJSON("dev")), nil
 	case key == "gh api repos/StatPan/gira/issues/219":
 		return r.issueResponse(), nil
 	case key == "gh api repos/StatPan/gira/labels --paginate --slurp -X GET -f per_page=100":

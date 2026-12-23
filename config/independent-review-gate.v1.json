@@ -1,0 +1,10 @@
+{
+  "schema_version": "independent-review-gate/v1",
+  "policy": "required_or_recorded_independent",
+  "allowed_recorders": [
+    "StatPan"
+  ],
+  "allowed_base_branches": [
+    "main"
+  ]
+}

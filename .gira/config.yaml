@@ -1,5 +1,5 @@
 repo: StatPan/gira
-finish_review_policy: none
+finish_review_policy: required_or_recorded_independent
 branch_policy:
   mode: github-flow
   start_mode: auto

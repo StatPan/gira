@@ -31,7 +31,7 @@ func (r *finishRunner) Run(name string, args ...string) ([]byte, error) {
 		return []byte(`{"number":220,"body":"Closes #219","state":"closed","merged_at":"2026-07-22T00:00:00Z","merge_commit_sha":"merge220","html_url":"https://github.com/StatPan/gira/pull/220","head":{"ref":"issue-219-finish","sha":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},"base":{"ref":"main"}}`), nil
 	}
 	if len(queue) == 0 && key == "gh api repos/StatPan/gira/pulls/220/reviews --paginate --slurp" {
-		return []byte(`[[{"state":"APPROVED","commit_id":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}]]`), nil
+		return []byte(`[[{"id":9001,"state":"APPROVED","commit_id":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","submitted_at":"2026-07-22T00:00:00Z","user":{"login":"native-reviewer"}}]]`), nil
 	}
 	if len(queue) == 0 && strings.HasPrefix(key, "gh issue comment ") {
 		return nil, nil

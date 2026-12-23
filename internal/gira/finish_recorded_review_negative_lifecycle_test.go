@@ -77,12 +77,12 @@ func TestQARecordedFinishLifecycleRejectsUnsafePreflight(t *testing.T) {
 			wantBlock: "recorded_review_blocked",
 		},
 		{
-			name: "main cannot use the recorded-review lane",
+			name: "receipt on a non-allowlisted base cannot use the recorded-review lane",
 			mutate: func(t *testing.T, runner *recordedFinishLifecycleRunner) {
-				runner.initial.BaseRef = "main"
+				runner.initial.BaseRef = "release/3"
 				mainReceipt := runner.initial.Reviews[0]
 				mainReceipt = qaRewriteLifecycleReceipt(t, mainReceipt, func(receipt *IndependentReviewReceipt) {
-					receipt.BaseRef = "main"
+					receipt.BaseRef = "release/3"
 				})
 				runner.initial.Reviews = []finishReview{mainReceipt}
 			},

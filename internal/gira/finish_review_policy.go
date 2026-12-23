@@ -1,6 +1,7 @@
 package gira
 
 import (
+	"bytes"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
@@ -22,7 +23,19 @@ const (
 	FinishReviewPolicyNotEvaluated        = "not_evaluated"
 	IndependentReviewReceiptSchema        = "gira-independent-review/v1"
 	IndependentReviewReceiptMarker        = "<!-- gira:independent-review/v1 -->"
+	RecordedReviewGatePath                = "config/independent-review-gate.v1.json"
+	RecordedReviewGateSchema              = "independent-review-gate/v1"
 )
+
+// RecordedReviewGate is the repository gate policy. It is read only from the
+// immutable commit at the pull request base, so a candidate branch cannot
+// weaken the policy that governs its own finish.
+type RecordedReviewGate struct {
+	SchemaVersion       string   `json:"schema_version"`
+	Policy              string   `json:"policy"`
+	AllowedRecorders    []string `json:"allowed_recorders"`
+	AllowedBaseBranches []string `json:"allowed_base_branches"`
+}
 
 type FinishReviewPolicy struct {
 	Value           string                `json:"value"`
@@ -139,29 +152,14 @@ func loadFinishReviewPolicyAtCommit(repo RepoRef, commitSHA string, runner Comma
 	if !isFullCommitSHA(commitSHA) {
 		return FinishReviewPolicy{}, fmt.Errorf("base commit SHA is invalid")
 	}
+	policy := FinishReviewPolicy{Value: FinishReviewPolicyMissing, Source: "base_commit:" + commitSHA + ":repo_config_missing"}
 	for _, path := range []string{".gira/config.yaml", ".gira/config.toml"} {
-		out, err := runner.Run("gh", "api", fmt.Sprintf("repos/%s/contents/%s", repo.FullName(), path), "--method", "GET", "-f", "ref="+commitSHA)
+		content, found, err := readBaseContentsFile(repo, path, commitSHA, runner)
 		if err != nil {
-			if isGitHubNotFound(err) {
-				continue
-			}
-			return FinishReviewPolicy{}, fmt.Errorf("read %s at PR base %s: %w", path, commitSHA, err)
+			return FinishReviewPolicy{}, err
 		}
-		var file struct {
-			Type     string `json:"type"`
-			Path     string `json:"path"`
-			Encoding string `json:"encoding"`
-			Content  string `json:"content"`
-		}
-		if err := json.Unmarshal(out, &file); err != nil {
-			return FinishReviewPolicy{}, fmt.Errorf("decode base config metadata: %w", err)
-		}
-		if file.Type != "file" || file.Path != path || file.Encoding != "base64" || strings.TrimSpace(file.Content) == "" {
-			return FinishReviewPolicy{}, fmt.Errorf("base config %s is not a complete file response", path)
-		}
-		content, err := base64.StdEncoding.DecodeString(strings.Join(strings.Fields(file.Content), ""))
-		if err != nil {
-			return FinishReviewPolicy{}, fmt.Errorf("decode base config content: %w", err)
+		if !found {
+			continue
 		}
 		cfg, err := parseInitConfigContent(path, content)
 		if err != nil {
@@ -173,9 +171,202 @@ func loadFinishReviewPolicyAtCommit(repo RepoRef, commitSHA string, runner Comma
 				return FinishReviewPolicy{}, fmt.Errorf("base config repository binding does not match %s", repo.FullName())
 			}
 		}
-		return finishReviewPolicyFromConfig(cfg, "base_commit:"+commitSHA+":"+path), nil
+		policy = finishReviewPolicyFromConfig(cfg, "base_commit:"+commitSHA+":"+path)
+		break
 	}
-	return FinishReviewPolicy{Value: FinishReviewPolicyMissing, Source: "base_commit:" + commitSHA + ":repo_config_missing"}, nil
+	if policy.Value != FinishReviewPolicyRecordedIndependent {
+		return policy, nil
+	}
+	gate, gateFound, err := loadRecordedReviewGateAtCommit(repo, commitSHA, runner)
+	if err != nil {
+		return FinishReviewPolicy{}, err
+	}
+	if gateFound {
+		return FinishReviewPolicy{
+			Value:  FinishReviewPolicyRecordedIndependent,
+			Source: "base_commit:" + commitSHA + ":" + RecordedReviewGatePath,
+			RecordedReview: &RecordedReviewConfig{
+				AllowedRecorders:    append([]string(nil), gate.AllowedRecorders...),
+				AllowedBaseBranches: append([]string(nil), gate.AllowedBaseBranches...),
+			},
+		}, nil
+	}
+	policy.ValidationError = fmt.Sprintf("recorded review requires %s at the pull request base commit %s", RecordedReviewGatePath, commitSHA)
+	return policy, nil
+}
+
+func readBaseContentsFile(repo RepoRef, path string, commitSHA string, runner CommandRunner) ([]byte, bool, error) {
+	out, err := runner.Run("gh", "api", fmt.Sprintf("repos/%s/contents/%s", repo.FullName(), path), "--method", "GET", "-f", "ref="+commitSHA)
+	if err != nil {
+		if isGitHubNotFound(err) {
+			return nil, false, nil
+		}
+		return nil, false, fmt.Errorf("read %s at PR base %s: %w", path, commitSHA, err)
+	}
+	var file struct {
+		Type     string `json:"type"`
+		Path     string `json:"path"`
+		Encoding string `json:"encoding"`
+		Content  string `json:"content"`
+	}
+	if err := json.Unmarshal(out, &file); err != nil {
+		return nil, false, fmt.Errorf("decode base file metadata for %s: %w", path, err)
+	}
+	if file.Type != "file" || file.Path != path || file.Encoding != "base64" || strings.TrimSpace(file.Content) == "" {
+		return nil, false, fmt.Errorf("base file %s is not a complete file response", path)
+	}
+	content, err := base64.StdEncoding.DecodeString(strings.Join(strings.Fields(file.Content), ""))
+	if err != nil {
+		return nil, false, fmt.Errorf("decode base file content for %s: %w", path, err)
+	}
+	return content, true, nil
+}
+
+func loadRecordedReviewGateAtCommit(repo RepoRef, commitSHA string, runner CommandRunner) (*RecordedReviewGate, bool, error) {
+	content, found, err := readBaseContentsFile(repo, RecordedReviewGatePath, commitSHA, runner)
+	if err != nil || !found {
+		return nil, found, err
+	}
+	if err := validateUniqueJSONKeys(content); err != nil {
+		return nil, true, fmt.Errorf("invalid %s at PR base %s: %w", RecordedReviewGatePath, commitSHA, err)
+	}
+	decoder := json.NewDecoder(bytes.NewReader(content))
+	var gate RecordedReviewGate
+	if err := decoder.Decode(&gate); err != nil {
+		return nil, true, fmt.Errorf("invalid %s at PR base %s: %w", RecordedReviewGatePath, commitSHA, err)
+	}
+	if err := decoder.Decode(new(any)); err != io.EOF {
+		if err == nil {
+			return nil, true, fmt.Errorf("%s at PR base %s contains trailing JSON", RecordedReviewGatePath, commitSHA)
+		}
+		return nil, true, fmt.Errorf("invalid %s at PR base %s: %w", RecordedReviewGatePath, commitSHA, err)
+	}
+	if strings.TrimSpace(gate.SchemaVersion) != RecordedReviewGateSchema {
+		return nil, true, fmt.Errorf("%s at PR base %s must declare schema_version %q", RecordedReviewGatePath, commitSHA, RecordedReviewGateSchema)
+	}
+	if strings.ToLower(strings.TrimSpace(gate.Policy)) != FinishReviewPolicyRecordedIndependent {
+		return nil, true, fmt.Errorf("%s at PR base %s must declare policy %q; a base gate cannot be disabled from the candidate branch", RecordedReviewGatePath, commitSHA, FinishReviewPolicyRecordedIndependent)
+	}
+	if len(gate.AllowedRecorders) == 0 {
+		return nil, true, fmt.Errorf("%s at PR base %s must allow at least one recorder", RecordedReviewGatePath, commitSHA)
+	}
+	seenRecorders := map[string]struct{}{}
+	recorders := make([]string, 0, len(gate.AllowedRecorders))
+	for _, raw := range gate.AllowedRecorders {
+		recorder := strings.TrimSpace(raw)
+		if !validGitHubLogin(recorder) {
+			return nil, true, fmt.Errorf("%s at PR base %s has an invalid allowed recorder", RecordedReviewGatePath, commitSHA)
+		}
+		key := strings.ToLower(recorder)
+		if _, duplicate := seenRecorders[key]; duplicate {
+			return nil, true, fmt.Errorf("%s at PR base %s has duplicate allowed recorders", RecordedReviewGatePath, commitSHA)
+		}
+		seenRecorders[key] = struct{}{}
+		recorders = append(recorders, recorder)
+	}
+	if len(gate.AllowedBaseBranches) == 0 {
+		return nil, true, fmt.Errorf("%s at PR base %s must allow at least one base branch", RecordedReviewGatePath, commitSHA)
+	}
+	baseBranches := make([]string, 0, len(gate.AllowedBaseBranches))
+	for _, raw := range gate.AllowedBaseBranches {
+		branch := strings.TrimSpace(raw)
+		if branch == "" {
+			return nil, true, fmt.Errorf("%s at PR base %s has an empty allowed base branch", RecordedReviewGatePath, commitSHA)
+		}
+		baseBranches = append(baseBranches, branch)
+	}
+	gate.AllowedRecorders = recorders
+	gate.AllowedBaseBranches = baseBranches
+	return &gate, true, nil
+}
+
+// validateUniqueJSONKeys rejects duplicate object keys, comparing names after
+// lowercasing so case variants cannot address the same Go field twice. Keys
+// must be ASCII: encoding/json folds some Unicode letters differently from
+// strings.ToLower (for example U+017F), so a non-ASCII key could alias an
+// ASCII field outside this check. The standard decoder keeps the last
+// duplicate silently, which could make Gira and another consumer of the same
+// file read different policies.
+func validateUniqueJSONKeys(content []byte) error {
+	type objectFrame struct {
+		object    bool
+		expectKey bool
+		keys      map[string]struct{}
+	}
+	decoder := json.NewDecoder(bytes.NewReader(content))
+	var stack []objectFrame
+	for {
+		token, err := decoder.Token()
+		if err == io.EOF {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		switch value := token.(type) {
+		case json.Delim:
+			switch value {
+			case '{':
+				stack = append(stack, objectFrame{object: true, expectKey: true, keys: map[string]struct{}{}})
+			case '[':
+				stack = append(stack, objectFrame{})
+			case '}', ']':
+				stack = stack[:len(stack)-1]
+				if len(stack) > 0 && stack[len(stack)-1].object {
+					stack[len(stack)-1].expectKey = true
+				}
+			}
+		case string:
+			if len(stack) > 0 && stack[len(stack)-1].object {
+				frame := &stack[len(stack)-1]
+				if frame.expectKey {
+					for _, r := range value {
+						if r > 127 {
+							return fmt.Errorf("non-ASCII JSON key %q", value)
+						}
+					}
+					key := strings.ToLower(value)
+					if _, exists := frame.keys[key]; exists {
+						return fmt.Errorf("duplicate JSON key %q", value)
+					}
+					frame.keys[key] = struct{}{}
+					frame.expectKey = false
+				} else {
+					frame.expectKey = true
+				}
+			}
+		default:
+			if len(stack) > 0 && stack[len(stack)-1].object {
+				stack[len(stack)-1].expectKey = true
+			}
+		}
+	}
+}
+
+func sameFinishReviewPolicy(left, right FinishReviewPolicy) bool {
+	if left.Value != right.Value {
+		return false
+	}
+	if (left.RecordedReview == nil) != (right.RecordedReview == nil) {
+		return false
+	}
+	if left.RecordedReview == nil {
+		return true
+	}
+	return sameTrimmedStrings(left.RecordedReview.AllowedRecorders, right.RecordedReview.AllowedRecorders) &&
+		sameTrimmedStrings(left.RecordedReview.AllowedBaseBranches, right.RecordedReview.AllowedBaseBranches)
+}
+
+func sameTrimmedStrings(left, right []string) bool {
+	if len(left) != len(right) {
+		return false
+	}
+	for index := range left {
+		if strings.TrimSpace(left[index]) != strings.TrimSpace(right[index]) {
+			return false
+		}
+	}
+	return true
 }
 
 func isGitHubNotFound(err error) bool {
@@ -264,28 +455,10 @@ func recordedIndependentReviewEvidence(repo RepoRef, status DevPRStatusResult, p
 	if hasActiveChangesRequestedReview(reviews) {
 		return blockedFinishReview(evidence, "review_changes_requested", "Resolve every active CHANGES_REQUESTED review before finish.")
 	}
-	author := strings.TrimSpace(status.Author)
-	if author == "" && hasMarkedReviewReceipt(reviews) {
-		fetched, err := reviewReceiptAuthor(repo, status.PRNumber, runner)
-		if err != nil || strings.TrimSpace(fetched) == "" {
-			return blockedFinishReview(evidence, "review_evidence_unavailable", "The pull request author login is unavailable; restore author metadata before accepting recorded review evidence.")
-		}
-		author = strings.TrimSpace(fetched)
-	}
-	evaluationReviews := reviews
-	authorReceipts := 0
-	if author != "" {
-		evaluationReviews = make([]finishReview, 0, len(reviews))
-		for _, review := range reviews {
-			if strings.EqualFold(strings.TrimSpace(review.User.Login), author) {
-				if _, marked, _ := decodeIndependentReviewReceipt(review.Body); marked {
-					authorReceipts++
-					continue
-				}
-			}
-			evaluationReviews = append(evaluationReviews, review)
-		}
-	}
+	// Independence is recorded by agent run identity, not by GitHub account:
+	// the receipt must name a reviewer run and an implementer run that differ
+	// in both identity and run reference. The recording account may be the PR
+	// author, so receipts are evaluated without an account-based exclusion.
 	baseRef := strings.TrimSpace(status.Binding.BaseRef)
 	if baseRef == "" || !containsExactTrimmed(policy.RecordedReview.AllowedBaseBranches, baseRef) {
 		if evidence.Decision == "APPROVED" && hasCurrentHeadApproval(reviews, evidence.HeadSHA) {
@@ -302,7 +475,7 @@ func recordedIndependentReviewEvidence(repo RepoRef, status DevPRStatusResult, p
 		}
 		return blockedFinishReview(evidence, "review_approval_stale", "Request a native approving review after the current PR head change.")
 	}
-	resolved, stale, reviewID, recorder, reviewerID := evaluateIndependentReviewReceipts(repo, status, policy, evaluationReviews)
+	resolved, stale, reviewID, recorder, reviewerID := evaluateIndependentReviewReceipts(repo, status, policy, reviews)
 	if resolved.Blocker != "" {
 		return blockedFinishReview(evidence, resolved.Blocker, resolved.Remediation)
 	}
@@ -328,19 +501,7 @@ func recordedIndependentReviewEvidence(repo RepoRef, status DevPRStatusResult, p
 		evidence.Recorder = recorder
 		evidence.ReviewerID = reviewerID
 	}
-	if authorReceipts > 0 {
-		return blockedFinishReview(evidence, "recorded_review_author", "The pull request author cannot record an independent review; post the receipt from a separate reviewer account.")
-	}
-	return blockedFinishReview(evidence, "review_required_but_absent", "Record a versioned independent review on the current PR head using an allowlisted GitHub recorder.")
-}
-
-func hasMarkedReviewReceipt(reviews []finishReview) bool {
-	for _, review := range reviews {
-		if _, marked, _ := decodeIndependentReviewReceipt(review.Body); marked {
-			return true
-		}
-	}
-	return false
+	return blockedFinishReview(evidence, "review_required_but_absent", "Record a versioned independent review on the current PR head using an allowlisted recorder and a reviewer run distinct from the implementer run.")
 }
 
 func hasCurrentHeadApproval(reviews []finishReview, headSHA string) bool {
@@ -587,6 +748,9 @@ func decodeIndependentReviewReceipt(body string) (IndependentReviewReceipt, bool
 		return IndependentReviewReceipt{}, false, nil
 	}
 	raw := strings.TrimSpace(strings.TrimPrefix(trimmed, IndependentReviewReceiptMarker))
+	if err := validateUniqueJSONKeys([]byte(raw)); err != nil {
+		return IndependentReviewReceipt{}, true, fmt.Errorf("receipt JSON is malformed: %w", err)
+	}
 	decoder := json.NewDecoder(strings.NewReader(raw))
 	decoder.DisallowUnknownFields()
 	var receipt IndependentReviewReceipt

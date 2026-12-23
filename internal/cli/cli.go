@@ -1045,12 +1045,14 @@ Usage:
   gira run start [TICKET] --dry-run|--apply [--repo OWNER/REPO] [--role implementer] [--profile default] [--context TEXT|--context-file PATH|-] [--name NAME] [--state-root PATH] [--workdir PATH] [--exec] [--json]
   gira run status --latest|--id RUN_ID [--ticket N] [--repo OWNER/REPO] [--state-root PATH] [--json]
   gira run collect --latest|--id RUN_ID [--ticket N] [--repo OWNER/REPO] [--state-root PATH] [--json]
+  gira run complete --id RUN_ID --result-file PATH|- [--ticket N] [--repo OWNER/REPO] [--state-root PATH] --dry-run|--apply [--json]
   gira run receipt --id RUN_ID [--ticket N] [--repo OWNER/REPO] [--reviewer-id ID] --implementer-id ID --implementer-run-ref REF [--resolve FINDING_ID] --dry-run|--apply [--json]
 
 Commands:
   start    Store a ticket handoff prompt and prepared Codex command in private local state
   status   Show the selected local run manifest
   collect  Print the selected run result file
+  complete Store an externally executed run result and mark the run completed
   receipt  Convert a completed reviewer run result into a COMMENTED independent-review receipt
 
 Flags:
@@ -1067,6 +1069,7 @@ Flags:
   --state-root path   Override private local Gira state root
   --workdir path      Codex working directory for start. Default: current directory
   --exec             Start Codex in the background after writing the manifest
+  --result-file path Read an externally executed run result from file, or "-" for stdin (run complete)
   --dry-run          Preview without writing local run files, or preview a receipt without posting it
   --apply            Write private local run files, or post the receipt review
   --reviewer-id string Stable reviewer identity; defaults to the run id
@@ -4609,6 +4612,8 @@ func runRun(args []string, stdout io.Writer, stderr io.Writer) int {
 		return runRunStatus(args[1:], stdout, stderr)
 	case "collect":
 		return runRunCollect(args[1:], stdout, stderr)
+	case "complete":
+		return runRunComplete(args[1:], stdout, stderr)
 	case "receipt":
 		return runRunReceipt(args[1:], stdout, stderr)
 	default:
@@ -4836,6 +4841,90 @@ func runRunCollect(args []string, stdout io.Writer, stderr io.Writer) int {
 	if !strings.HasSuffix(result, "\n") {
 		fmt.Fprintln(stdout)
 	}
+	return 0
+}
+
+func runRunComplete(args []string, stdout io.Writer, stderr io.Writer) int {
+	fs := flag.NewFlagSet("run complete", flag.ContinueOnError)
+	fs.SetOutput(io.Discard)
+	repoValue := fs.String("repo", "", "Target GitHub repo in OWNER/REPO format")
+	ticket := fs.Int("ticket", 0, "Ticket number; inferred from the selected run when omitted")
+	runID := fs.String("id", "", "Local run id")
+	stateRoot := fs.String("state-root", "", "Override private local Gira state root")
+	resultFile := fs.String("result-file", "", "Read the completed run result from file, or '-' for stdin")
+	dryRun := fs.Bool("dry-run", false, "Preview without writing the result or manifest")
+	apply := fs.Bool("apply", false, "Write the result and mark the run completed")
+	jsonOutput := fs.Bool("json", false, "Emit stable JSON output")
+	help := fs.Bool("help", false, "Show help")
+	fs.BoolVar(help, "h", false, "Show help")
+	if err := fs.Parse(args); err != nil {
+		fmt.Fprintf(stderr, "%v\n\n", err)
+		_, _ = io.WriteString(stderr, runHelp)
+		return 2
+	}
+	if *help {
+		_, _ = io.WriteString(stdout, runHelp)
+		return 0
+	}
+	if fs.NArg() > 0 {
+		fmt.Fprintf(stderr, "unexpected argument: %s\n\n", fs.Arg(0))
+		_, _ = io.WriteString(stderr, runHelp)
+		return 2
+	}
+	if strings.TrimSpace(*runID) == "" {
+		fmt.Fprint(stderr, "--id is required\n\n")
+		_, _ = io.WriteString(stderr, runHelp)
+		return 2
+	}
+	if strings.TrimSpace(*resultFile) == "" {
+		fmt.Fprint(stderr, "--result-file is required\n\n")
+		_, _ = io.WriteString(stderr, runHelp)
+		return 2
+	}
+	if *dryRun == *apply {
+		fmt.Fprint(stderr, "exactly one of --dry-run or --apply is required\n\n")
+		_, _ = io.WriteString(stderr, runHelp)
+		return 2
+	}
+	var result []byte
+	var err error
+	if strings.TrimSpace(*resultFile) == "-" {
+		result, err = io.ReadAll(io.LimitReader(os.Stdin, (1<<20)+1))
+	} else {
+		result, err = os.ReadFile(*resultFile)
+	}
+	if err != nil {
+		fmt.Fprintf(stderr, "read run result: %v\n", err)
+		return 1
+	}
+	repo, err := gira.ResolveRepoContext(*repoValue, repoContextRunner)
+	if err != nil {
+		fmt.Fprintf(stderr, "%v\n", err)
+		return 2
+	}
+	report, err := gira.BuildRunCompleteReport(gira.RunCompleteInput{
+		Repo:      repo,
+		Ticket:    *ticket,
+		RunID:     *runID,
+		StateRoot: *stateRoot,
+		Result:    result,
+		DryRun:    *dryRun,
+		Apply:     *apply,
+	})
+	if err != nil {
+		fmt.Fprintf(stderr, "%v\n", err)
+		return 1
+	}
+	if *jsonOutput {
+		out, err := json.MarshalIndent(report, "", "  ")
+		if err != nil {
+			fmt.Fprintf(stderr, "encode run complete JSON: %v\n", err)
+			return 2
+		}
+		fmt.Fprintf(stdout, "%s\n", out)
+		return 0
+	}
+	fmt.Fprint(stdout, gira.FormatRunCompleteReport(report))
 	return 0
 }
 

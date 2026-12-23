@@ -64,12 +64,16 @@ func TestQARecordedReviewAcceptsTrustedTypedExactHeadAndBaseGO(t *testing.T) {
 		t.Fatalf("recorded independent review must not be mislabeled as native approval: %+v", evidence)
 	}
 
-	t.Run("recorded lane is unavailable on main", func(t *testing.T) {
+	t.Run("recorded lane is available on an allowlisted main base", func(t *testing.T) {
 		mainStatus := qaRecordedReviewStatus(qaRecordedReviewHead1, qaRecordedReviewBase1, "main", "REVIEW_REQUIRED")
 		mainReceipt := qaIndependentReceipt(mainStatus, "qa-recorder")
 		mainRunner := &qaRecordedReviewRunner{reviews: []finishReview{qaReceiptReview(t, 22, "qa-recorder", mainReceipt)}}
-		mainEvidence := finishReviewEvidence(repo, mainStatus, qaRecordedPolicy("qa-recorder"), mainRunner)
-		qaRequireBlocked(t, mainEvidence, "review_required_but_absent")
+		mainPolicy := qaRecordedPolicy("qa-recorder")
+		mainPolicy.RecordedReview.AllowedBaseBranches = []string{"main"}
+		mainEvidence := finishReviewEvidence(repo, mainStatus, mainPolicy, mainRunner)
+		if mainEvidence.Status != "independent_recorded" || mainEvidence.Blocker != "" {
+			t.Fatalf("an allowlisted main base must accept a recorded receipt: %+v", mainEvidence)
+		}
 	})
 }
 

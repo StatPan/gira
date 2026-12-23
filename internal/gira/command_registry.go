@@ -2369,7 +2369,7 @@ func applyAdapterCapabilities(specs []CommandSpec) {
 		case "run start":
 			specs[i].Adapter = adapterApply("writes private local run manifests and optionally starts Codex; --dry-run previews local files", JSONSupportStable)
 		case "run receipt":
-			specs[i].Adapter = adapterApply("posts one COMMENTED PR review carrying a gira:independent-review/v1 receipt bound to the current head and base; --dry-run previews the body and refuses without a non-author recorder", JSONSupportStable)
+			specs[i].Adapter = adapterApply("posts one COMMENTED PR review carrying a gira:independent-review/v1 receipt pinned to the reviewed head/base after checking the committed recorded-review policy; --dry-run previews the body and never posts", JSONSupportStable)
 		case "epic finish":
 			specs[i].Adapter = adapterApply("closes the epic and normalizes status labels after child readiness passes; --dry-run previews", JSONSupportStable)
 		case "cache prune":

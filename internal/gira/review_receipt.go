@@ -52,16 +52,8 @@ type ReviewReceiptReport struct {
 	NextStep      string                    `json:"next_step,omitempty"`
 }
 
-var reviewerResultFencePattern = regexp.MustCompile("(?s)```(?:json)?\\s*(.*?)```")
+var reviewerResultFencePattern = regexp.MustCompile("(?s)```[ \t]*(json)?[ \t]*\\n?(.*?)```")
 var reviewerResultLinePattern = regexp.MustCompile(`(?im)^\s*(?:recommended[_ ]action|verdict|decision)\s*[:=]\s*"?([a-z][a-z _-]*)"?\s*$`)
-
-type reviewerResultDocument struct {
-	RecommendedAction string   `json:"recommended_action"`
-	Verdict           string   `json:"verdict"`
-	ReviewerNotes     string   `json:"reviewer_notes"`
-	Notes             string   `json:"notes"`
-	TestGaps          []string `json:"test_gaps"`
-}
 
 func BuildReviewReceiptReport(input ReviewReceiptInput, status *DevPRStatusResult, runner CommandRunner) (ReviewReceiptReport, error) {
 	if runner == nil {
@@ -418,7 +410,7 @@ func reviewReceiptVerdict(text string, override string) (ReviewerRunVerdict, err
 	}
 	verdicts := []ReviewerRunVerdict{}
 	for _, match := range reviewerResultFencePattern.FindAllStringSubmatch(text, -1) {
-		parsed, ok, err := parseReviewerResultJSON(match[1])
+		parsed, ok, err := parseReviewerResultJSON(match[2], strings.EqualFold(match[1], "json"))
 		if err != nil {
 			return ReviewerRunVerdict{}, err
 		}
@@ -427,7 +419,7 @@ func reviewReceiptVerdict(text string, override string) (ReviewerRunVerdict, err
 		}
 	}
 	if strings.HasPrefix(text, "{") {
-		parsed, ok, err := parseReviewerResultJSON(text)
+		parsed, ok, err := parseReviewerResultJSON(text, true)
 		if err != nil {
 			return ReviewerRunVerdict{}, err
 		}
@@ -469,13 +461,27 @@ func reviewReceiptVerdict(text string, override string) (ReviewerRunVerdict, err
 	return first, nil
 }
 
-func parseReviewerResultJSON(text string) (ReviewerRunVerdict, bool, error) {
-	var document reviewerResultDocument
-	if err := json.Unmarshal([]byte(text), &document); err != nil {
+func parseReviewerResultJSON(text string, strict bool) (ReviewerRunVerdict, bool, error) {
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal([]byte(text), &fields); err != nil {
+		if strict {
+			return ReviewerRunVerdict{}, false, fmt.Errorf("reviewer result JSON is malformed; refusing to infer a verdict from it")
+		}
 		return ReviewerRunVerdict{}, false, nil
 	}
-	recommended := normalizeReviewerAction(document.RecommendedAction)
-	verdict := normalizeReviewerAction(document.Verdict)
+	recommended, hasRecommended, err := reviewerJSONStringField(fields, "recommended_action")
+	if err != nil {
+		return ReviewerRunVerdict{}, false, err
+	}
+	verdict, hasVerdict, err := reviewerJSONStringField(fields, "verdict")
+	if err != nil {
+		return ReviewerRunVerdict{}, false, err
+	}
+	if !hasRecommended && !hasVerdict {
+		return ReviewerRunVerdict{}, false, nil
+	}
+	recommended = normalizeReviewerAction(recommended)
+	verdict = normalizeReviewerAction(verdict)
 	if recommended != "" && verdict != "" && recommended != verdict {
 		return ReviewerRunVerdict{}, false, fmt.Errorf("reviewer result has conflicting verdicts: %s and %s", recommended, verdict)
 	}
@@ -486,11 +492,38 @@ func parseReviewerResultJSON(text string) (ReviewerRunVerdict, bool, error) {
 	if action == "" {
 		return ReviewerRunVerdict{}, false, nil
 	}
-	notes := strings.TrimSpace(document.ReviewerNotes)
-	if notes == "" {
-		notes = strings.TrimSpace(document.Notes)
+	notes, _, _ := reviewerJSONStringField(fields, "reviewer_notes")
+	if strings.TrimSpace(notes) == "" {
+		notes, _, _ = reviewerJSONStringField(fields, "notes")
 	}
-	return ReviewerRunVerdict{Action: action, Notes: notes, TestGaps: append([]string(nil), document.TestGaps...)}, true, nil
+	return ReviewerRunVerdict{Action: action, Notes: strings.TrimSpace(notes), TestGaps: reviewerJSONStringList(fields["test_gaps"])}, true, nil
+}
+
+func reviewerJSONStringField(fields map[string]json.RawMessage, name string) (string, bool, error) {
+	raw, ok := fields[name]
+	if !ok {
+		return "", false, nil
+	}
+	var value string
+	if err := json.Unmarshal(raw, &value); err != nil {
+		return "", true, fmt.Errorf("reviewer result field %q must be a string", name)
+	}
+	return value, true, nil
+}
+
+func reviewerJSONStringList(raw json.RawMessage) []string {
+	if len(raw) == 0 {
+		return nil
+	}
+	var list []string
+	if err := json.Unmarshal(raw, &list); err == nil {
+		return list
+	}
+	var value string
+	if err := json.Unmarshal(raw, &value); err == nil && strings.TrimSpace(value) != "" {
+		return []string{value}
+	}
+	return nil
 }
 
 func normalizeReviewerAction(value string) string {

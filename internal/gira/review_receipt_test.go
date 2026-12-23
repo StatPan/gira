@@ -166,6 +166,34 @@ func TestReviewReceiptVerdictRejectsContradictingOverride(t *testing.T) {
 	}
 }
 
+func TestReviewReceiptVerdictRejectsMalformedMetadataOverride(t *testing.T) {
+	tests := []struct {
+		name string
+		text string
+	}{
+		{
+			name: "string test gaps",
+			text: "```json\n{\"recommended_action\":\"request_changes\",\"reviewer_notes\":\"Blocking defect remains.\",\"test_gaps\":\"Integration tests missing.\"}\n```",
+		},
+		{
+			name: "wrong type notes",
+			text: "```json\n{\"recommended_action\":\"request_changes\",\"reviewer_notes\":42}\n```",
+		},
+		{
+			name: "malformed json fence",
+			text: "```json\n{\"recommended_action\":\"request_changes\",\n```",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			_, err := reviewReceiptVerdict(tt.text, "approve")
+			if err == nil {
+				t.Fatal("an override must not bypass an explicit or malformed reviewer verdict")
+			}
+		})
+	}
+}
+
 func TestBuildReviewReceiptRequiresCurrentReviewedBinding(t *testing.T) {
 	stateRoot := t.TempDir()
 	writeReviewerRunFixture(t, stateRoot, "review-run-stale", "reviewer", "recommended_action: approve\n")

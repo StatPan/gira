@@ -379,6 +379,7 @@ func TestRecordedReviewGateFailuresAreClosed(t *testing.T) {
 		{name: "gate rejects duplicate policy keys", output: githubContentsFile(RecordedReviewGatePath, `{"schema_version":"independent-review-gate/v1","policy":"none","policy":"required_or_recorded_independent","allowed_recorders":["review-bot"],"allowed_base_branches":["main"]}`)},
 		{name: "gate rejects case-folded duplicate keys", output: githubContentsFile(RecordedReviewGatePath, `{"Schema_Version":"independent-review-gate/v1","schema_version":"independent-review-gate/v1","policy":"required_or_recorded_independent","allowed_recorders":["review-bot"],"allowed_base_branches":["main"]}`)},
 		{name: "gate rejects duplicate recorder keys", output: githubContentsFile(RecordedReviewGatePath, `{"schema_version":"independent-review-gate/v1","policy":"required_or_recorded_independent","allowed_recorders":[],"allowed_recorders":["review-bot"],"allowed_base_branches":["main"]}`)},
+		{name: "gate rejects Unicode key aliases", output: githubContentsFile(RecordedReviewGatePath, `{"schema_version":"independent-review-gate/v1","policy":"required_or_recorded_independent","allowed_recorders":["review-bot"],"allowed_recorder\u017f":["other"],"allowed_base_branches":["main"]}`)},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -416,6 +417,7 @@ func TestValidateUniqueJSONKeys(t *testing.T) {
 		`{"A":1,"a":2}`,
 		`{"pol\u0069cy":1,"policy":2}`,
 		`{"\u0050olicy":1,"policy":2}`,
+		`{"allowed_recorders":1,"allowed_recorder\u017f":2}`,
 		`{"a":{"b":1,"B":2}}`,
 		`{"a":[{"b":1,"b":2}]}`,
 	}

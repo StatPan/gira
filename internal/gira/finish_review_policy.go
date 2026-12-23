@@ -281,9 +281,12 @@ func loadRecordedReviewGateAtCommit(repo RepoRef, commitSHA string, runner Comma
 }
 
 // validateUniqueJSONKeys rejects duplicate object keys, comparing names after
-// lowercasing so case variants cannot address the same Go field twice. The
-// standard decoder keeps the last duplicate silently, which could make Gira
-// and another consumer of the same file read different policies.
+// lowercasing so case variants cannot address the same Go field twice. Keys
+// must be ASCII: encoding/json folds some Unicode letters differently from
+// strings.ToLower (for example U+017F), so a non-ASCII key could alias an
+// ASCII field outside this check. The standard decoder keeps the last
+// duplicate silently, which could make Gira and another consumer of the same
+// file read different policies.
 func validateUniqueJSONKeys(content []byte) error {
 	type objectFrame struct {
 		object    bool
@@ -317,6 +320,11 @@ func validateUniqueJSONKeys(content []byte) error {
 			if len(stack) > 0 && stack[len(stack)-1].object {
 				frame := &stack[len(stack)-1]
 				if frame.expectKey {
+					for _, r := range value {
+						if r > 127 {
+							return fmt.Errorf("non-ASCII JSON key %q", value)
+						}
+					}
 					key := strings.ToLower(value)
 					if _, exists := frame.keys[key]; exists {
 						return fmt.Errorf("duplicate JSON key %q", value)

@@ -94,8 +94,22 @@ func CoreCommandSpecs() []CommandSpec {
 			Since:   "v1.7.0",
 			Flags: []FlagSpec{
 				{Name: "--repo", Summary: "Initial execution repo."},
+				{Name: "--path", Summary: "Local checkout path to validate and record. Default: ."},
+				{Name: "--config-root", Summary: "Override global config root."},
+				{Name: "--workspace", Summary: "Global workspace name. Default: personal."},
+				{Name: "--owner", Summary: "Workspace or default owner."},
 				{Name: "--inbox-repo", Summary: "Backlog/intake repo for unassigned work."},
+				{Name: "--project-owner", Summary: "GitHub Projects v2 owner."},
+				{Name: "--project-title", Summary: "GitHub Projects v2 title."},
+				{Name: "--project-number", Summary: "GitHub Projects v2 number for disambiguation."},
 				{Name: "--mode", Summary: "Use global-only or hybrid repo-local contract mode."},
+				{Name: "--agent", Summary: "Default coding agent name."},
+				{Name: "--assignee", Summary: "Default assignee login."},
+				{Name: "--agent-label", Summary: "Preferred agent label. Repeatable or comma-separated."},
+				{Name: "--overwrite", Summary: "Replace existing setup files with different content."},
+				{Name: "--dry-run", Summary: "Preview without writing files."},
+				{Name: "--apply", Summary: "Write setup files."},
+				{Name: "--json", Summary: "Emit stable JSON output."},
 			},
 			Docs:        []string{"README.md", "docs/global-config-registry.md", "docs-site/global-config.md", "docs/workspace.md"},
 			GuideTopics: []string{"quickstart"},
@@ -161,12 +175,13 @@ func CoreCommandSpecs() []CommandSpec {
 			Since:   "v1.0.0",
 			Flags: []FlagSpec{
 				{Name: "--config", Summary: "Explicit workspace config path. Defaults to global registry, then .gira/config.yaml."},
+				{Name: "--cache-root", Summary: "Override the workspace status cache root."},
+				{Name: "--cache-ttl", Summary: "Reuse recent per-repo status cache for this duration. Default: 5m."},
+				{Name: "--max-concurrency", Summary: "Bound concurrent repo status fetches. Default: 4."},
+				{Name: "--refresh", Summary: "Ignore cached status and fetch fresh data."},
 				{Name: "--repo", Summary: "Narrow status to one or more execution repos."},
 				{Name: "--limit", Summary: "Inspect only the first N selected execution repos."},
 				{Name: "--active-only", Summary: "Show only execution repos with open work or an active milestone."},
-				{Name: "--max-concurrency", Summary: "Bound concurrent repo status fetches. Default: 4."},
-				{Name: "--cache-ttl", Summary: "Reuse recent per-repo status cache for this duration. Default: 5m."},
-				{Name: "--refresh", Summary: "Ignore cached status and fetch fresh data."},
 				{Name: "--json", Summary: "Emit stable JSON."},
 			},
 			Docs:        []string{"README.md", "docs/workspace.md", "docs-site/global-config.md"},
@@ -183,6 +198,10 @@ func CoreCommandSpecs() []CommandSpec {
 			Since:   "v2.1.0",
 			Flags: []FlagSpec{
 				{Name: "--config", Summary: "Explicit workspace config path. Defaults to global registry, then .gira/config.yaml."},
+				{Name: "--cache-root", Summary: "Override the workspace status cache root."},
+				{Name: "--cache-ttl", Summary: "Reuse recent per-repo status cache for this duration. Default: 5m."},
+				{Name: "--max-concurrency", Summary: "Bound concurrent repo status fetches. Default: 4."},
+				{Name: "--refresh", Summary: "Ignore cached status and fetch fresh data."},
 				{Name: "--repo", Summary: "Narrow queue items to one or more execution repos."},
 				{Name: "--queue", Summary: "Filter by queue alias: ready, review, finish, blocked, failed, or human."},
 				{Name: "--limit", Summary: "Maximum queue items to print. Default: all."},
@@ -203,6 +222,10 @@ func CoreCommandSpecs() []CommandSpec {
 			Since:   "v2.1.0",
 			Flags: []FlagSpec{
 				{Name: "--config", Summary: "Explicit workspace config path. Defaults to global registry, then .gira/config.yaml."},
+				{Name: "--cache-root", Summary: "Override the workspace status cache root."},
+				{Name: "--cache-ttl", Summary: "Reuse recent per-repo status cache for this duration. Default: 5m."},
+				{Name: "--max-concurrency", Summary: "Bound concurrent repo status fetches. Default: 4."},
+				{Name: "--refresh", Summary: "Ignore cached status and fetch fresh data."},
 				{Name: "--repo", Summary: "Narrow selection to one or more execution repos."},
 				{Name: "--role", Summary: "Handoff role: planner, implementer, or reviewer. Default: implementer."},
 				{Name: "--profile", Summary: "Handoff profile: default or python. Default: default."},
@@ -223,6 +246,10 @@ func CoreCommandSpecs() []CommandSpec {
 			Since:   "v2.1.0",
 			Flags: []FlagSpec{
 				{Name: "--config", Summary: "Explicit workspace config path. Defaults to global registry, then .gira/config.yaml."},
+				{Name: "--cache-root", Summary: "Override the workspace status cache root."},
+				{Name: "--cache-ttl", Summary: "Reuse recent per-repo status cache for this duration. Default: 5m."},
+				{Name: "--max-concurrency", Summary: "Bound concurrent repo status fetches. Default: 4."},
+				{Name: "--refresh", Summary: "Ignore cached status and fetch fresh data."},
 				{Name: "--repo", Summary: "Narrow selection to one execution repo, or select the explicit ticket repo."},
 				{Name: "--ticket", Summary: "Explicit ticket number. Without it, handoff uses queue next selection."},
 				{Name: "--role", Summary: "Handoff role: planner, implementer, or reviewer. Default: implementer."},
@@ -244,6 +271,10 @@ func CoreCommandSpecs() []CommandSpec {
 			Since:   "v2.1.0",
 			Flags: []FlagSpec{
 				{Name: "--config", Summary: "Explicit workspace config path. Defaults to global registry, then .gira/config.yaml."},
+				{Name: "--cache-root", Summary: "Override the workspace status cache root."},
+				{Name: "--cache-ttl", Summary: "Reuse recent per-repo status cache for this duration. Default: 5m."},
+				{Name: "--max-concurrency", Summary: "Bound concurrent repo status fetches. Default: 4."},
+				{Name: "--refresh", Summary: "Ignore cached status and fetch fresh data."},
 				{Name: "--repo", Summary: "Narrow selection to one execution repo, or select the explicit ticket repo."},
 				{Name: "--ticket", Summary: "Explicit ticket number. Without it, take uses queue next selection."},
 				{Name: "--role", Summary: "Handoff role: planner, implementer, or reviewer. Default: implementer."},
@@ -1406,10 +1437,17 @@ func CoreCommandSpecs() []CommandSpec {
 			},
 		},
 		{
-			Path:        []string{"ticket", "checks"},
-			Summary:     "Show linked PR checks, review blockers, and next action.",
-			Usage:       "gira ticket checks [TICKET] [--repo OWNER/REPO] [--detail] [--json]",
-			Since:       "v1.0.0",
+			Path:    []string{"ticket", "checks"},
+			Summary: "Show linked PR checks, review blockers, and next action.",
+			Usage:   "gira ticket checks [TICKET] [--repo OWNER/REPO] [--detail] [--json]",
+			Since:   "v1.0.0",
+			Flags: []FlagSpec{
+				{Name: "--repo", Summary: "Target GitHub repo in OWNER/REPO format."},
+				{Name: "--ticket", Summary: "Ticket number. Can also be numeric positional."},
+				{Name: "--issue", Summary: "Compatibility alias for --ticket."},
+				{Name: "--detail", Summary: "Show the Actions run, attempt, and current or failed step."},
+				{Name: "--json", Summary: "Emit stable JSON output."},
+			},
 			Docs:        []string{"README.md", "docs-site/ticket-workflow.md", "docs/dogfood.md"},
 			GuideTopics: []string{"ticket", "agent"},
 			GuideOrder:  40,
@@ -1419,10 +1457,19 @@ func CoreCommandSpecs() []CommandSpec {
 			},
 		},
 		{
-			Path:        []string{"ticket", "wait"},
-			Summary:     "Wait for pending linked PR checks without merging.",
-			Usage:       "gira ticket wait [TICKET] [--repo OWNER/REPO] [--timeout 5m] [--interval 5s] [--detail] [--json]",
-			Since:       "v1.0.0",
+			Path:    []string{"ticket", "wait"},
+			Summary: "Wait for pending linked PR checks without merging.",
+			Usage:   "gira ticket wait [TICKET] [--repo OWNER/REPO] [--timeout 5m] [--interval 5s] [--detail] [--json]",
+			Since:   "v1.0.0",
+			Flags: []FlagSpec{
+				{Name: "--repo", Summary: "Target GitHub repo in OWNER/REPO format."},
+				{Name: "--ticket", Summary: "Ticket number. Can also be numeric positional."},
+				{Name: "--issue", Summary: "Compatibility alias for --ticket."},
+				{Name: "--timeout", Summary: "Pending-check wait timeout. Default: 5m."},
+				{Name: "--interval", Summary: "Pending-check poll interval. Default: 5s."},
+				{Name: "--detail", Summary: "Show the Actions run, attempt, and current or failed step."},
+				{Name: "--json", Summary: "Emit stable JSON output."},
+			},
 			Docs:        []string{"README.md", "docs-site/ticket-workflow.md", "docs/dogfood.md"},
 			GuideTopics: []string{"ticket", "agent"},
 			GuideOrder:  50,
@@ -1437,6 +1484,7 @@ func CoreCommandSpecs() []CommandSpec {
 			Usage:   "gira ticket finish [TICKET] --dry-run|--apply [--repo OWNER/REPO] [--expect-head FULL_SHA] [--sync-local] [--cleanup-local] [--allow-no-checks]",
 			Since:   "v1.0.0",
 			Flags: []FlagSpec{
+				{Name: "--wait", Summary: "Wait up to this duration for pending checks before evaluating finish gates."},
 				{Name: "--expect-head", Summary: "Require this full 40-character PR head SHA through refresh, merge, and native reconciliation; this pins the head, not the base."},
 				{Name: "--sync-local", Summary: "Opt in to syncing the local PR base branch after finish."},
 				{Name: "--cleanup-local", Summary: "Opt in to post-merge local cleanup: remove the clean linked ticket worktree, delete the merged ticket branch, and fast-forward the base ref without checkout. Refuses dirty, unmerged, or non-fast-forward states without forcing."},
@@ -1475,6 +1523,615 @@ func CoreCommandSpecs() []CommandSpec {
 				{Summary: "Inspect current branch ticket", Command: "gira ticket status"},
 				{Summary: "Export a ticket status page", Command: "gira ticket status 42 --repo OWNER/app --html --output out/gira/ticket-42.html"},
 			},
+		},
+		{
+			Path:    []string{"guide"},
+			Summary: "Show built-in quickstart, ticket, stats, agent, and capability guides.",
+			Usage:   "gira guide [quickstart|ticket|stats|jira|agent|skill|concepts|capabilities]",
+			Docs:    []string{"README.md", "docs-site/quickstart.md", "docs-site/agent-operator-skill.md"},
+		},
+		{
+			Path:    []string{"status"},
+			Summary: "Show a compact read-only status summary from GitHub issues and milestones.",
+			Usage:   "gira status [--repo OWNER/REPO] [--json] [--stale-days N]",
+			Flags: []FlagSpec{
+				{Name: "--repo", Summary: "Target GitHub repo. Defaults to .gira config or git origin."},
+				{Name: "--all", Summary: "Summarize all execution repos from workspace config."},
+				{Name: "--owner", Summary: "Discover repositories owned by a user or organization."},
+				{Name: "--config", Summary: "Workspace config path for --all."},
+				{Name: "--limit", Summary: "Maximum repositories to inspect for --owner."},
+				{Name: "--include-archived", Summary: "Include archived repositories in --owner discovery."},
+				{Name: "--json", Summary: "Emit stable JSON for automation."},
+				{Name: "--stale-days", Summary: "Days since update before open issues count as stale."},
+			},
+			Docs: []string{"README.md", "docs-site/quickstart.md", "docs-site/command-reference.md"},
+		},
+		{
+			Path:    []string{"release", "readiness"},
+			Summary: "Report release readiness across approvals, checks, blockers, and must-fix labels.",
+			Usage:   "gira release readiness --repo OWNER/REPO [--json]",
+			Flags: []FlagSpec{
+				{Name: "--repo", Summary: "Target GitHub repo in OWNER/REPO format."},
+				{Name: "--json", Summary: "Emit stable JSON summary."},
+			},
+			Docs: []string{"README.md", "docs/v2-release-readiness.md", "docs-site/sprint-release.md"},
+		},
+		{
+			Path:    []string{"init"},
+			Summary: "Run one-command onboarding checks and emit a fail-closed next-step plan.",
+			Usage:   "gira init --repo OWNER/REPO [--path .] [--config PATH] [--dry-run] [--json]",
+			Flags: []FlagSpec{
+				{Name: "--repo", Summary: "Target GitHub repo in OWNER/REPO format."},
+				{Name: "--path", Summary: "Local git workspace path to validate. Default: ."},
+				{Name: "--config", Summary: "Optional init profile schema path."},
+				{Name: "--dry-run", Summary: "Emit the plan only; init is planning-only in this slice."},
+				{Name: "--json", Summary: "Emit stable JSON report for automation."},
+			},
+			Docs: []string{"README.md", "docs-site/quickstart.md", "docs-site/global-config.md"},
+		},
+		{
+			Path:    []string{"adopt", "repo"},
+			Summary: "Detect existing repository state and apply a minimal Gira contract.",
+			Usage:   "gira adopt repo --repo OWNER/REPO --path . --strategy observe|merge|normalize --dry-run|--apply [--json]",
+			Flags: []FlagSpec{
+				{Name: "--repo", Summary: "Target GitHub repo in OWNER/REPO format."},
+				{Name: "--path", Summary: "Local git workspace path. Default: ."},
+				{Name: "--strategy", Summary: "Repo adoption strategy: observe, merge, or normalize."},
+				{Name: "--yes", Summary: "Apply the recommended repo adoption strategy."},
+				{Name: "--dry-run", Summary: "Preview without mutation."},
+				{Name: "--apply", Summary: "Apply the selected adoption strategy."},
+				{Name: "--json", Summary: "Emit stable JSON output."},
+			},
+			Docs: []string{"README.md", "docs/adoption-migration-playbook.md", "docs-site/quickstart.md"},
+		},
+		{
+			Path:    []string{"adopt", "issues"},
+			Summary: "List unmapped issues and apply explicit milestone or label mappings.",
+			Usage:   "gira adopt issues --repo OWNER/REPO (--issue N|--issues 1,2,3|--state open|all) [--milestone TITLE] [--label LABEL] --dry-run|--apply [--json]",
+			Flags: []FlagSpec{
+				{Name: "--repo", Summary: "Target GitHub repo in OWNER/REPO format."},
+				{Name: "--issue", Summary: "Issue number to map; repeatable."},
+				{Name: "--issues", Summary: "Issue numbers or ranges to map, for example 1,2,3 or 1-12."},
+				{Name: "--milestone", Summary: "Milestone title to assign to selected issues."},
+				{Name: "--label", Summary: "Label to add to selected issues; repeatable or comma-separated."},
+				{Name: "--state", Summary: "Issues to inspect: open or all. Default: open."},
+				{Name: "--normalize-status", Summary: "Remove active status labels from closed selected issues."},
+				{Name: "--dry-run", Summary: "Preview without mutation."},
+				{Name: "--apply", Summary: "Apply selected explicit mappings."},
+				{Name: "--json", Summary: "Emit stable JSON output."},
+			},
+			Docs: []string{"README.md", "docs/adoption-migration-playbook.md", "docs-site/quickstart.md"},
+		},
+		{
+			Path:    []string{"projects", "sync"},
+			Summary: "Mirror configured repo issues into the existing workspace GitHub Project.",
+			Usage:   "gira projects sync --dry-run|--apply [--config .gira/config.yaml] [--archive-closed] [--json]",
+			Flags: []FlagSpec{
+				{Name: "--config", Summary: "Explicit workspace config path."},
+				{Name: "--archive-closed", Summary: "Archive Project items whose backing issues are closed."},
+				{Name: "--dry-run", Summary: "Preview Project item and status changes."},
+				{Name: "--apply", Summary: "Apply Project item and status changes."},
+				{Name: "--json", Summary: "Emit stable JSON output."},
+			},
+			Docs: []string{"README.md", "docs/project-sync-capability-gating.md", "docs-site/global-config.md"},
+		},
+		{
+			Path:    []string{"repo", "register"},
+			Summary: "Register a GitHub repository and optional checkout path in the global registry.",
+			Usage:   "gira repo register OWNER/REPO [--path PATH] --dry-run|--apply [--config-root PATH] [--overwrite] [--json]",
+			Flags: []FlagSpec{
+				{Name: "--path", Summary: "Local checkout path to validate and record."},
+				{Name: "--config-root", Summary: "Override global config root."},
+				{Name: "--overwrite", Summary: "Replace a conflicting existing registry entry."},
+				{Name: "--dry-run", Summary: "Preview without writing files."},
+				{Name: "--apply", Summary: "Write the registry entry."},
+				{Name: "--json", Summary: "Emit stable JSON output."},
+			},
+			Docs: []string{"docs/global-config-registry.md", "docs-site/global-config.md"},
+		},
+		{
+			Path:    []string{"repo", "migrate"},
+			Summary: "Import repo-local contract metadata into the global registry.",
+			Usage:   "gira repo migrate [--repo OWNER/REPO] [--path PATH] --dry-run|--apply [--config-root PATH] [--overwrite] [--json]",
+			Flags: []FlagSpec{
+				{Name: "--repo", Summary: "Target GitHub repo in OWNER/REPO format."},
+				{Name: "--path", Summary: "Local checkout path to validate and record."},
+				{Name: "--config-root", Summary: "Override global config root."},
+				{Name: "--overwrite", Summary: "Replace a conflicting existing registry entry."},
+				{Name: "--dry-run", Summary: "Preview without writing files."},
+				{Name: "--apply", Summary: "Write the registry entry."},
+				{Name: "--json", Summary: "Emit stable JSON output."},
+			},
+			Docs: []string{"docs/global-config-registry.md", "docs-site/global-config.md"},
+		},
+		{
+			Path:    []string{"sprint", "plan"},
+			Summary: "Plan a sprint iteration assignment from explicit issue numbers and capacity.",
+			Usage:   "gira sprint plan --repo OWNER/REPO --iteration ID --capacity N --issues 1,2,3 --dry-run|--apply [--json]",
+			Flags: []FlagSpec{
+				{Name: "--repo", Summary: "Target GitHub repo in OWNER/REPO format."},
+				{Name: "--iteration", Summary: "Sprint iteration identifier."},
+				{Name: "--capacity", Summary: "Sprint capacity in issues or points."},
+				{Name: "--issues", Summary: "Comma-separated issue numbers."},
+				{Name: "--dry-run", Summary: "Preview without mutation."},
+				{Name: "--apply", Summary: "Apply the sprint assignment."},
+				{Name: "--json", Summary: "Emit stable JSON output."},
+			},
+			Docs: []string{"docs-site/sprint-release.md", "docs-site/command-reference.md"},
+		},
+		{
+			Path:    []string{"sprint", "start"},
+			Summary: "Start a planned sprint iteration and mark it active.",
+			Usage:   "gira sprint start --repo OWNER/REPO --iteration ID --dry-run|--apply [--json]",
+			Flags: []FlagSpec{
+				{Name: "--repo", Summary: "Target GitHub repo in OWNER/REPO format."},
+				{Name: "--iteration", Summary: "Sprint iteration identifier."},
+				{Name: "--dry-run", Summary: "Preview without mutation."},
+				{Name: "--apply", Summary: "Start the sprint iteration."},
+				{Name: "--json", Summary: "Emit stable JSON output."},
+			},
+			Docs: []string{"docs-site/sprint-release.md", "docs-site/command-reference.md"},
+		},
+		{
+			Path:    []string{"sprint", "close"},
+			Summary: "Close a sprint, record completed issues, and choose spillover disposition.",
+			Usage:   "gira sprint close --repo OWNER/REPO --iteration ID --completed 1,2 --spillover-disposition carry|drop --rollover-reason TEXT --dry-run|--apply [--json]",
+			Flags: []FlagSpec{
+				{Name: "--repo", Summary: "Target GitHub repo in OWNER/REPO format."},
+				{Name: "--iteration", Summary: "Sprint iteration identifier."},
+				{Name: "--completed", Summary: "Comma-separated issue numbers completed in the sprint."},
+				{Name: "--spillover-disposition", Summary: "Carry or drop incomplete work."},
+				{Name: "--rollover-reason", Summary: "Durable reason for carried or dropped work."},
+				{Name: "--dry-run", Summary: "Preview without mutation."},
+				{Name: "--apply", Summary: "Close the sprint iteration."},
+				{Name: "--json", Summary: "Emit stable JSON output."},
+			},
+			Docs: []string{"docs-site/sprint-release.md", "docs-site/command-reference.md"},
+		},
+		{
+			Path:    []string{"sprint", "rollover"},
+			Summary: "Roll incomplete sprint work into a follow-up milestone.",
+			Usage:   "gira sprint rollover --repo OWNER/REPO [--to MILESTONE] --dry-run|--apply [--json]",
+			Flags: []FlagSpec{
+				{Name: "--repo", Summary: "Target GitHub repo in OWNER/REPO format."},
+				{Name: "--to", Summary: "Target milestone for rolled-over work."},
+				{Name: "--dry-run", Summary: "Preview without mutation."},
+				{Name: "--apply", Summary: "Apply the rollover."},
+				{Name: "--json", Summary: "Emit stable JSON output."},
+			},
+			Docs: []string{"docs-site/sprint-release.md", "docs-site/command-reference.md"},
+		},
+		{
+			Path:    []string{"mcp", "serve"},
+			Summary: "Start the stdio JSON-RPC MCP server exposing Gira CLI parity and context tools.",
+			Usage:   "gira mcp serve",
+			Docs:    []string{"docs/mcp-read-only-surface.md", "docs/mcp-agent-workflow-best-practices.md", "docs-site/command-reference.md"},
+		},
+		{
+			Path:    []string{"mcp", "doctor"},
+			Summary: "Diagnose local MCP GitHub authentication without mutation.",
+			Usage:   "gira mcp doctor [--repo OWNER/REPO] [--json]",
+			Flags: []FlagSpec{
+				{Name: "--repo", Summary: "Target GitHub repo in OWNER/REPO format."},
+				{Name: "--json", Summary: "Emit stable JSON output."},
+			},
+			Docs: []string{"docs/mcp-authentication-interface.md", "docs-site/command-reference.md"},
+		},
+		{
+			Path:    []string{"run", "start"},
+			Summary: "Store a ticket handoff prompt and prepared Codex command in private local state.",
+			Usage:   "gira run start [TICKET] --dry-run|--apply [--repo OWNER/REPO] [--role implementer] [--profile default] [--context TEXT|--context-file PATH|-] [--name NAME] [--state-root PATH] [--workdir PATH] [--exec] [--json]",
+			Flags: []FlagSpec{
+				{Name: "--repo", Summary: "Target GitHub repo in OWNER/REPO format."},
+				{Name: "--ticket", Summary: "Ticket number. Can also be numeric positional."},
+				{Name: "--issue", Summary: "Compatibility alias for --ticket on start."},
+				{Name: "--role", Summary: "Ticket handoff role: planner, implementer, or reviewer."},
+				{Name: "--profile", Summary: "Ticket handoff profile: default or python."},
+				{Name: "--context", Summary: "Small operator note to include in the private run prompt."},
+				{Name: "--context-file", Summary: "Read a small operator note from file, or - for stdin."},
+				{Name: "--name", Summary: "Optional human-readable local run name."},
+				{Name: "--id", Summary: "Optional custom run id."},
+				{Name: "--state-root", Summary: "Override private local Gira state root."},
+				{Name: "--workdir", Summary: "Codex working directory. Default: current directory."},
+				{Name: "--exec", Summary: "Start Codex in the background after writing the manifest."},
+				{Name: "--dry-run", Summary: "Preview without writing local run files."},
+				{Name: "--apply", Summary: "Write private local run files."},
+				{Name: "--json", Summary: "Emit stable JSON output."},
+			},
+			Docs: []string{"docs/local-runtime-projection-storage.md", "docs-site/command-reference.md"},
+		},
+		{
+			Path:    []string{"run", "status"},
+			Summary: "Show the selected local run manifest.",
+			Usage:   "gira run status --latest|--id RUN_ID [--ticket N] [--repo OWNER/REPO] [--state-root PATH] [--json]",
+			Flags: []FlagSpec{
+				{Name: "--latest", Summary: "Select the newest matching local run."},
+				{Name: "--id", Summary: "Select a run id."},
+				{Name: "--ticket", Summary: "Filter by ticket number."},
+				{Name: "--repo", Summary: "Target GitHub repo in OWNER/REPO format."},
+				{Name: "--state-root", Summary: "Override private local Gira state root."},
+				{Name: "--json", Summary: "Emit stable JSON output."},
+			},
+			Docs: []string{"docs/local-runtime-projection-storage.md", "docs-site/command-reference.md"},
+		},
+		{
+			Path:    []string{"run", "collect"},
+			Summary: "Print the selected local run result file.",
+			Usage:   "gira run collect --latest|--id RUN_ID [--ticket N] [--repo OWNER/REPO] [--state-root PATH] [--json]",
+			Flags: []FlagSpec{
+				{Name: "--latest", Summary: "Select the newest matching local run."},
+				{Name: "--id", Summary: "Select a run id."},
+				{Name: "--ticket", Summary: "Filter by ticket number."},
+				{Name: "--repo", Summary: "Target GitHub repo in OWNER/REPO format."},
+				{Name: "--state-root", Summary: "Override private local Gira state root."},
+				{Name: "--json", Summary: "Emit stable JSON output."},
+			},
+			Docs: []string{"docs/local-runtime-projection-storage.md", "docs-site/command-reference.md"},
+		},
+		{
+			Path:    []string{"epic", "list"},
+			Summary: "List repo epics backed by type:epic GitHub issues.",
+			Usage:   "gira epic list [--repo OWNER/REPO] [--state open|closed|all] [--label LABEL] [--assignee LOGIN] [--milestone TITLE] [--limit N] [--json]",
+			Flags: []FlagSpec{
+				{Name: "--repo", Summary: "Target GitHub repo in OWNER/REPO format."},
+				{Name: "--state", Summary: "Epic state filter: open, closed, or all."},
+				{Name: "--label", Summary: "Additional epic label filter."},
+				{Name: "--assignee", Summary: "Epic assignee login."},
+				{Name: "--milestone", Summary: "Match an open epic milestone title."},
+				{Name: "--limit", Summary: "Epic list item limit."},
+				{Name: "--json", Summary: "Emit stable JSON output."},
+			},
+			Docs: []string{"docs-site/ticket-workflow.md", "docs-site/command-reference.md"},
+		},
+		{
+			Path:    []string{"epic", "status"},
+			Summary: "Resolve an epic without requiring its number and show child readiness.",
+			Usage:   "gira epic status [--repo OWNER/REPO] [--ticket N] [--title TEXT] [--slug SLUG] [--milestone TITLE] [--json]",
+			Flags: []FlagSpec{
+				{Name: "--repo", Summary: "Target GitHub repo in OWNER/REPO format."},
+				{Name: "--ticket", Summary: "Epic issue number."},
+				{Name: "--issue", Summary: "Compatibility alias for --ticket."},
+				{Name: "--title", Summary: "Match an open epic title by substring."},
+				{Name: "--slug", Summary: "Match an open epic title slug."},
+				{Name: "--milestone", Summary: "Match an open epic milestone title."},
+				{Name: "--json", Summary: "Emit stable JSON output."},
+			},
+			Docs: []string{"docs-site/ticket-workflow.md", "docs-site/command-reference.md"},
+		},
+		{
+			Path:    []string{"epic", "finish"},
+			Summary: "Close an epic through Gira when all child issues are closed.",
+			Usage:   "gira epic finish --dry-run|--apply [--repo OWNER/REPO] [--ticket N] [--title TEXT] [--slug SLUG] [--milestone TITLE] [--json]",
+			Flags: []FlagSpec{
+				{Name: "--repo", Summary: "Target GitHub repo in OWNER/REPO format."},
+				{Name: "--ticket", Summary: "Epic issue number."},
+				{Name: "--issue", Summary: "Compatibility alias for --ticket."},
+				{Name: "--title", Summary: "Match an open epic title by substring."},
+				{Name: "--slug", Summary: "Match an open epic title slug."},
+				{Name: "--milestone", Summary: "Match an open epic milestone title."},
+				{Name: "--dry-run", Summary: "Preview without mutation."},
+				{Name: "--apply", Summary: "Close the epic and normalize status labels."},
+				{Name: "--json", Summary: "Emit stable JSON output."},
+			},
+			Docs: []string{"docs-site/ticket-workflow.md", "docs-site/command-reference.md"},
+		},
+		{
+			Path:    []string{"upgrade"},
+			Summary: "Check the latest release and print safe upgrade instructions for the installed channel.",
+			Usage:   "gira upgrade [--channel auto|install.sh|uv|pipx|pip|homebrew|npm|bun|go|unknown] [--notify-once] [--json]",
+			Flags: []FlagSpec{
+				{Name: "--channel", Summary: "Installed channel to use for the next-step command."},
+				{Name: "--notify-once", Summary: "Emit a local once-per-version update notice when a newer release exists."},
+				{Name: "--json", Summary: "Emit stable JSON upgrade info."},
+			},
+			Docs: []string{"README.md", "docs-site/install.md"},
+		},
+		{
+			Path:    []string{"cache", "prune"},
+			Summary: "Remove stale wrapper-managed native binary cache directories.",
+			Usage:   "gira cache prune --dry-run|--apply [--root PATH] [--json]",
+			Flags: []FlagSpec{
+				{Name: "--root", Summary: "Cache root. Default: GIRA_PYPI_CACHE_DIR or ~/.cache/gira-cli."},
+				{Name: "--dry-run", Summary: "Preview stale version directories without deleting."},
+				{Name: "--apply", Summary: "Delete stale version directories."},
+				{Name: "--json", Summary: "Emit stable JSON output."},
+			},
+			Docs: []string{"README.md", "docs-site/install.md"},
+		},
+		{
+			Path:    []string{"version"},
+			Summary: "Show the Gira build version.",
+			Usage:   "gira version [--json]",
+			Flags: []FlagSpec{
+				{Name: "--json", Summary: "Emit stable JSON version info."},
+			},
+			Docs: []string{"README.md", "docs-site/install.md"},
+		},
+		{
+			Path:    []string{"audit", "readiness"},
+			Summary: "Inspect repo readiness, audit health, and the next Gira step.",
+			Usage:   "gira audit readiness --repo OWNER/REPO [--path .gira/audit/*.jsonl] [--json]",
+			Flags: []FlagSpec{
+				{Name: "--repo", Summary: "Target GitHub repo in OWNER/REPO format."},
+				{Name: "--path", Summary: "Glob path to audit JSONL files."},
+				{Name: "--json", Summary: "Emit stable JSON summary."},
+			},
+			Docs: []string{"docs-site/readiness-audit.md", "docs/dogfood.md"},
+		},
+		{
+			Path:    []string{"audit", "drift"},
+			Summary: "Inspect issue and PR workflow convergence, checks, evidence, and telemetry drift.",
+			Usage:   "gira audit drift --repo OWNER/REPO [--json]",
+			Flags: []FlagSpec{
+				{Name: "--repo", Summary: "Target GitHub repo in OWNER/REPO format."},
+				{Name: "--json", Summary: "Emit stable JSON summary."},
+			},
+			Docs: []string{"docs/external-drift-policy.md", "docs-site/readiness-audit.md"},
+		},
+		{
+			Path:    []string{"audit", "workflow"},
+			Summary: "Inspect issue and PR workflow convergence and provenance drift.",
+			Usage:   "gira audit workflow --repo OWNER/REPO [--json]",
+			Flags: []FlagSpec{
+				{Name: "--repo", Summary: "Target GitHub repo in OWNER/REPO format."},
+				{Name: "--json", Summary: "Emit stable JSON summary."},
+			},
+			Docs: []string{"docs-site/readiness-audit.md", "docs/dogfood.md"},
+		},
+		{
+			Path:    []string{"audit", "verify"},
+			Summary: "Validate audit JSONL schema and hash-chain integrity.",
+			Usage:   "gira audit verify --repo OWNER/REPO --path .gira/audit/*.jsonl [--json]",
+			Flags: []FlagSpec{
+				{Name: "--repo", Summary: "Target GitHub repo in OWNER/REPO format."},
+				{Name: "--path", Summary: "Glob path to audit JSONL files."},
+				{Name: "--json", Summary: "Emit stable JSON summary."},
+			},
+			Docs: []string{"docs-site/readiness-audit.md", "docs/dogfood.md"},
+		},
+		{
+			Path:    []string{"work", "start"},
+			Summary: "Verify a ready issue, then create or explicitly bind its branch and move to in-progress.",
+			Usage:   "gira work start --repo OWNER/REPO --issue N --branch auto|new|current|NAME --dry-run|--apply [--json]",
+			Flags: []FlagSpec{
+				{Name: "--repo", Summary: "Target GitHub repo in OWNER/REPO format."},
+				{Name: "--issue", Summary: "Issue number."},
+				{Name: "--branch", Summary: "Branch selection: auto, new, current, or NAME."},
+				{Name: "--create", Summary: "Create the policy-suggested work branch."},
+				{Name: "--current", Summary: "Bind the current work branch."},
+				{Name: "--adopt", Summary: "Bind an existing local or origin work branch."},
+				{Name: "--dry-run", Summary: "Preview without mutation."},
+				{Name: "--apply", Summary: "Apply branch and status changes."},
+				{Name: "--json", Summary: "Emit stable JSON output."},
+			},
+			Docs: []string{"docs-site/ticket-workflow.md", "docs/cli-mcp-workflow-parity.md"},
+		},
+		{
+			Path:    []string{"work", "pr"},
+			Summary: "Validate or create a linked PR with Closes #N and update review status.",
+			Usage:   "gira work pr --repo OWNER/REPO --issue N --dry-run|--apply [--draft] [--title TITLE] [--body TEXT|--body-file PATH|-] [--json]",
+			Flags: []FlagSpec{
+				{Name: "--repo", Summary: "Target GitHub repo in OWNER/REPO format."},
+				{Name: "--issue", Summary: "Issue number."},
+				{Name: "--draft", Summary: "Create or keep the PR as draft."},
+				{Name: "--title", Summary: "Final PR title."},
+				{Name: "--body", Summary: "Final PR body."},
+				{Name: "--body-file", Summary: "Read the final PR body from file, or - for stdin."},
+				{Name: "--dry-run", Summary: "Preview without mutation."},
+				{Name: "--apply", Summary: "Create or update the linked PR."},
+				{Name: "--json", Summary: "Emit stable JSON output."},
+			},
+			Docs: []string{"docs-site/ticket-workflow.md", "docs/cli-mcp-workflow-parity.md"},
+		},
+		{
+			Path:    []string{"work", "status"},
+			Summary: "Report issue status, linked PR blockers, and next action.",
+			Usage:   "gira work status --repo OWNER/REPO --issue N [--json]",
+			Flags: []FlagSpec{
+				{Name: "--repo", Summary: "Target GitHub repo in OWNER/REPO format."},
+				{Name: "--issue", Summary: "Issue number."},
+				{Name: "--json", Summary: "Emit stable JSON output."},
+			},
+			Docs: []string{"docs-site/ticket-workflow.md", "docs/cli-mcp-workflow-parity.md"},
+		},
+		{
+			Path:    []string{"dev", "start"},
+			Summary: "Create or bind an issue branch with developer workflow helpers.",
+			Usage:   "gira dev start --repo OWNER/REPO --issue N [--dry-run] [--json] [--force] [--branch-pattern PATTERN]",
+			Flags: []FlagSpec{
+				{Name: "--repo", Summary: "Target GitHub repo in OWNER/REPO format."},
+				{Name: "--issue", Summary: "Issue number."},
+				{Name: "--dry-run", Summary: "Preview without mutation."},
+				{Name: "--force", Summary: "Recreate the branch even when it exists."},
+				{Name: "--branch-pattern", Summary: "Branch name pattern. Default: issue-%d-%s."},
+				{Name: "--json", Summary: "Emit stable JSON output."},
+			},
+			Docs: []string{"docs-site/ticket-workflow.md", "docs/cli-mcp-workflow-parity.md"},
+		},
+		{
+			Path:    []string{"dev", "pr", "open"},
+			Summary: "Open a linked PR for an issue branch.",
+			Usage:   "gira dev pr open --repo OWNER/REPO --issue N [--json]",
+			Flags: []FlagSpec{
+				{Name: "--repo", Summary: "Target GitHub repo in OWNER/REPO format."},
+				{Name: "--issue", Summary: "Issue number."},
+				{Name: "--json", Summary: "Emit stable JSON output."},
+			},
+			Docs: []string{"docs-site/ticket-workflow.md", "docs/cli-mcp-workflow-parity.md"},
+		},
+		{
+			Path:    []string{"dev", "pr", "status"},
+			Summary: "Show linked PR status for an issue.",
+			Usage:   "gira dev pr status --repo OWNER/REPO --issue N [--json]",
+			Flags: []FlagSpec{
+				{Name: "--repo", Summary: "Target GitHub repo in OWNER/REPO format."},
+				{Name: "--issue", Summary: "Issue number."},
+				{Name: "--json", Summary: "Emit stable JSON output."},
+			},
+			Docs: []string{"docs-site/ticket-workflow.md", "docs/cli-mcp-workflow-parity.md"},
+		},
+		{
+			Path:    []string{"workspace", "init"},
+			Summary: "Create a workspace contract for personal or repo-bound backlog use.",
+			Usage:   "gira workspace init --inbox-repo OWNER/REPO [--repo OWNER/REPO] [--scope repo|global] [--merge] --dry-run|--apply [--path .] [--config-root PATH] [--json]",
+			Flags: []FlagSpec{
+				{Name: "--inbox-repo", Summary: "Backlog/intake repo in OWNER/REPO format."},
+				{Name: "--repo", Summary: "Initial execution repo."},
+				{Name: "--scope", Summary: "Workspace config scope: repo or global."},
+				{Name: "--name", Summary: "Workspace name."},
+				{Name: "--owner", Summary: "Workspace owner."},
+				{Name: "--project-owner", Summary: "GitHub Projects v2 owner."},
+				{Name: "--project-title", Summary: "GitHub Projects v2 title."},
+				{Name: "--project-number", Summary: "GitHub Projects v2 number."},
+				{Name: "--merge", Summary: "Merge workspace fields into an existing repo-local config."},
+				{Name: "--overwrite", Summary: "Replace existing workspace files with different content."},
+				{Name: "--path", Summary: "Local checkout path for repo-scoped config. Default: ."},
+				{Name: "--config-root", Summary: "Override global config root."},
+				{Name: "--dry-run", Summary: "Preview without mutation."},
+				{Name: "--apply", Summary: "Write the workspace contract."},
+				{Name: "--json", Summary: "Emit stable JSON output."},
+			},
+			Docs: []string{"docs/workspace.md", "docs-site/workspace.md", "docs-site/global-config.md"},
+		},
+		{
+			Path:    []string{"workspace", "validate"},
+			Summary: "Validate inbox backlog routing readiness without mutation.",
+			Usage:   "gira workspace validate [--config .gira/config.yaml] [--json]",
+			Flags: []FlagSpec{
+				{Name: "--config", Summary: "Explicit workspace config path."},
+				{Name: "--json", Summary: "Emit stable JSON output."},
+			},
+			Docs: []string{"docs/workspace.md", "docs-site/workspace.md"},
+		},
+		{
+			Path:    []string{"workspace", "backlog"},
+			Summary: "List inbox tickets and repo issues together. Alias: workspace list.",
+			Usage:   "gira workspace backlog [--config .gira/config.yaml] [--repo OWNER/REPO] [--limit N] [--cache-ttl 5m] [--refresh] [--json]",
+			Flags: []FlagSpec{
+				{Name: "--config", Summary: "Explicit workspace config path."},
+				{Name: "--repo", Summary: "Narrow to execution repos."},
+				{Name: "--limit", Summary: "Maximum execution repos to inspect."},
+				{Name: "--max-concurrency", Summary: "Bound concurrent repo status fetches. Default: 4."},
+				{Name: "--cache-root", Summary: "Override the workspace status cache root."},
+				{Name: "--cache-ttl", Summary: "Reuse recent per-repo status cache."},
+				{Name: "--refresh", Summary: "Ignore cached status and fetch fresh data."},
+				{Name: "--json", Summary: "Emit stable JSON output."},
+			},
+			Docs: []string{"docs/workspace.md", "docs-site/workspace.md"},
+		},
+		{
+			Path:    []string{"workspace", "sync"},
+			Summary: "Sync Gira metadata across inbox and execution repos.",
+			Usage:   "gira workspace sync --dry-run|--apply [--config .gira/config.yaml] [--bootstrap-issues] [--json]",
+			Flags: []FlagSpec{
+				{Name: "--config", Summary: "Explicit workspace config path."},
+				{Name: "--bootstrap-issues", Summary: "Enable creation of default Gira bootstrap issues."},
+				{Name: "--dry-run", Summary: "Plan sync without creating or updating GitHub metadata."},
+				{Name: "--apply", Summary: "Apply the sync."},
+				{Name: "--json", Summary: "Emit stable JSON output."},
+			},
+			Docs: []string{"docs/workspace.md", "docs-site/workspace.md"},
+		},
+		{
+			Path:    []string{"workspace", "ticket", "new"},
+			Summary: "Create a repo-agnostic inbox ticket and optionally route it to a repo.",
+			Usage:   "gira workspace ticket new \"Title\" [--body TEXT|--body-file PATH|-] [--repo OWNER/REPO --dry-run|--apply] [--config .gira/config.yaml] [--json]",
+			Flags: []FlagSpec{
+				{Name: "--body", Summary: "Ticket body text."},
+				{Name: "--body-file", Summary: "Read the ticket body from file, or - for stdin."},
+				{Name: "--repo", Summary: "Target execution repo for routing."},
+				{Name: "--dry-run", Summary: "Preview without mutation."},
+				{Name: "--apply", Summary: "Create the inbox ticket and apply routing."},
+				{Name: "--config", Summary: "Explicit workspace config path."},
+				{Name: "--json", Summary: "Emit stable JSON output."},
+			},
+			Docs: []string{"docs/workspace.md", "docs-site/workspace.md"},
+		},
+		{
+			Path:    []string{"workspace", "ticket", "route"},
+			Summary: "Route an inbox ticket to an execution repository.",
+			Usage:   "gira workspace ticket route --ticket N --repo OWNER/REPO --dry-run|--apply [--config .gira/config.yaml] [--json]",
+			Flags: []FlagSpec{
+				{Name: "--ticket", Summary: "Inbox ticket number."},
+				{Name: "--repo", Summary: "Target execution repo in OWNER/REPO format."},
+				{Name: "--dry-run", Summary: "Preview without mutation."},
+				{Name: "--apply", Summary: "Apply routing."},
+				{Name: "--config", Summary: "Explicit workspace config path."},
+				{Name: "--json", Summary: "Emit stable JSON output."},
+			},
+			Docs: []string{"docs/workspace.md", "docs-site/workspace.md"},
+		},
+		{
+			Path:    []string{"workspace", "capability"},
+			Summary: "Check inbox and execution repo read/write permissions.",
+			Usage:   "gira workspace capability [--config .gira/config.yaml] [--json]",
+			Flags: []FlagSpec{
+				{Name: "--config", Summary: "Explicit workspace config path."},
+				{Name: "--json", Summary: "Emit stable JSON output."},
+			},
+			Docs: []string{"docs/workspace.md", "docs-site/workspace.md"},
+		},
+		{
+			Path:    []string{"workspace", "project", "plan"},
+			Summary: "Inspect repository Project visibility without mutation.",
+			Usage:   "gira workspace project plan [--config .gira/config.yaml] [--json]",
+			Flags: []FlagSpec{
+				{Name: "--config", Summary: "Explicit workspace config path."},
+				{Name: "--json", Summary: "Emit stable JSON output."},
+			},
+			Docs: []string{"docs/workspace.md", "docs-site/workspace.md"},
+		},
+		{
+			Path:    []string{"workspace", "project", "adopt"},
+			Summary: "Register an existing profile or organization GitHub Project in workspace.project.",
+			Usage:   "gira workspace project adopt --owner OWNER (--title TITLE | --number N) --dry-run|--apply [--config .gira/config.yaml] [--json]",
+			Flags: []FlagSpec{
+				{Name: "--owner", Summary: "GitHub Project owner."},
+				{Name: "--title", Summary: "GitHub Project title."},
+				{Name: "--number", Summary: "GitHub Project number."},
+				{Name: "--config", Summary: "Explicit workspace config path."},
+				{Name: "--dry-run", Summary: "Plan Project adoption without mutation."},
+				{Name: "--apply", Summary: "Apply Project adoption."},
+				{Name: "--json", Summary: "Emit stable JSON output."},
+			},
+			Docs: []string{"docs/workspace.md", "docs-site/workspace.md"},
+		},
+		{
+			Path:    []string{"ticket", "list"},
+			Summary: "List tickets with state, label, assignee, and milestone filters.",
+			Usage:   "gira ticket list [--repo OWNER/REPO] [--state open|closed|all] [--label LABEL] [--assignee LOGIN] [--milestone TITLE] [--limit N] [--json]",
+			Flags: []FlagSpec{
+				{Name: "--repo", Summary: "Target GitHub repo in OWNER/REPO format."},
+				{Name: "--state", Summary: "Ticket state filter: open, closed, or all."},
+				{Name: "--label", Summary: "Label filter. Repeatable or comma-separated."},
+				{Name: "--assignee", Summary: "Assignee login."},
+				{Name: "--milestone", Summary: "Milestone title."},
+				{Name: "--limit", Summary: "Maximum tickets to list."},
+				{Name: "--json", Summary: "Emit stable JSON output."},
+			},
+			Docs: []string{"README.md", "docs-site/ticket-workflow.md"},
+		},
+		{
+			Path:    []string{"ops", "sync"},
+			Summary: "Sync Gira labels, milestones, and optionally bootstrap issues through gh.",
+			Usage:   "gira ops sync --repo OWNER/REPO [--dry-run] [--bootstrap-issues] [--policy-mode adopt|merge|enforce]",
+			Flags: []FlagSpec{
+				{Name: "--repo", Summary: "Target GitHub repo in OWNER/REPO format."},
+				{Name: "--dry-run", Summary: "Plan sync without creating or updating GitHub metadata."},
+				{Name: "--bootstrap-issues", Summary: "Enable creation of default Gira bootstrap issues."},
+				{Name: "--policy-mode", Summary: "Metadata policy mode: adopt, merge, or enforce."},
+			},
+			Docs: []string{"README.md", "docs-site/quickstart.md", "docs/global-config-registry.md"},
+		},
+		{
+			Path:    []string{"doctor"},
+			Summary: "Diagnose install, auth, repo, drift, workflow policy, and local git readiness.",
+			Usage:   "gira doctor [--repo OWNER/REPO] [--json]",
+			Flags: []FlagSpec{
+				{Name: "--repo", Summary: "Target GitHub repo in OWNER/REPO format. Inferred from gh when omitted."},
+				{Name: "--json", Summary: "Emit stable JSON report for automation."},
+			},
+			Docs: []string{"README.md", "docs-site/troubleshooting.md"},
 		},
 	}
 	applyAdapterCapabilities(specs)
@@ -1656,6 +2313,55 @@ func applyAdapterCapabilities(specs []CommandSpec) {
 			specs[i].Adapter = adapterApply("may merge the linked PR, post receipts, normalize labels, and close the issue; Draft PR apply stops after ready transition, and --dry-run warns before merge or remote branch deletion", JSONSupportStable)
 		case "ticket status":
 			specs[i].Adapter = adapterRead(JSONSupportStable)
+		case "guide":
+			specs[i].Adapter = adapterRead(JSONSupportNone)
+		case "status", "release readiness", "doctor", "mcp doctor", "ticket list", "epic list", "epic status",
+			"audit readiness", "audit drift", "audit workflow", "audit verify",
+			"upgrade", "version", "run status", "run collect", "work status", "dev pr status",
+			"workspace validate", "workspace capability", "workspace project plan":
+			specs[i].Adapter = adapterRead(JSONSupportStable)
+		case "workspace backlog":
+			specs[i].Adapter = adapterRead(JSONSupportStable, "gira workspace list")
+		case "mcp serve":
+			specs[i].Adapter = AdapterCommandCapability{Class: AdapterCapabilityRead, JSONSupport: JSONSupportNone, Notes: "Starts a stdio MCP server exposing the same Gira lifecycle through explicit argv; it does not expose raw shell or raw gh."}
+		case "init":
+			specs[i].Adapter = adapterDryRun("plans onboarding prerequisites and next steps without mutating; apply mode is not available in this slice", JSONSupportStable)
+		case "adopt repo":
+			specs[i].Adapter = adapterApply("writes the adopted repo contract and may normalize issue metadata; --dry-run previews every change", JSONSupportStable)
+		case "adopt issues":
+			specs[i].Adapter = adapterApply("maps selected issues to milestones and labels; --dry-run previews mappings", JSONSupportStable)
+		case "projects sync":
+			specs[i].Adapter = adapterApply("writes GitHub Project item and status fields for configured repo issues; --dry-run previews them", JSONSupportStable)
+		case "repo register", "repo migrate":
+			specs[i].Adapter = adapterApply("writes global registry files; --dry-run previews entries", JSONSupportStable)
+		case "sprint plan", "sprint start", "sprint close", "sprint rollover":
+			specs[i].Adapter = adapterApply("writes sprint iteration and rollover state to GitHub; --dry-run previews changes", JSONSupportStable)
+		case "run start":
+			specs[i].Adapter = adapterApply("writes private local run manifests and optionally starts Codex; --dry-run previews local files", JSONSupportStable)
+		case "epic finish":
+			specs[i].Adapter = adapterApply("closes the epic and normalizes status labels after child readiness passes; --dry-run previews", JSONSupportStable)
+		case "cache prune":
+			specs[i].Adapter = adapterApply("deletes stale wrapper-managed cache directories only; --dry-run lists them", JSONSupportStable)
+		case "work start":
+			specs[i].Adapter = adapterApply("applies branch and status changes after readiness checks; --dry-run previews", JSONSupportStable)
+		case "work pr":
+			specs[i].Adapter = adapterApply("creates or updates the linked PR and review status; --dry-run previews", JSONSupportStable)
+		case "dev start":
+			specs[i].Adapter = adapterApply("creates or binds an issue branch; --dry-run previews", JSONSupportStable)
+		case "dev pr open":
+			specs[i].Adapter = adapterApply("creates a linked PR for the issue branch; this compatibility helper has no dry-run mode", JSONSupportStable)
+		case "workspace init":
+			specs[i].Adapter = adapterApply("writes workspace config and optional global registry entries; --dry-run previews files", JSONSupportStable)
+		case "workspace sync":
+			specs[i].Adapter = adapterApply("syncs Gira metadata across inbox and execution repos; --dry-run previews changes", JSONSupportStable)
+		case "workspace ticket new":
+			specs[i].Adapter = adapterApply("creates an inbox issue and optionally routes it; --dry-run previews", JSONSupportStable)
+		case "workspace ticket route":
+			specs[i].Adapter = adapterApply("routes an inbox ticket to an execution repo; --dry-run previews", JSONSupportStable)
+		case "workspace project adopt":
+			specs[i].Adapter = adapterApply("records an existing GitHub Project in workspace config; --dry-run previews", JSONSupportStable)
+		case "ops sync":
+			specs[i].Adapter = adapterApply("syncs labels, milestones, and optional bootstrap issues; --dry-run previews changes", JSONSupportStable)
 		default:
 			specs[i].Adapter = adapterUnsupported("missing adapter capability metadata", "")
 		}
@@ -1722,6 +2428,7 @@ func RenderCommandCapabilitiesMarkdown(specs []CommandSpec) string {
 	var b strings.Builder
 	b.WriteString("# Command Capabilities\n\n")
 	b.WriteString("This page is generated from Gira's command metadata registry. Update `internal/gira/command_registry.go` first, then refresh this page.\n\n")
+	b.WriteString("The report covers the public command surface shown by `gira --help`. Compatibility shortcuts and internal diagnostic helpers can accept additional flags; run `gira <command> --help` for the installed binary.\n\n")
 	fmt.Fprintf(&b, "Schema version: `%s`\n\n", report.SchemaVersion)
 	b.WriteString("| Command | Tier | Workflow role | Aliases | Capability | JSON support | Mutation boundary | Docs |\n")
 	b.WriteString("| --- | --- | --- | --- | --- | --- | --- |\n")
@@ -1755,6 +2462,7 @@ func RenderCommandReferenceMarkdown(specs []CommandSpec) string {
 	var b strings.Builder
 	b.WriteString("# Command Reference\n\n")
 	b.WriteString("This page is generated from Gira's command metadata registry. Update `internal/gira/command_registry.go` first, then refresh this page.\n\n")
+	b.WriteString("The index covers the public command surface shown by `gira --help`. Compatibility shortcuts and internal diagnostic helpers can accept additional flags; run `gira <command> --help` for the installed binary.\n\n")
 	for _, spec := range specs {
 		fmt.Fprintf(&b, "## `%s`\n\n", strings.Join(spec.Path, " "))
 		fmt.Fprintf(&b, "%s\n\n", spec.Summary)

@@ -177,3 +177,5 @@ provenance levels and receipt expectations.
   registry.
 - Keep exactly one registry-backed section in this skill between
   `<!-- gira:agent-skill:start -->` and `<!-- gira:agent-skill:end -->`.
+- The operator-skill budget is 3,650 tokens / 14,250 bytes. Review whether
+  content can be tightened before raising it again.

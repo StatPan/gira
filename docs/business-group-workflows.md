@@ -97,9 +97,12 @@ Apply should only add missing linkage evidence and status metadata. It must not 
 
 ## Adoption Flow
 
-Business-group adoption should be dry-run-first:
+Business-group adoption should be dry-run-first. The `workspace group` command
+family below is **planned and not implemented in the current CLI**; it is shown
+as the target interface, not as a runnable example:
 
 ```bash
+# Planned interface, not yet implemented.
 gira workspace group adopt --workspace platform --group billing --dry-run
 gira workspace group adopt --workspace platform --group billing --apply
 ```

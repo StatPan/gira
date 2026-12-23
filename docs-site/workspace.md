@@ -31,6 +31,11 @@ Use a dedicated `--inbox-repo` for backlog intake when the workspace spans more
 than one execution repository. A small single-repo setup may reuse the execution
 repo as the inbox.
 
+`OWNER/backlog` is an example name. `workspace init` verifies that every inbox
+and execution repository exists before writing config, so create it first or
+use an existing repository. `INBOX_REPO` in adopt output is a placeholder for
+the same choice.
+
 ## Inbox Role
 
 Treat `OWNER/backlog` as the workspace inbox, research shelf, and cross-repo

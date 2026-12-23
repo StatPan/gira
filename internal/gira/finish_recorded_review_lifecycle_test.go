@@ -39,6 +39,8 @@ type recordedFinishLifecycleRunner struct {
 	initial             recordedFinishLifecycleSnapshot
 	revalidation        recordedFinishLifecycleSnapshot
 	tipSHA              string
+	tipSHAs             []string
+	tipReads            int
 	issueState          string
 	issueLabels         []string
 	merged              bool
@@ -167,6 +169,14 @@ func (r *recordedFinishLifecycleRunner) Run(name string, args ...string) ([]byte
 		return githubContentsFile(RecordedReviewGatePath, recordedReviewGateJSON("dev")), nil
 	case strings.HasPrefix(key, "gh api repos/StatPan/gira/git/ref/heads/"):
 		tip := r.tipSHA
+		if len(r.tipSHAs) > 0 {
+			index := r.tipReads
+			if index >= len(r.tipSHAs) {
+				index = len(r.tipSHAs) - 1
+			}
+			tip = r.tipSHAs[index]
+		}
+		r.tipReads++
 		if tip == "" {
 			tip = r.activeSnapshot().BaseSHA
 		}
@@ -450,5 +460,49 @@ func TestQARecordedFinishLifecycleRejectsStaleBase(t *testing.T) {
 	}
 	if result.ReviewEvidence.BaseTipSHA != runner.tipSHA || result.ReviewEvidence.BaseSHA != recordedFinishLifecycleBase {
 		t.Fatalf("stale-base evidence must expose both commits: %+v", result.ReviewEvidence)
+	}
+}
+
+func TestQARecordedFinishLifecycleStaleDraftIsNotMarkedReady(t *testing.T) {
+	runner := newRecordedFinishLifecycleRunner(t)
+	runner.initial.Draft = true
+	runner.revalidation.Draft = true
+	staleTip := strings.Repeat("9", 40)
+	runner.tipSHA = staleTip
+
+	result, err := FinishWorkWithOptions(RepoRef{Owner: "StatPan", Name: "gira"}, 219, false, 0, WorkFinishOptions{}, runner)
+	if err == nil {
+		t.Fatal("a stale-base draft must block before mutation")
+	}
+	if !containsString(result.Blockers, "review_policy_stale_base") {
+		t.Fatalf("blockers = %v, want review_policy_stale_base (error %v)", result.Blockers, err)
+	}
+	if len(runner.mutations) != 0 {
+		t.Fatalf("a stale-base draft must not be mutated: %v", runner.mutations)
+	}
+	if result.ReviewEvidence.Blocker != "review_policy_stale_base" || result.ReviewEvidence.Status != "blocked" ||
+		result.ReviewEvidence.BaseSHA != recordedFinishLifecycleBase || result.ReviewEvidence.BaseTipSHA != staleTip {
+		t.Fatalf("stale draft evidence must expose both commits: %+v", result.ReviewEvidence)
+	}
+}
+
+func TestQARecordedFinishLifecycleSurfacesFreshStaleBaseEvidence(t *testing.T) {
+	runner := newRecordedFinishLifecycleRunner(t)
+	lateTip := strings.Repeat("d", 40)
+	runner.tipSHAs = []string{recordedFinishLifecycleBase, lateTip}
+
+	result, err := FinishWorkWithOptions(RepoRef{Owner: "StatPan", Name: "gira"}, 219, false, 0, WorkFinishOptions{}, runner)
+	if err == nil {
+		t.Fatal("a base tip that advances before merge dispatch must block")
+	}
+	if result.Merged || len(runner.mergeCalls) != 0 {
+		t.Fatalf("late stale base must never merge: merged=%t merge calls=%v", result.Merged, runner.mergeCalls)
+	}
+	if !containsString(result.Blockers, "review_policy_stale_base") || containsString(result.Blockers, "review_evidence_unavailable") {
+		t.Fatalf("blockers = %v, want the specific stale-base blocker", result.Blockers)
+	}
+	if result.ReviewEvidence.Blocker != "review_policy_stale_base" || result.ReviewEvidence.Status != "blocked" ||
+		result.ReviewEvidence.BaseSHA != recordedFinishLifecycleBase || result.ReviewEvidence.BaseTipSHA != lateTip {
+		t.Fatalf("revalidation must replace obsolete evidence with the freshly observed tip: %+v", result.ReviewEvidence)
 	}
 }

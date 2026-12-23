@@ -12,9 +12,13 @@ Before evaluating any policy, finish reads the current tip of the pull
 request's base branch and compares it with the PR base commit. If they differ,
 finish blocks with `review_policy_stale_base` and records both values in
 `base_sha` and `base_tip_sha`. This check runs for every policy value,
-including `none`, so a pull request opened before a gate commit cannot inherit
-the older policy. Merge or rebase the current base-branch tip into the pull
-request and retry.
+including `none`, and it runs before the base policy is interpreted, so an
+unreadable or invalid gate at a stale base still reports the stale starting
+point rather than asking for a repair of obsolete configuration. It also runs
+before `gh pr ready`, so a stale draft pull request is never mutated. The
+pre-merge revalidation repeats the check and replaces earlier successful
+evidence with the freshly observed blocker and tip. Merge or rebase the
+current base-branch tip into the pull request and retry.
 
 ```yaml
 finish_review_policy: required # or: none

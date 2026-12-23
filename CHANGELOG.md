@@ -12,7 +12,10 @@ Changed:
   from is still the current tip of the base branch. A stale base blocks with
   `review_policy_stale_base` and records both the PR base SHA and the current
   tip, for every policy value including `none`. This prevents a pull request
-  opened before a gate commit from being judged by the older policy.
+  opened before a gate commit from being judged by the older policy. The check
+  runs before the base policy is interpreted and before a draft PR is marked
+  ready, and pre-merge revalidation surfaces the fresh blocker and tip instead
+  of retaining the earlier successful evidence.
 
 - `gira version --check --repo OWNER/REPO` compares the build commit with the
   Gira source repository's default branch head and exits nonzero when the

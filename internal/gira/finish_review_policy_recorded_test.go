@@ -127,7 +127,7 @@ func TestRecordedReviewMergeRevalidatesAndPreservesNativeApproval(t *testing.T) 
 	t.Run("changed head prevents merge", func(t *testing.T) {
 		runner := &recordedReviewLifecycleRunner{root: root, headSHA: changedHead, baseSHA: baseSHA, reviews: []finishReview{approved}}
 		status := recordedReviewLifecycleStatus(reviewedHead, baseSHA)
-		_, err := finishRecordedReviewMerge(repo, 219, status, policy, reviewedHead, runner, &WorkFinishResult{}, false)
+		_, _, err := finishRecordedReviewMerge(repo, 219, status, policy, reviewedHead, runner, &WorkFinishResult{}, false)
 		if err == nil || !strings.Contains(err.Error(), "changed since review") {
 			t.Fatalf("changed PR head should block the pre-merge recheck, got %v", err)
 		}
@@ -139,7 +139,7 @@ func TestRecordedReviewMergeRevalidatesAndPreservesNativeApproval(t *testing.T) 
 	t.Run("current native approval remains valid under recorded policy", func(t *testing.T) {
 		runner := &recordedReviewLifecycleRunner{root: root, headSHA: reviewedHead, baseSHA: baseSHA, reviews: []finishReview{approved}}
 		status := recordedReviewLifecycleStatus(reviewedHead, baseSHA)
-		if _, err := finishRecordedReviewMerge(repo, 219, status, policy, reviewedHead, runner, &WorkFinishResult{}, false); err != nil {
+		if _, _, err := finishRecordedReviewMerge(repo, 219, status, policy, reviewedHead, runner, &WorkFinishResult{}, false); err != nil {
 			t.Fatalf("current native approval should satisfy recorded policy: %v", err)
 		}
 		want := "gh pr merge 220 --repo StatPan/gira --squash --delete-branch --match-head-commit " + reviewedHead
@@ -151,7 +151,7 @@ func TestRecordedReviewMergeRevalidatesAndPreservesNativeApproval(t *testing.T) 
 	t.Run("case-only base-ref drift prevents merge", func(t *testing.T) {
 		runner := &recordedReviewLifecycleRunner{root: root, headSHA: reviewedHead, baseSHA: baseSHA, baseRef: "Dev", reviews: []finishReview{approved}}
 		status := recordedReviewLifecycleStatus(reviewedHead, baseSHA)
-		_, err := finishRecordedReviewMerge(repo, 219, status, policy, reviewedHead, runner, &WorkFinishResult{}, false)
+		_, _, err := finishRecordedReviewMerge(repo, 219, status, policy, reviewedHead, runner, &WorkFinishResult{}, false)
 		if err == nil || !strings.Contains(err.Error(), "changed since review") {
 			t.Fatalf("case-only base-ref drift should block the pre-merge recheck, got %v", err)
 		}
@@ -386,7 +386,10 @@ func TestRecordedReviewGateFailuresAreClosed(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			runner := &finishPolicyTestRunner{outputs: map[string][]byte{baseConfigKey: recordedBaseConfig}, errs: map[string]error{}}
+			runner := &finishPolicyTestRunner{outputs: map[string][]byte{
+				baseConfigKey: recordedBaseConfig,
+				"gh api repos/StatPan/gira/git/ref/heads/main --jq .object.sha": []byte(baseSHA + "\n"),
+			}, errs: map[string]error{}}
 			if tt.err != nil {
 				runner.errs[gateKey] = tt.err
 			} else {

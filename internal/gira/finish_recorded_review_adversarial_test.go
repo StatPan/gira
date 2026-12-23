@@ -490,3 +490,18 @@ func qaRequireBlocked(t *testing.T, evidence FinishReviewEvidence, blocker strin
 		t.Fatalf("blocked independent-review evidence must not expose approval SHA: %+v", evidence)
 	}
 }
+
+func TestQARecordedReviewStaleBasePrecedesPolicyInterpretation(t *testing.T) {
+	repo := RepoRef{Owner: "StatPan", Name: "gira"}
+	status := qaRecordedReviewStatus(qaRecordedReviewHead1, qaRecordedReviewBase1, "main", "REVIEW_REQUIRED")
+	invalidPolicy := FinishReviewPolicy{Value: FinishReviewPolicyRecordedIndependent, ValidationError: "gate file is missing or malformed"}
+
+	stale := finishReviewEvidence(repo, status, invalidPolicy, &qaRecordedReviewRunner{baseTip: qaRecordedReviewBase2})
+	if stale.Blocker != "review_policy_stale_base" || stale.Status != "blocked" || stale.BaseTipSHA != qaRecordedReviewBase2 {
+		t.Fatalf("a stale base must be reported before the obsolete policy is interpreted: %+v", stale)
+	}
+	current := finishReviewEvidence(repo, status, invalidPolicy, &qaRecordedReviewRunner{baseTip: qaRecordedReviewBase1})
+	if current.Blocker != "review_policy_invalid" {
+		t.Fatalf("an invalid policy on a current base must stay review_policy_invalid: %+v", current)
+	}
+}

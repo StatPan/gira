@@ -4061,7 +4061,7 @@ func TestTicketHelpListsStructuredTicketFlags(t *testing.T) {
 	if code != 0 {
 		t.Fatalf("exit code = %d, want 0; stderr: %s", code, stderr.String())
 	}
-	for _, want := range []string{"[--goal TEXT] [--scope TEXT] [--acceptance ITEM;ITEM]", "--goal string", "--scope string", "--acceptance string", "--notes string", "A ticket without scope is not ready to start"} {
+	for _, want := range []string{"[--goal TEXT] [--scope TEXT] [--acceptance ITEM;ITEM]", "--goal string", "--scope string", "--acceptance string", "--notes string", "Readiness reports needs-refinement without it"} {
 		if !strings.Contains(stdout.String(), want) {
 			t.Fatalf("ticket help missing %q:\n%s", want, stdout.String())
 		}

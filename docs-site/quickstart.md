@@ -60,7 +60,8 @@ gira new "Add login retry" \
   --start --apply
 ```
 
-`--scope` is what makes a ticket ready to start. `gira ticket new --help` lists
+`--scope` is what the readiness check looks for: without it the ticket reports
+`needs-refinement`. `gira ticket new --help` lists
 the structured flags: `--goal`, `--scope`, `--acceptance`, `--notes`, `--type`,
 and `--priority`. Use `--body` or `--body-file` for a complete Markdown packet
 instead.

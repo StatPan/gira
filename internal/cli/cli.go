@@ -997,7 +997,7 @@ Flags:
   --body string    Full issue body for ticket new. Overrides structured goal/scope fields
   --body-file string Read full issue body for ticket new from a file, or "-" for stdin
   --goal string    One-line goal for ticket new; rendered as "## Goal"
-  --scope string   Bounded scope for ticket new; rendered as "## Scope". A ticket without scope is not ready to start
+  --scope string   Bounded scope for ticket new; rendered as "## Scope". Readiness reports needs-refinement without it
   --acceptance string Semicolon-separated acceptance items for ticket new
   --notes string   Extra operator notes for ticket new; rendered as "## Notes"
   --type string    Ticket type for ticket new: epic, story, task, bug, spike, or chore. Default: task

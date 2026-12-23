@@ -147,6 +147,11 @@ Read before writing. For repository setup, run init from a clean checkout so Gir
 ```bash
 gira init --repo OWNER/REPO --path . --dry-run
 gira adopt repo --repo OWNER/REPO --path . --dry-run
+gira adopt repo --repo OWNER/REPO --path . --strategy merge --apply
+# set finish_review_policy: none or required in .gira/config.yaml,
+# then commit and push .gira, AGENTS.md, and .gitignore
+gira ops sync --repo OWNER/REPO --dry-run
+gira ops sync --repo OWNER/REPO
 gira status --repo OWNER/REPO
 ```
 
@@ -281,10 +286,14 @@ gira ticket status --repo OWNER/REPO --ticket 12 --json
 When an LLM or coding agent operates a Gira-managed repository, follow this order exactly. Do not skip dry-runs, do not use raw `gh` for product workflow steps when a `gira` lifecycle command exists, and keep the PR body linked to the source issue with `Closes #TICKET`. A Project item by itself does not authorize branch, PR, checks, merge, or finish work unless it is backed by a repository issue; route or lower repo-agnostic items first.
 
 ```bash
-# 1. Read current state.
+# 1. Read current state and land the repository contract once.
 gh auth status
 gira init --repo OWNER/REPO --path . --dry-run
 gira adopt repo --repo OWNER/REPO --path . --dry-run
+gira adopt repo --repo OWNER/REPO --path . --strategy merge --apply
+# set finish_review_policy in .gira/config.yaml, commit and push the contract, then:
+gira ops sync --repo OWNER/REPO --dry-run
+gira ops sync --repo OWNER/REPO
 gira status --repo OWNER/REPO
 
 # 2. Create and start a repo-bound ticket with an explicit scope.
@@ -293,8 +302,8 @@ gira ticket new "TITLE" --goal "GOAL" --scope "SCOPE" --acceptance "item 1;item 
 gira ticket new --title "TITLE" --body-file issue.md --dry-run
 gira ticket new --title "TITLE" --body-file issue.md --apply --start
 
-# 3. Implement the bounded issue scope, then verify locally.
-go test ./...
+# 3. Implement the bounded issue scope, then verify with the repository's tests.
+# For example: go test ./...
 
 # 4. Open or validate the PR through Gira.
 gira ticket pr --dry-run

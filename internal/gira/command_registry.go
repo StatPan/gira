@@ -1163,13 +1163,14 @@ func CoreCommandSpecs() []CommandSpec {
 		},
 		{
 			Path:    []string{"ticket", "new"},
-			Summary: "Create a repo-bound executable GitHub issue with structured or full Markdown body input.",
-			Usage:   "gira ticket new \"Title\" --dry-run|--apply [--parent N] [--body TEXT|--body-file PATH|-] [--release-impact MODE] [--start] [--branch auto|new|current|NAME]",
+			Summary: "Create a repo-bound executable GitHub issue.",
+			Usage:   "gira ticket new \"Title\" --dry-run|--apply [--goal TEXT] [--scope TEXT] [--acceptance ITEMS] [--notes TEXT] [--body[-file] PATH] [--release-impact MODE] [--start] [--branch MODE]",
 			Since:   "v1.0.0",
 			Flags: []FlagSpec{
 				{Name: "--goal", Summary: "Structured issue goal."},
-				{Name: "--scope", Summary: "Bounded issue scope; required before a ticket can start."},
+				{Name: "--scope", Summary: "Bounded issue scope; readiness reports needs-refinement without it."},
 				{Name: "--acceptance", Summary: "Semicolon-separated acceptance criteria."},
+				{Name: "--notes", Summary: "Additional operator notes."},
 				{Name: "--type", Summary: "Ticket type: epic, story, task, bug, spike, or chore."},
 				{Name: "--priority", Summary: "Priority: p0, p1, p2, or p3."},
 				{Name: "--parent", Summary: "Native GitHub parent issue for the created ticket."},

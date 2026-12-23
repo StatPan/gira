@@ -442,7 +442,7 @@ func TestFinishReviewPolicyDoctorCheck(t *testing.T) {
 		return &finishPolicyTestRunner{outputs: map[string][]byte{branchKey: []byte("main\n"), headKey: []byte(head + "\n")}, errs: map[string]error{}}
 	}
 
-	t.Run("recorded policy without a base gate file fails", func(t *testing.T) {
+	t.Run("recorded policy without a gate file at head fails", func(t *testing.T) {
 		runner := base()
 		runner.outputs[configKey] = githubContentsFile(".gira/config.yaml", recordedPolicyYAML())
 		runner.errs[gateKey] = fmt.Errorf("HTTP 404: Not Found")
@@ -479,4 +479,49 @@ func TestFinishReviewPolicyDoctorCheck(t *testing.T) {
 			t.Fatalf("none policy = %+v, want an explicit warning", check)
 		}
 	})
+
+	t.Run("valid recorded policy passes", func(t *testing.T) {
+		runner := base()
+		runner.outputs[configKey] = githubContentsFile(".gira/config.yaml", recordedPolicyYAML())
+		runner.outputs[gateKey] = githubContentsFile(RecordedReviewGatePath, recordedReviewGateJSON("main"))
+		check := finishReviewPolicyDoctorCheck(repo, runner, managed)
+		if check.Status != DoctorCheckPass || !strings.Contains(check.Detail, RecordedReviewGatePath) {
+			t.Fatalf("valid recorded policy = %+v, want pass naming the gate source", check)
+		}
+	})
+
+	t.Run("provider read errors fail", func(t *testing.T) {
+		runner := base()
+		runner.errs[configKey] = fmt.Errorf("HTTP 500: Internal Server Error")
+		check := finishReviewPolicyDoctorCheck(repo, runner, managed)
+		if check.Status != DoctorCheckFail || check.FindingClass != DoctorFindingProviderObservation {
+			t.Fatalf("read error = %+v, want a provider-observation failure", check)
+		}
+	})
+
+	t.Run("malformed committed policy is a policy finding", func(t *testing.T) {
+		runner := base()
+		runner.outputs[configKey] = githubContentsFile(".gira/config.yaml", "repo: StatPan/gira\nfinish_review_policy: [\n")
+		check := finishReviewPolicyDoctorCheck(repo, runner, managed)
+		if check.Status != DoctorCheckFail || check.FindingClass != DoctorFindingManagedPolicy || !strings.Contains(check.Detail, "committed review policy is invalid") {
+			t.Fatalf("malformed config = %+v, want a managed-policy failure naming the defect", check)
+		}
+		advisory := finishReviewPolicyDoctorCheck(repo, runner, ResolvedOperationPolicy{OperationMode: OperationModeObservation, DeliveryPolicy: DeliveryPolicyNone})
+		if advisory.Status != DoctorCheckWarn {
+			t.Fatalf("observation-mode malformed config = %+v, want an advisory warning", advisory)
+		}
+	})
+}
+
+func TestBuildDoctorReportAlwaysRecordsFinishReviewPolicy(t *testing.T) {
+	runner := readyDoctorRunner()
+	runner.errors["gh --version"] = fmt.Errorf("gh not installed")
+	report := BuildDoctorReport("StatPan/gira", runner, time.Date(2026, 5, 5, 12, 0, 0, 0, time.UTC))
+	check := doctorCheckByID(report, "finish_review_policy")
+	if check == nil {
+		t.Fatalf("gh-unavailable report omits finish_review_policy: %+v", report.Checks)
+	}
+	if check.Status != DoctorCheckSkip || !strings.Contains(check.Detail, "GitHub CLI is unavailable") {
+		t.Fatalf("gh-unavailable finish_review_policy = %+v, want a skipped check", check)
+	}
 }

@@ -2,6 +2,7 @@ package gira
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -89,6 +90,7 @@ func BuildDoctorReport(repoValue string, runner CommandRunner, checkedAt time.Ti
 			skippedDoctorCheck("metadata_drift", "GitHub CLI is unavailable", "fix `gh_available`, then rerun `gira doctor --repo OWNER/REPO`"),
 			skippedDoctorCheck("workflow_policy_labels", "GitHub CLI is unavailable", "fix `gh_available`, then rerun `gira doctor --repo OWNER/REPO`"),
 			skippedDoctorCheck("branch_policy", "GitHub CLI is unavailable", "fix `gh_available`, then rerun `gira doctor --repo OWNER/REPO`"),
+			skippedDoctorCheck("finish_review_policy", "GitHub CLI is unavailable", "fix `gh_available`, then rerun `gira doctor --repo OWNER/REPO`"),
 			skippedDoctorCheck("closed_issue_status_labels", "GitHub CLI is unavailable", "fix `gh_available`, then rerun `gira doctor --repo OWNER/REPO`"),
 			skippedDoctorCheck("workflow_nonconformance", "GitHub CLI is unavailable", "fix `gh_available`, then rerun `gira doctor --repo OWNER/REPO`"),
 			skippedDoctorCheck("onboard_readiness", "GitHub CLI is unavailable", "fix `gh_available`, then rerun `gira doctor --repo OWNER/REPO`"),
@@ -336,7 +338,15 @@ func finishReviewPolicyDoctorCheck(repo RepoRef, runner CommandRunner, operation
 	}
 	policy, err := loadFinishReviewPolicyAtCommit(repo, head, runner)
 	if err != nil {
-		return providerObservationDoctorCheck("finish_review_policy", fmt.Sprintf("read review policy at %s %s: %v", branch, shortCommit(head), err), fmt.Sprintf("fix read access to %s, then rerun `gira doctor --repo %s`", repo.FullName(), repo.FullName()))
+		var readErr *finishPolicyReadError
+		if errors.As(err, &readErr) {
+			return providerObservationDoctorCheck("finish_review_policy", fmt.Sprintf("read review policy at %s %s: %v", branch, shortCommit(head), err), fmt.Sprintf("fix read access to %s, then rerun `gira doctor --repo %s`", repo.FullName(), repo.FullName()))
+		}
+		// A committed policy that is present but malformed is a repository
+		// policy defect, not a provider read failure.
+		return policyFindingDoctorCheck(operationPolicy, "finish_review_policy",
+			fmt.Sprintf("committed review policy is invalid at %s %s: %v", branch, shortCommit(head), err),
+			fmt.Sprintf("fix .gira/config.yaml or %s at %s, then rerun `gira doctor --repo %s`", RecordedReviewGatePath, branch, repo.FullName()))
 	}
 	if policy.Value == FinishReviewPolicyMissing {
 		return DoctorCheck{

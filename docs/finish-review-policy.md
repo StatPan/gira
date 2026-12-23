@@ -146,6 +146,46 @@ to the first gate-file commit in a repository that already selects recorded
 mode. Do not weaken the engine or add a bypass flag for this; the exception is
 a one-time repository decision, not an engine mode.
 
+"The repository's own review and merge path" is not an exemption from review.
+It means the change still needs an independent reviewer outside the
+implementing run and green CI on its final head; what it cannot have is a Gira
+finish evaluation, because the policy that evaluation reads does not exist at
+that pull request's base. Merging without `gira ticket finish` is justified
+only for that single introducing change; any later merge that skips the engine
+is a bypass.
+
+### Qualifying a bootstrap exception
+
+Before the merge, confirm from the pull request base commit that the policy
+really is absent; after the merge, record the same facts on the ticket:
+
+```sh
+BASE=<pull request base SHA>
+MERGE=<merge commit SHA>
+gh api repos/OWNER/REPO/contents/.gira/config.yaml?ref=$BASE           # expect 404
+gh api repos/OWNER/REPO/contents/config/independent-review-gate.v1.json?ref=$BASE  # expect 404 in recorded mode
+gh api repos/OWNER/REPO/contents/.gira/config.yaml?ref=$MERGE          # expect 200
+git log $BASE -- .gira/config.yaml                                     # expect empty
+```
+
+Record the base SHA, merge SHA, timestamp, reviewer, and these four results on
+the ticket. Then run `gira ticket finish` on the next pull request and confirm
+`review_policy.source` names the new base commit; if it does not, stop and fix
+the base instead of merging.
+
+### The exception is not reusable
+
+An exception is valid only when the policy files did not exist at the base
+commit and never existed earlier on that branch. Removing the policy files and
+reintroducing them does not create a new exception; it is a policy regression.
+After the introducing merge, every pull request whose base already contains
+the policy must pass `gira ticket finish` with a current receipt. A merge that
+skips it is a bypass even if it cites "bootstrap", because the engine was able
+to evaluate the policy at that base. Repositories that need to audit past
+merges can compare each merged pull request's base content with its review
+history using the commands above; a merged pull request whose base contained
+the policy and whose reviews contain no valid receipt is a bypass candidate.
+
 ## Reviewer run receipts
 
 `gira run receipt` turns a completed `run start --role reviewer` result into

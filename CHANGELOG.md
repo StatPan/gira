@@ -6,6 +6,17 @@ Gira uses SemVer tags. The bump rule is in `docs/release-distribution.md` ("Vers
 
 ## Unreleased
 
+Changed:
+
+- The generated command reference now covers every public `gira --help`
+  command family and its flags, including init, adopt, doctor, workspace
+  init/sync/ticket, sprint, run, epic, audit, and the work/dev compatibility
+  helpers, with a scope note for compatibility and diagnostic-only commands.
+  The operator-skill budget is 3,650 tokens / 14,250 bytes with a
+  review-before-raising rule. Stale `workspace group` examples are marked as
+  planned, and workspace docs explain repository existence validation and the
+  `INBOX_REPO` placeholder (#1052).
+
 Fixed:
 
 - `ticket new --start` preflights the worktree before creating the issue, so a

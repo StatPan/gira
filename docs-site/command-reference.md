@@ -2,6 +2,158 @@
 
 This page is generated from Gira's command metadata registry. Update `internal/gira/command_registry.go` first, then refresh this page.
 
+The index covers the public command surface shown by `gira --help`. Compatibility shortcuts and internal diagnostic helpers can accept additional flags; run `gira <command> --help` for the installed binary.
+
+## `adopt issues`
+
+List unmapped issues and apply explicit milestone or label mappings.
+
+Discovery tier: `managed_delivery`.
+
+Usage:
+
+```bash
+gira adopt issues --repo OWNER/REPO (--issue N|--issues 1,2,3|--state open|all) [--milestone TITLE] [--label LABEL] --dry-run|--apply [--json]
+```
+
+Flags:
+
+- `--repo`: Target GitHub repo in OWNER/REPO format.
+- `--issue`: Issue number to map; repeatable.
+- `--issues`: Issue numbers or ranges to map, for example 1,2,3 or 1-12.
+- `--milestone`: Milestone title to assign to selected issues.
+- `--label`: Label to add to selected issues; repeatable or comma-separated.
+- `--state`: Issues to inspect: open or all. Default: open.
+- `--normalize-status`: Remove active status labels from closed selected issues.
+- `--dry-run`: Preview without mutation.
+- `--apply`: Apply selected explicit mappings.
+- `--json`: Emit stable JSON output.
+
+Documented in: `README.md`, `docs/adoption-migration-playbook.md`, `docs-site/quickstart.md`
+
+## `adopt repo`
+
+Detect existing repository state and apply a minimal Gira contract.
+
+Discovery tier: `managed_delivery`.
+
+Usage:
+
+```bash
+gira adopt repo --repo OWNER/REPO --path . --strategy observe|merge|normalize --dry-run|--apply [--json]
+```
+
+Flags:
+
+- `--repo`: Target GitHub repo in OWNER/REPO format.
+- `--path`: Local git workspace path. Default: .
+- `--strategy`: Repo adoption strategy: observe, merge, or normalize.
+- `--yes`: Apply the recommended repo adoption strategy.
+- `--dry-run`: Preview without mutation.
+- `--apply`: Apply the selected adoption strategy.
+- `--json`: Emit stable JSON output.
+
+Documented in: `README.md`, `docs/adoption-migration-playbook.md`, `docs-site/quickstart.md`
+
+## `audit drift`
+
+Inspect issue and PR workflow convergence, checks, evidence, and telemetry drift.
+
+Discovery tier: `supporting`.
+
+Usage:
+
+```bash
+gira audit drift --repo OWNER/REPO [--json]
+```
+
+Flags:
+
+- `--repo`: Target GitHub repo in OWNER/REPO format.
+- `--json`: Emit stable JSON summary.
+
+Documented in: `docs/external-drift-policy.md`, `docs-site/readiness-audit.md`
+
+## `audit readiness`
+
+Inspect repo readiness, audit health, and the next Gira step.
+
+Discovery tier: `supporting`.
+
+Usage:
+
+```bash
+gira audit readiness --repo OWNER/REPO [--path .gira/audit/*.jsonl] [--json]
+```
+
+Flags:
+
+- `--repo`: Target GitHub repo in OWNER/REPO format.
+- `--path`: Glob path to audit JSONL files.
+- `--json`: Emit stable JSON summary.
+
+Documented in: `docs-site/readiness-audit.md`, `docs/dogfood.md`
+
+## `audit verify`
+
+Validate audit JSONL schema and hash-chain integrity.
+
+Discovery tier: `supporting`.
+
+Usage:
+
+```bash
+gira audit verify --repo OWNER/REPO --path .gira/audit/*.jsonl [--json]
+```
+
+Flags:
+
+- `--repo`: Target GitHub repo in OWNER/REPO format.
+- `--path`: Glob path to audit JSONL files.
+- `--json`: Emit stable JSON summary.
+
+Documented in: `docs-site/readiness-audit.md`, `docs/dogfood.md`
+
+## `audit workflow`
+
+Inspect issue and PR workflow convergence and provenance drift.
+
+Discovery tier: `supporting`.
+
+Usage:
+
+```bash
+gira audit workflow --repo OWNER/REPO [--json]
+```
+
+Flags:
+
+- `--repo`: Target GitHub repo in OWNER/REPO format.
+- `--json`: Emit stable JSON summary.
+
+Documented in: `docs-site/readiness-audit.md`, `docs/dogfood.md`
+
+## `cache prune`
+
+Remove stale wrapper-managed native binary cache directories.
+
+Discovery tier: `supporting`.
+
+Usage:
+
+```bash
+gira cache prune --dry-run|--apply [--root PATH] [--json]
+```
+
+Flags:
+
+- `--root`: Cache root. Default: GIRA_PYPI_CACHE_DIR or ~/.cache/gira-cli.
+- `--dry-run`: Preview stale version directories without deleting.
+- `--apply`: Delete stale version directories.
+- `--json`: Emit stable JSON output.
+
+Documented in: `README.md`, `docs-site/install.md`
+
 ## `completion`
 
 Generate shell completion scripts and cache-first dynamic candidates.
@@ -75,6 +227,69 @@ gira config storage --repo OWNER/app --json
 
 Documented in: `docs/global-config-registry.md`, `docs/state-model.md`, `docs-site/global-config.md`, `docs-site/command-reference.md`
 
+## `dev pr open`
+
+Open a linked PR for an issue branch.
+
+Discovery tier: `compatibility`.
+
+Usage:
+
+```bash
+gira dev pr open --repo OWNER/REPO --issue N [--json]
+```
+
+Flags:
+
+- `--repo`: Target GitHub repo in OWNER/REPO format.
+- `--issue`: Issue number.
+- `--json`: Emit stable JSON output.
+
+Documented in: `docs-site/ticket-workflow.md`, `docs/cli-mcp-workflow-parity.md`
+
+## `dev pr status`
+
+Show linked PR status for an issue.
+
+Discovery tier: `compatibility`.
+
+Usage:
+
+```bash
+gira dev pr status --repo OWNER/REPO --issue N [--json]
+```
+
+Flags:
+
+- `--repo`: Target GitHub repo in OWNER/REPO format.
+- `--issue`: Issue number.
+- `--json`: Emit stable JSON output.
+
+Documented in: `docs-site/ticket-workflow.md`, `docs/cli-mcp-workflow-parity.md`
+
+## `dev start`
+
+Create or bind an issue branch with developer workflow helpers.
+
+Discovery tier: `compatibility`.
+
+Usage:
+
+```bash
+gira dev start --repo OWNER/REPO --issue N [--dry-run] [--json] [--force] [--branch-pattern PATTERN]
+```
+
+Flags:
+
+- `--repo`: Target GitHub repo in OWNER/REPO format.
+- `--issue`: Issue number.
+- `--dry-run`: Preview without mutation.
+- `--force`: Recreate the branch even when it exists.
+- `--branch-pattern`: Branch name pattern. Default: issue-%d-%s.
+- `--json`: Emit stable JSON output.
+
+Documented in: `docs-site/ticket-workflow.md`, `docs/cli-mcp-workflow-parity.md`
+
 ## `dispatch goal`
 
 Build an official dispatch packet from a goal issue, goal handoff, and next safe child ticket worker handoff.
@@ -117,6 +332,99 @@ gira dispatch goal --repo OWNER/backlog --prompt --context-budget 8000
 ```
 
 Documented in: `docs/dispatch-operating-model.md`, `docs/dispatch-reflection.md`, `docs/goal-operating-model.md`, `docs-site/command-reference.md`
+
+## `doctor`
+
+Diagnose install, auth, repo, drift, workflow policy, and local git readiness.
+
+Discovery tier: `supporting`.
+
+Usage:
+
+```bash
+gira doctor [--repo OWNER/REPO] [--json]
+```
+
+Flags:
+
+- `--repo`: Target GitHub repo in OWNER/REPO format. Inferred from gh when omitted.
+- `--json`: Emit stable JSON report for automation.
+
+Documented in: `README.md`, `docs-site/troubleshooting.md`
+
+## `epic finish`
+
+Close an epic through Gira when all child issues are closed.
+
+Discovery tier: `supporting`.
+
+Usage:
+
+```bash
+gira epic finish --dry-run|--apply [--repo OWNER/REPO] [--ticket N] [--title TEXT] [--slug SLUG] [--milestone TITLE] [--json]
+```
+
+Flags:
+
+- `--repo`: Target GitHub repo in OWNER/REPO format.
+- `--ticket`: Epic issue number.
+- `--issue`: Compatibility alias for --ticket.
+- `--title`: Match an open epic title by substring.
+- `--slug`: Match an open epic title slug.
+- `--milestone`: Match an open epic milestone title.
+- `--dry-run`: Preview without mutation.
+- `--apply`: Close the epic and normalize status labels.
+- `--json`: Emit stable JSON output.
+
+Documented in: `docs-site/ticket-workflow.md`, `docs-site/command-reference.md`
+
+## `epic list`
+
+List repo epics backed by type:epic GitHub issues.
+
+Discovery tier: `supporting`.
+
+Usage:
+
+```bash
+gira epic list [--repo OWNER/REPO] [--state open|closed|all] [--label LABEL] [--assignee LOGIN] [--milestone TITLE] [--limit N] [--json]
+```
+
+Flags:
+
+- `--repo`: Target GitHub repo in OWNER/REPO format.
+- `--state`: Epic state filter: open, closed, or all.
+- `--label`: Additional epic label filter.
+- `--assignee`: Epic assignee login.
+- `--milestone`: Match an open epic milestone title.
+- `--limit`: Epic list item limit.
+- `--json`: Emit stable JSON output.
+
+Documented in: `docs-site/ticket-workflow.md`, `docs-site/command-reference.md`
+
+## `epic status`
+
+Resolve an epic without requiring its number and show child readiness.
+
+Discovery tier: `supporting`.
+
+Usage:
+
+```bash
+gira epic status [--repo OWNER/REPO] [--ticket N] [--title TEXT] [--slug SLUG] [--milestone TITLE] [--json]
+```
+
+Flags:
+
+- `--repo`: Target GitHub repo in OWNER/REPO format.
+- `--ticket`: Epic issue number.
+- `--issue`: Compatibility alias for --ticket.
+- `--title`: Match an open epic title by substring.
+- `--slug`: Match an open epic title slug.
+- `--milestone`: Match an open epic milestone title.
+- `--json`: Emit stable JSON output.
+
+Documented in: `docs-site/ticket-workflow.md`, `docs-site/command-reference.md`
 
 ## `feature check`
 
@@ -524,6 +832,44 @@ gira goal status 521 --repo OWNER/app --json
 
 Documented in: `docs/goal-operating-model.md`, `docs-site/command-reference.md`
 
+## `guide`
+
+Show built-in quickstart, ticket, stats, agent, and capability guides.
+
+Discovery tier: `assist`.
+
+Compatibility aliases: `gira docs`.
+
+Usage:
+
+```bash
+gira guide [quickstart|ticket|stats|jira|agent|skill|concepts|capabilities]
+```
+
+Documented in: `README.md`, `docs-site/quickstart.md`, `docs-site/agent-operator-skill.md`
+
+## `init`
+
+Run one-command onboarding checks and emit a fail-closed next-step plan.
+
+Discovery tier: `managed_delivery`.
+
+Usage:
+
+```bash
+gira init --repo OWNER/REPO [--path .] [--config PATH] [--dry-run] [--json]
+```
+
+Flags:
+
+- `--repo`: Target GitHub repo in OWNER/REPO format.
+- `--path`: Local git workspace path to validate. Default: .
+- `--config`: Optional init profile schema path.
+- `--dry-run`: Emit the plan only; init is planning-only in this slice.
+- `--json`: Emit stable JSON report for automation.
+
+Documented in: `README.md`, `docs-site/quickstart.md`, `docs-site/global-config.md`
+
 ## `jira doctor`
 
 Diagnose Jira-primary provider compatibility without mutating Jira or GitHub.
@@ -722,6 +1068,39 @@ gira jira transition ABC-123 --repo OWNER/app --to done --dry-run
 ```
 
 Documented in: `README.md`, `docs/jira-primary-provider.md`, `docs-site/jira-primary-provider.md`
+
+## `mcp doctor`
+
+Diagnose local MCP GitHub authentication without mutation.
+
+Discovery tier: `supporting`.
+
+Usage:
+
+```bash
+gira mcp doctor [--repo OWNER/REPO] [--json]
+```
+
+Flags:
+
+- `--repo`: Target GitHub repo in OWNER/REPO format.
+- `--json`: Emit stable JSON output.
+
+Documented in: `docs/mcp-authentication-interface.md`, `docs-site/command-reference.md`
+
+## `mcp serve`
+
+Start the stdio JSON-RPC MCP server exposing Gira CLI parity and context tools.
+
+Discovery tier: `supporting`.
+
+Usage:
+
+```bash
+gira mcp serve
+```
+
+Documented in: `docs/mcp-read-only-surface.md`, `docs/mcp-agent-workflow-best-practices.md`, `docs-site/command-reference.md`
 
 ## `milestone assign`
 
@@ -922,6 +1301,29 @@ gira ops limit --repo OWNER/app --json
 ```
 
 Documented in: `docs/github-api-limits.md`, `docs/workflow-cost-profiles.md`, `docs/command-surface-boundary.md`, `docs-site/api-limits.md`, `docs-site/cost-profiles.md`, `docs-site/command-surface.md`, `docs-site/command-reference.md`
+
+## `ops sync`
+
+Sync Gira labels, milestones, and optionally bootstrap issues through gh.
+
+Discovery tier: `supporting`.
+
+Compatibility aliases: `gira sync`.
+
+Usage:
+
+```bash
+gira ops sync --repo OWNER/REPO [--dry-run] [--bootstrap-issues] [--policy-mode adopt|merge|enforce]
+```
+
+Flags:
+
+- `--repo`: Target GitHub repo in OWNER/REPO format.
+- `--dry-run`: Plan sync without creating or updating GitHub metadata.
+- `--bootstrap-issues`: Enable creation of default Gira bootstrap issues.
+- `--policy-mode`: Metadata policy mode: adopt, merge, or enforce.
+
+Documented in: `README.md`, `docs-site/quickstart.md`, `docs/global-config-registry.md`
 
 ## `pm accept`
 
@@ -1414,6 +1816,28 @@ gira ticket new --repo OWNER/app --title "TITLE" --body-file pm-task.md --type t
 
 Documented in: `docs/pm-skill.md`, `docs-site/command-reference.md`
 
+## `projects sync`
+
+Mirror configured repo issues into the existing workspace GitHub Project.
+
+Discovery tier: `managed_delivery`.
+
+Usage:
+
+```bash
+gira projects sync --dry-run|--apply [--config .gira/config.yaml] [--archive-closed] [--json]
+```
+
+Flags:
+
+- `--config`: Explicit workspace config path.
+- `--archive-closed`: Archive Project items whose backing issues are closed.
+- `--dry-run`: Preview Project item and status changes.
+- `--apply`: Apply Project item and status changes.
+- `--json`: Emit stable JSON output.
+
+Documented in: `README.md`, `docs/project-sync-capability-gating.md`, `docs-site/global-config.md`
+
 ## `queue handoff`
 
 Select or inspect an agent-ready workspace queue item and embed the worker-handoff/v1 payload.
@@ -1433,6 +1857,10 @@ Since: `v2.1.0`
 Flags:
 
 - `--config`: Explicit workspace config path. Defaults to global registry, then .gira/config.yaml.
+- `--cache-root`: Override the workspace status cache root.
+- `--cache-ttl`: Reuse recent per-repo status cache for this duration. Default: 5m.
+- `--max-concurrency`: Bound concurrent repo status fetches. Default: 4.
+- `--refresh`: Ignore cached status and fetch fresh data.
 - `--repo`: Narrow selection to one execution repo, or select the explicit ticket repo.
 - `--ticket`: Explicit ticket number. Without it, handoff uses queue next selection.
 - `--role`: Handoff role: planner, implementer, or reviewer. Default: implementer.
@@ -1467,6 +1895,10 @@ Since: `v2.1.0`
 Flags:
 
 - `--config`: Explicit workspace config path. Defaults to global registry, then .gira/config.yaml.
+- `--cache-root`: Override the workspace status cache root.
+- `--cache-ttl`: Reuse recent per-repo status cache for this duration. Default: 5m.
+- `--max-concurrency`: Bound concurrent repo status fetches. Default: 4.
+- `--refresh`: Ignore cached status and fetch fresh data.
 - `--repo`: Narrow queue items to one or more execution repos.
 - `--queue`: Filter by queue alias: ready, review, finish, blocked, failed, or human.
 - `--limit`: Maximum queue items to print. Default: all.
@@ -1500,6 +1932,10 @@ Since: `v2.1.0`
 Flags:
 
 - `--config`: Explicit workspace config path. Defaults to global registry, then .gira/config.yaml.
+- `--cache-root`: Override the workspace status cache root.
+- `--cache-ttl`: Reuse recent per-repo status cache for this duration. Default: 5m.
+- `--max-concurrency`: Bound concurrent repo status fetches. Default: 4.
+- `--refresh`: Ignore cached status and fetch fresh data.
 - `--repo`: Narrow selection to one or more execution repos.
 - `--role`: Handoff role: planner, implementer, or reviewer. Default: implementer.
 - `--profile`: Handoff profile: default or python. Default: default.
@@ -1533,6 +1969,10 @@ Since: `v2.1.0`
 Flags:
 
 - `--config`: Explicit workspace config path. Defaults to global registry, then .gira/config.yaml.
+- `--cache-root`: Override the workspace status cache root.
+- `--cache-ttl`: Reuse recent per-repo status cache for this duration. Default: 5m.
+- `--max-concurrency`: Bound concurrent repo status fetches. Default: 4.
+- `--refresh`: Ignore cached status and fetch fresh data.
 - `--repo`: Narrow selection to one execution repo, or select the explicit ticket repo.
 - `--ticket`: Explicit ticket number. Without it, take uses queue next selection.
 - `--role`: Handoff role: planner, implementer, or reviewer. Default: implementer.
@@ -1555,6 +1995,72 @@ gira queue take --dry-run --json
 ```
 
 Documented in: `docs/workspace.md`, `docs/agent-handoff-queue.md`, `docs-site/agent-handoff-queue.md`, `docs-site/command-reference.md`
+
+## `release readiness`
+
+Report release readiness across approvals, checks, blockers, and must-fix labels.
+
+Discovery tier: `assist`.
+
+Usage:
+
+```bash
+gira release readiness --repo OWNER/REPO [--json]
+```
+
+Flags:
+
+- `--repo`: Target GitHub repo in OWNER/REPO format.
+- `--json`: Emit stable JSON summary.
+
+Documented in: `README.md`, `docs/v2-release-readiness.md`, `docs-site/sprint-release.md`
+
+## `repo migrate`
+
+Import repo-local contract metadata into the global registry.
+
+Discovery tier: `managed_delivery`.
+
+Usage:
+
+```bash
+gira repo migrate [--repo OWNER/REPO] [--path PATH] --dry-run|--apply [--config-root PATH] [--overwrite] [--json]
+```
+
+Flags:
+
+- `--repo`: Target GitHub repo in OWNER/REPO format.
+- `--path`: Local checkout path to validate and record.
+- `--config-root`: Override global config root.
+- `--overwrite`: Replace a conflicting existing registry entry.
+- `--dry-run`: Preview without writing files.
+- `--apply`: Write the registry entry.
+- `--json`: Emit stable JSON output.
+
+Documented in: `docs/global-config-registry.md`, `docs-site/global-config.md`
+
+## `repo register`
+
+Register a GitHub repository and optional checkout path in the global registry.
+
+Discovery tier: `managed_delivery`.
+
+Usage:
+
+```bash
+gira repo register OWNER/REPO [--path PATH] --dry-run|--apply [--config-root PATH] [--overwrite] [--json]
+```
+
+Flags:
+
+- `--path`: Local checkout path to validate and record.
+- `--config-root`: Override global config root.
+- `--overwrite`: Replace a conflicting existing registry entry.
+- `--dry-run`: Preview without writing files.
+- `--apply`: Write the registry entry.
+- `--json`: Emit stable JSON output.
+
+Documented in: `docs/global-config-registry.md`, `docs-site/global-config.md`
 
 ## `report backlog-health`
 
@@ -1931,6 +2437,84 @@ gira report weekly --repo OWNER/app --format bundle --output out/weekly
 
 Documented in: `README.md`, `docs-site/command-reference.md`
 
+## `run collect`
+
+Print the selected local run result file.
+
+Discovery tier: `supporting`.
+
+Usage:
+
+```bash
+gira run collect --latest|--id RUN_ID [--ticket N] [--repo OWNER/REPO] [--state-root PATH] [--json]
+```
+
+Flags:
+
+- `--latest`: Select the newest matching local run.
+- `--id`: Select a run id.
+- `--ticket`: Filter by ticket number.
+- `--repo`: Target GitHub repo in OWNER/REPO format.
+- `--state-root`: Override private local Gira state root.
+- `--json`: Emit stable JSON output.
+
+Documented in: `docs/local-runtime-projection-storage.md`, `docs-site/command-reference.md`
+
+## `run start`
+
+Store a ticket handoff prompt and prepared Codex command in private local state.
+
+Discovery tier: `supporting`.
+
+Usage:
+
+```bash
+gira run start [TICKET] --dry-run|--apply [--repo OWNER/REPO] [--role implementer] [--profile default] [--context TEXT|--context-file PATH|-] [--name NAME] [--state-root PATH] [--workdir PATH] [--exec] [--json]
+```
+
+Flags:
+
+- `--repo`: Target GitHub repo in OWNER/REPO format.
+- `--ticket`: Ticket number. Can also be numeric positional.
+- `--issue`: Compatibility alias for --ticket on start.
+- `--role`: Ticket handoff role: planner, implementer, or reviewer.
+- `--profile`: Ticket handoff profile: default or python.
+- `--context`: Small operator note to include in the private run prompt.
+- `--context-file`: Read a small operator note from file, or - for stdin.
+- `--name`: Optional human-readable local run name.
+- `--id`: Optional custom run id.
+- `--state-root`: Override private local Gira state root.
+- `--workdir`: Codex working directory. Default: current directory.
+- `--exec`: Start Codex in the background after writing the manifest.
+- `--dry-run`: Preview without writing local run files.
+- `--apply`: Write private local run files.
+- `--json`: Emit stable JSON output.
+
+Documented in: `docs/local-runtime-projection-storage.md`, `docs-site/command-reference.md`
+
+## `run status`
+
+Show the selected local run manifest.
+
+Discovery tier: `supporting`.
+
+Usage:
+
+```bash
+gira run status --latest|--id RUN_ID [--ticket N] [--repo OWNER/REPO] [--state-root PATH] [--json]
+```
+
+Flags:
+
+- `--latest`: Select the newest matching local run.
+- `--id`: Select a run id.
+- `--ticket`: Filter by ticket number.
+- `--repo`: Target GitHub repo in OWNER/REPO format.
+- `--state-root`: Override private local Gira state root.
+- `--json`: Emit stable JSON output.
+
+Documented in: `docs/local-runtime-projection-storage.md`, `docs-site/command-reference.md`
+
 ## `setup global`
 
 Create or update the OS-user global config, workspace registry, and repo registry.
@@ -1948,8 +2532,22 @@ Since: `v1.7.0`
 Flags:
 
 - `--repo`: Initial execution repo.
+- `--path`: Local checkout path to validate and record. Default: .
+- `--config-root`: Override global config root.
+- `--workspace`: Global workspace name. Default: personal.
+- `--owner`: Workspace or default owner.
 - `--inbox-repo`: Backlog/intake repo for unassigned work.
+- `--project-owner`: GitHub Projects v2 owner.
+- `--project-title`: GitHub Projects v2 title.
+- `--project-number`: GitHub Projects v2 number for disambiguation.
 - `--mode`: Use global-only or hybrid repo-local contract mode.
+- `--agent`: Default coding agent name.
+- `--assignee`: Default assignee login.
+- `--agent-label`: Preferred agent label. Repeatable or comma-separated.
+- `--overwrite`: Replace existing setup files with different content.
+- `--dry-run`: Preview without writing files.
+- `--apply`: Write setup files.
+- `--json`: Emit stable JSON output.
 
 Examples:
 
@@ -1960,6 +2558,99 @@ gira setup global --repo OWNER/app --path . --workspace personal --inbox-repo OW
 ```
 
 Documented in: `README.md`, `docs/global-config-registry.md`, `docs-site/global-config.md`, `docs/workspace.md`
+
+## `sprint close`
+
+Close a sprint, record completed issues, and choose spillover disposition.
+
+Discovery tier: `managed_delivery`.
+
+Usage:
+
+```bash
+gira sprint close --repo OWNER/REPO --iteration ID --completed 1,2 --spillover-disposition carry|drop --rollover-reason TEXT --dry-run|--apply [--json]
+```
+
+Flags:
+
+- `--repo`: Target GitHub repo in OWNER/REPO format.
+- `--iteration`: Sprint iteration identifier.
+- `--completed`: Comma-separated issue numbers completed in the sprint.
+- `--spillover-disposition`: Carry or drop incomplete work.
+- `--rollover-reason`: Durable reason for carried or dropped work.
+- `--dry-run`: Preview without mutation.
+- `--apply`: Close the sprint iteration.
+- `--json`: Emit stable JSON output.
+
+Documented in: `docs-site/sprint-release.md`, `docs-site/command-reference.md`
+
+## `sprint plan`
+
+Plan a sprint iteration assignment from explicit issue numbers and capacity.
+
+Discovery tier: `managed_delivery`.
+
+Usage:
+
+```bash
+gira sprint plan --repo OWNER/REPO --iteration ID --capacity N --issues 1,2,3 --dry-run|--apply [--json]
+```
+
+Flags:
+
+- `--repo`: Target GitHub repo in OWNER/REPO format.
+- `--iteration`: Sprint iteration identifier.
+- `--capacity`: Sprint capacity in issues or points.
+- `--issues`: Comma-separated issue numbers.
+- `--dry-run`: Preview without mutation.
+- `--apply`: Apply the sprint assignment.
+- `--json`: Emit stable JSON output.
+
+Documented in: `docs-site/sprint-release.md`, `docs-site/command-reference.md`
+
+## `sprint rollover`
+
+Roll incomplete sprint work into a follow-up milestone.
+
+Discovery tier: `managed_delivery`.
+
+Usage:
+
+```bash
+gira sprint rollover --repo OWNER/REPO [--to MILESTONE] --dry-run|--apply [--json]
+```
+
+Flags:
+
+- `--repo`: Target GitHub repo in OWNER/REPO format.
+- `--to`: Target milestone for rolled-over work.
+- `--dry-run`: Preview without mutation.
+- `--apply`: Apply the rollover.
+- `--json`: Emit stable JSON output.
+
+Documented in: `docs-site/sprint-release.md`, `docs-site/command-reference.md`
+
+## `sprint start`
+
+Start a planned sprint iteration and mark it active.
+
+Discovery tier: `managed_delivery`.
+
+Usage:
+
+```bash
+gira sprint start --repo OWNER/REPO --iteration ID --dry-run|--apply [--json]
+```
+
+Flags:
+
+- `--repo`: Target GitHub repo in OWNER/REPO format.
+- `--iteration`: Sprint iteration identifier.
+- `--dry-run`: Preview without mutation.
+- `--apply`: Start the sprint iteration.
+- `--json`: Emit stable JSON output.
+
+Documented in: `docs-site/sprint-release.md`, `docs-site/command-reference.md`
 
 ## `stats pulse`
 
@@ -2052,6 +2743,31 @@ gira stats workspace --since 90d
 
 Documented in: `docs/closure-funnel-stats.md`, `docs-site/closure-funnel-stats.md`
 
+## `status`
+
+Show a compact read-only status summary from GitHub issues and milestones.
+
+Discovery tier: `assist`.
+
+Usage:
+
+```bash
+gira status [--repo OWNER/REPO] [--json] [--stale-days N]
+```
+
+Flags:
+
+- `--repo`: Target GitHub repo. Defaults to .gira config or git origin.
+- `--all`: Summarize all execution repos from workspace config.
+- `--owner`: Discover repositories owned by a user or organization.
+- `--config`: Workspace config path for --all.
+- `--limit`: Maximum repositories to inspect for --owner.
+- `--include-archived`: Include archived repositories in --owner discovery.
+- `--json`: Emit stable JSON for automation.
+- `--stale-days`: Days since update before open issues count as stale.
+
+Documented in: `README.md`, `docs-site/quickstart.md`, `docs-site/command-reference.md`
+
 ## `ticket checks`
 
 Show linked PR checks, review blockers, and next action.
@@ -2065,6 +2781,14 @@ gira ticket checks [TICKET] [--repo OWNER/REPO] [--detail] [--json]
 ```
 
 Since: `v1.0.0`
+
+Flags:
+
+- `--repo`: Target GitHub repo in OWNER/REPO format.
+- `--ticket`: Ticket number. Can also be numeric positional.
+- `--issue`: Compatibility alias for --ticket.
+- `--detail`: Show the Actions run, attempt, and current or failed step.
+- `--json`: Emit stable JSON output.
 
 Examples:
 
@@ -2091,13 +2815,14 @@ Discovery tier: `managed_delivery`.
 Usage:
 
 ```bash
-gira ticket finish [TICKET] --dry-run|--apply [--repo OWNER/REPO] [--expect-head FULL_SHA] [--sync-local] [--cleanup-local] [--allow-no-checks]
+gira ticket finish [TICKET] --dry-run|--apply [--repo OWNER/REPO] [--wait 0s] [--expect-head FULL_SHA] [--sync-local] [--cleanup-local] [--allow-no-checks]
 ```
 
 Since: `v1.0.0`
 
 Flags:
 
+- `--wait`: Wait up to this duration for pending checks before evaluating finish gates.
 - `--expect-head`: Require this full 40-character PR head SHA through refresh, merge, and native reconciliation; this pins the head, not the base.
 - `--sync-local`: Opt in to syncing the local PR base branch after finish.
 - `--cleanup-local`: Opt in to post-merge local cleanup: remove the clean linked ticket worktree, delete the merged ticket branch, and fast-forward the base ref without checkout. Refuses dirty, unmerged, or non-fast-forward states without forcing.
@@ -2171,6 +2896,30 @@ gira ticket handoff reviewer --json
 ```
 
 Documented in: `docs-site/ticket-workflow.md`, `docs-site/command-reference.md`, `docs/dogfood.md`
+
+## `ticket list`
+
+List tickets with state, label, assignee, and milestone filters.
+
+Discovery tier: `managed_delivery`.
+
+Usage:
+
+```bash
+gira ticket list [--repo OWNER/REPO] [--state open|closed|all] [--label LABEL] [--assignee LOGIN] [--milestone TITLE] [--limit N] [--json]
+```
+
+Flags:
+
+- `--repo`: Target GitHub repo in OWNER/REPO format.
+- `--state`: Ticket state filter: open, closed, or all.
+- `--label`: Label filter. Repeatable or comma-separated.
+- `--assignee`: Assignee login.
+- `--milestone`: Milestone title.
+- `--limit`: Maximum tickets to list.
+- `--json`: Emit stable JSON output.
+
+Documented in: `README.md`, `docs-site/ticket-workflow.md`
 
 ## `ticket new`
 
@@ -2654,6 +3403,16 @@ gira ticket wait [TICKET] [--repo OWNER/REPO] [--timeout 5m] [--interval 5s] [--
 
 Since: `v1.0.0`
 
+Flags:
+
+- `--repo`: Target GitHub repo in OWNER/REPO format.
+- `--ticket`: Ticket number. Can also be numeric positional.
+- `--issue`: Compatibility alias for --ticket.
+- `--timeout`: Pending-check wait timeout. Default: 5m.
+- `--interval`: Pending-check poll interval. Default: 5s.
+- `--detail`: Show the Actions run, attempt, and current or failed step.
+- `--json`: Emit stable JSON output.
+
 Examples:
 
 - Wait for CI
@@ -2669,6 +3428,240 @@ gira ticket wait --detail --timeout 5m
 ```
 
 Documented in: `README.md`, `docs-site/ticket-workflow.md`, `docs/dogfood.md`
+
+## `upgrade`
+
+Check the latest release and print safe upgrade instructions for the installed channel.
+
+Discovery tier: `supporting`.
+
+Compatibility aliases: `gira update`.
+
+Usage:
+
+```bash
+gira upgrade [--channel auto|install.sh|uv|pipx|pip|homebrew|npm|bun|go|unknown] [--notify-once] [--json]
+```
+
+Flags:
+
+- `--channel`: Installed channel to use for the next-step command.
+- `--notify-once`: Emit a local once-per-version update notice when a newer release exists.
+- `--json`: Emit stable JSON upgrade info.
+
+Documented in: `README.md`, `docs-site/install.md`
+
+## `version`
+
+Show the Gira build version.
+
+Discovery tier: `supporting`.
+
+Usage:
+
+```bash
+gira version [--json]
+```
+
+Flags:
+
+- `--json`: Emit stable JSON version info.
+
+Documented in: `README.md`, `docs-site/install.md`
+
+## `work pr`
+
+Validate or create a linked PR with Closes #N and update review status.
+
+Discovery tier: `compatibility`.
+
+Usage:
+
+```bash
+gira work pr --repo OWNER/REPO --issue N --dry-run|--apply [--draft] [--title TITLE] [--body TEXT|--body-file PATH|-] [--json]
+```
+
+Flags:
+
+- `--repo`: Target GitHub repo in OWNER/REPO format.
+- `--issue`: Issue number.
+- `--draft`: Create or keep the PR as draft.
+- `--title`: Final PR title.
+- `--body`: Final PR body.
+- `--body-file`: Read the final PR body from file, or - for stdin.
+- `--dry-run`: Preview without mutation.
+- `--apply`: Create or update the linked PR.
+- `--json`: Emit stable JSON output.
+
+Documented in: `docs-site/ticket-workflow.md`, `docs/cli-mcp-workflow-parity.md`
+
+## `work start`
+
+Verify a ready issue, then create or explicitly bind its branch and move to in-progress.
+
+Discovery tier: `compatibility`.
+
+Usage:
+
+```bash
+gira work start --repo OWNER/REPO --issue N --branch auto|new|current|NAME --dry-run|--apply [--json]
+```
+
+Flags:
+
+- `--repo`: Target GitHub repo in OWNER/REPO format.
+- `--issue`: Issue number.
+- `--branch`: Branch selection: auto, new, current, or NAME.
+- `--create`: Create the policy-suggested work branch.
+- `--current`: Bind the current work branch.
+- `--adopt`: Bind an existing local or origin work branch.
+- `--dry-run`: Preview without mutation.
+- `--apply`: Apply branch and status changes.
+- `--json`: Emit stable JSON output.
+
+Documented in: `docs-site/ticket-workflow.md`, `docs/cli-mcp-workflow-parity.md`
+
+## `work status`
+
+Report issue status, linked PR blockers, and next action.
+
+Discovery tier: `compatibility`.
+
+Usage:
+
+```bash
+gira work status --repo OWNER/REPO --issue N [--json]
+```
+
+Flags:
+
+- `--repo`: Target GitHub repo in OWNER/REPO format.
+- `--issue`: Issue number.
+- `--json`: Emit stable JSON output.
+
+Documented in: `docs-site/ticket-workflow.md`, `docs/cli-mcp-workflow-parity.md`
+
+## `workspace backlog`
+
+List inbox tickets and repo issues together. Alias: workspace list.
+
+Discovery tier: `managed_delivery`.
+
+Compatibility aliases: `gira workspace list`.
+
+Usage:
+
+```bash
+gira workspace backlog [--config .gira/config.yaml] [--repo OWNER/REPO] [--limit N] [--cache-ttl 5m] [--refresh] [--json]
+```
+
+Flags:
+
+- `--config`: Explicit workspace config path.
+- `--repo`: Narrow to execution repos.
+- `--limit`: Maximum execution repos to inspect.
+- `--active-only`: Show only repositories with open work or an active milestone.
+- `--max-concurrency`: Bound concurrent repo status fetches. Default: 4.
+- `--cache-root`: Override the workspace status cache root.
+- `--cache-ttl`: Reuse recent per-repo status cache.
+- `--refresh`: Ignore cached status and fetch fresh data.
+- `--json`: Emit stable JSON output.
+
+Documented in: `docs/workspace.md`, `docs-site/workspace.md`
+
+## `workspace capability`
+
+Check inbox and execution repo read/write permissions.
+
+Discovery tier: `managed_delivery`.
+
+Usage:
+
+```bash
+gira workspace capability [--config .gira/config.yaml] [--json]
+```
+
+Flags:
+
+- `--config`: Explicit workspace config path.
+- `--json`: Emit stable JSON output.
+
+Documented in: `docs/workspace.md`, `docs-site/workspace.md`
+
+## `workspace init`
+
+Create a workspace contract for personal or repo-bound backlog use.
+
+Discovery tier: `managed_delivery`.
+
+Usage:
+
+```bash
+gira workspace init --inbox-repo OWNER/REPO [--repo OWNER/REPO] [--scope repo|global] [--merge] --dry-run|--apply [--path .] [--config-root PATH] [--json]
+```
+
+Flags:
+
+- `--inbox-repo`: Backlog/intake repo in OWNER/REPO format.
+- `--repo`: Initial execution repo.
+- `--scope`: Workspace config scope: repo or global.
+- `--name`: Workspace name.
+- `--owner`: Workspace owner.
+- `--project-owner`: GitHub Projects v2 owner.
+- `--project-title`: GitHub Projects v2 title.
+- `--project-number`: GitHub Projects v2 number.
+- `--merge`: Merge workspace fields into an existing repo-local config.
+- `--overwrite`: Replace existing workspace files with different content.
+- `--path`: Local checkout path for repo-scoped config. Default: .
+- `--config-root`: Override global config root.
+- `--dry-run`: Preview without mutation.
+- `--apply`: Write the workspace contract.
+- `--json`: Emit stable JSON output.
+
+Documented in: `docs/workspace.md`, `docs-site/workspace.md`, `docs-site/global-config.md`
+
+## `workspace project adopt`
+
+Register an existing profile or organization GitHub Project in workspace.project.
+
+Discovery tier: `managed_delivery`.
+
+Usage:
+
+```bash
+gira workspace project adopt --owner OWNER (--title TITLE | --number N) --dry-run|--apply [--config .gira/config.yaml] [--json]
+```
+
+Flags:
+
+- `--owner`: GitHub Project owner.
+- `--title`: GitHub Project title.
+- `--number`: GitHub Project number.
+- `--config`: Explicit workspace config path.
+- `--dry-run`: Plan Project adoption without mutation.
+- `--apply`: Apply Project adoption.
+- `--json`: Emit stable JSON output.
+
+Documented in: `docs/workspace.md`, `docs-site/workspace.md`
+
+## `workspace project plan`
+
+Inspect repository Project visibility without mutation.
+
+Discovery tier: `managed_delivery`.
+
+Usage:
+
+```bash
+gira workspace project plan [--config .gira/config.yaml] [--json]
+```
+
+Flags:
+
+- `--config`: Explicit workspace config path.
+- `--json`: Emit stable JSON output.
+
+Documented in: `docs/workspace.md`, `docs-site/workspace.md`
 
 ## `workspace repos sync`
 
@@ -2717,12 +3710,13 @@ Since: `v1.0.0`
 Flags:
 
 - `--config`: Explicit workspace config path. Defaults to global registry, then .gira/config.yaml.
+- `--cache-root`: Override the workspace status cache root.
+- `--cache-ttl`: Reuse recent per-repo status cache for this duration. Default: 5m.
+- `--max-concurrency`: Bound concurrent repo status fetches. Default: 4.
+- `--refresh`: Ignore cached status and fetch fresh data.
 - `--repo`: Narrow status to one or more execution repos.
 - `--limit`: Inspect only the first N selected execution repos.
 - `--active-only`: Show only execution repos with open work or an active milestone.
-- `--max-concurrency`: Bound concurrent repo status fetches. Default: 4.
-- `--cache-ttl`: Reuse recent per-repo status cache for this duration. Default: 5m.
-- `--refresh`: Ignore cached status and fetch fresh data.
 - `--json`: Emit stable JSON.
 
 Examples:
@@ -2740,4 +3734,93 @@ gira workspace status --limit 10 --active-only
 ```
 
 Documented in: `README.md`, `docs/workspace.md`, `docs-site/global-config.md`
+
+## `workspace sync`
+
+Sync Gira metadata across inbox and execution repos.
+
+Discovery tier: `managed_delivery`.
+
+Usage:
+
+```bash
+gira workspace sync --dry-run|--apply [--config .gira/config.yaml] [--bootstrap-issues] [--json]
+```
+
+Flags:
+
+- `--config`: Explicit workspace config path.
+- `--bootstrap-issues`: Enable creation of default Gira bootstrap issues.
+- `--dry-run`: Plan sync without creating or updating GitHub metadata.
+- `--apply`: Apply the sync.
+- `--json`: Emit stable JSON output.
+
+Documented in: `docs/workspace.md`, `docs-site/workspace.md`
+
+## `workspace ticket new`
+
+Create a repo-agnostic inbox ticket and optionally route it to a repo.
+
+Discovery tier: `managed_delivery`.
+
+Usage:
+
+```bash
+gira workspace ticket new "Title" [--title TITLE] [--body TEXT|--body-file PATH|-] [--repo OWNER/REPO --dry-run|--apply] [--config .gira/config.yaml] [--json]
+```
+
+Flags:
+
+- `--title`: Ticket title. Can also be a positional title.
+- `--body`: Ticket body text.
+- `--body-file`: Read the ticket body from file, or - for stdin.
+- `--repo`: Target execution repo for routing.
+- `--dry-run`: Preview without mutation.
+- `--apply`: Create the inbox ticket and apply routing.
+- `--config`: Explicit workspace config path.
+- `--json`: Emit stable JSON output.
+
+Documented in: `docs/workspace.md`, `docs-site/workspace.md`
+
+## `workspace ticket route`
+
+Route an inbox ticket to an execution repository.
+
+Discovery tier: `managed_delivery`.
+
+Usage:
+
+```bash
+gira workspace ticket route --ticket N --repo OWNER/REPO --dry-run|--apply [--config .gira/config.yaml] [--json]
+```
+
+Flags:
+
+- `--ticket`: Inbox ticket number.
+- `--repo`: Target execution repo in OWNER/REPO format.
+- `--dry-run`: Preview without mutation.
+- `--apply`: Apply routing.
+- `--config`: Explicit workspace config path.
+- `--json`: Emit stable JSON output.
+
+Documented in: `docs/workspace.md`, `docs-site/workspace.md`
+
+## `workspace validate`
+
+Validate inbox backlog routing readiness without mutation.
+
+Discovery tier: `managed_delivery`.
+
+Usage:
+
+```bash
+gira workspace validate [--config .gira/config.yaml] [--json]
+```
+
+Flags:
+
+- `--config`: Explicit workspace config path.
+- `--json`: Emit stable JSON output.
+
+Documented in: `docs/workspace.md`, `docs-site/workspace.md`
 

@@ -69,6 +69,68 @@ func TestCommandReferenceDocsSiteIsGeneratedFromRegistry(t *testing.T) {
 	}
 }
 
+func TestCoreCommandSpecsCoverPublicRootHelpCommands(t *testing.T) {
+	public := []string{
+		"guide", "status", "report", "stats", "release", "config", "init", "adopt",
+		"ticket", "new", "start", "workspace", "projects", "repo", "feature",
+		"milestone", "sprint", "dispatch", "goal", "queue", "pm", "mcp", "setup",
+		"run", "epic", "upgrade", "cache", "completion", "version", "audit", "ops",
+		"work", "dev",
+	}
+	aliasTargets := map[string]string{"new": "ticket new", "start": "ticket start"}
+	for _, name := range public {
+		if target, ok := aliasTargets[name]; ok {
+			spec, found := FindCommandSpec(strings.Split(target, " ")...)
+			if !found || !containsString(spec.Adapter.Aliases, "gira "+name) {
+				t.Fatalf("public command %q has no registry spec or compatibility alias", name)
+			}
+			continue
+		}
+		found := false
+		for _, spec := range CoreCommandSpecs() {
+			if len(spec.Path) > 0 && spec.Path[0] == name {
+				found = true
+				break
+			}
+		}
+		if !found {
+			t.Fatalf("public root-help command %q has no registry spec", name)
+		}
+	}
+	expectedTiers := map[string]CommandTier{
+		"guide":    CommandTierAssist,
+		"init":     CommandTierManagedDelivery,
+		"adopt":    CommandTierManagedDelivery,
+		"projects": CommandTierManagedDelivery,
+		"repo":     CommandTierManagedDelivery,
+		"sprint":   CommandTierManagedDelivery,
+		"work":     CommandTierCompatibility,
+		"dev":      CommandTierCompatibility,
+	}
+	for name, want := range expectedTiers {
+		for _, spec := range CoreCommandSpecs() {
+			if len(spec.Path) == 0 || spec.Path[0] != name {
+				continue
+			}
+			if spec.Tier != want {
+				t.Fatalf("public command %q tier = %q, want %q", name, spec.Tier, want)
+			}
+			break
+		}
+	}
+	aliases := map[string]string{
+		"guide":    "gira docs",
+		"upgrade":  "gira update",
+		"ops sync": "gira sync",
+	}
+	for path, alias := range aliases {
+		spec, found := FindCommandSpec(strings.Split(path, " ")...)
+		if !found || !containsString(spec.Adapter.Aliases, alias) {
+			t.Fatalf("public command %q must record alias %q", path, alias)
+		}
+	}
+}
+
 func TestCommandCapabilitiesCoverAdapterClasses(t *testing.T) {
 	report := BuildCommandCapabilityReport(CoreCommandSpecs())
 	if report.SchemaVersion != CommandCapabilitySchemaVersion {

@@ -31,7 +31,11 @@ workspace:
 `workspace.inbox_repo` is required. It may be a private personal repo if the backlog should not appear inside any execution repo. `workspace.repos` is the explicit allowlist of repositories that can receive routed execution issues.
 
 For multi-repo global operation, prefer a dedicated backlog repo such as
-`OWNER/backlog`. Using the same repo for `inbox_repo` and `repos` is fine for a
+`OWNER/backlog`. `backlog` is an example name: `workspace init` verifies that
+every configured inbox and execution repository exists before writing config, so
+create the repository first or use one that already exists. `INBOX_REPO` in
+adopt output is likewise a placeholder to replace with a real repository.
+Using the same repo for `inbox_repo` and `repos` is fine for a
 small single-repo setup, but it mixes untriaged intake with product execution
 issues.
 

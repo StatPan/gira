@@ -33,8 +33,8 @@ func TestAgentContextBudgetBaseline(t *testing.T) {
 		{
 			Name:      "operator_skill",
 			Content:   readAgentContextBudgetDocument(t, "docs", "skills", "gira-agent-operator.md"),
-			MaxBytes:  13920,
-			MaxTokens: 3545,
+			MaxBytes:  14250,
+			MaxTokens: 3650,
 		},
 		{
 			Name:      "pm_skill",

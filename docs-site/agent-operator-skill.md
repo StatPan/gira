@@ -33,7 +33,7 @@ The command entries below are generated from the registry; the exhaustive
 - `gira ticket pr [TICKET] --dry-run|--apply [--repo OWNER/REPO] [--draft] [--title TITLE] [--body TEXT|--body-file PATH|-]`: Create or validate a linked PR with required issue closing text.
 - `gira ticket checks [TICKET] [--repo OWNER/REPO] [--detail] [--json]`: Show linked PR checks, review blockers, and next action.
 - `gira ticket wait [TICKET] [--repo OWNER/REPO] [--timeout 5m] [--interval 5s] [--detail] [--json]`: Wait for pending linked PR checks without merging.
-- `gira ticket finish [TICKET] --dry-run|--apply [--repo OWNER/REPO] [--expect-head FULL_SHA] [--sync-local] [--cleanup-local] [--allow-no-checks]`: Merge when allowed; draft needs preview; zero checks OK if none required; cleanup opt-in.
+- `gira ticket finish [TICKET] --dry-run|--apply [--repo OWNER/REPO] [--wait 0s] [--expect-head FULL_SHA] [--sync-local] [--cleanup-local] [--allow-no-checks]`: Merge when allowed; draft needs preview; zero checks OK if none required; cleanup opt-in.
 - `gira ticket status [TICKET] [--repo OWNER/REPO] [--json|--html --output PATH]`: Report ticket status, linked PR blockers, and next action.
 - `gira dispatch goal [GOAL] [--repo OWNER/REPO] [--role implementer] [--profile default] [--json|--compact-json|--prompt]`: Build an official dispatch packet from a goal issue, goal handoff, and next safe child ticket worker handoff.
 

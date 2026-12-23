@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -655,6 +656,12 @@ func StartWorkWithOptions(repo RepoRef, issueNumber int, options WorkStartOption
 		if err := validateAdoptedWorkBranch(branch, base.BaseBranch, runner, false); err != nil {
 			return result, err
 		}
+		if selection == "auto" {
+			if other, ok := issueNumberFromWorkBranch(branch); ok && other != issueNumber {
+				result.NextStep = fmt.Sprintf("switch to the base branch %s, or pass --branch new (or --current) to bind deliberately, then rerun `gira ticket start %d --apply`", base.BaseBranch, issueNumber)
+				return result, fmt.Errorf("current branch %q belongs to ticket #%d; switch to the base branch %s or pass --branch new (or --current to bind this branch explicitly)", branch, other, base.BaseBranch)
+			}
+		}
 		result.Branch = branch
 		result.BranchStrategy = strategy
 		result.BranchSelection = selection
@@ -830,6 +837,39 @@ func currentWorkBranchOptional(runner CommandRunner) (string, error) {
 		return "", fmt.Errorf("read current work branch: %w", err)
 	}
 	return strings.TrimSpace(string(output)), nil
+}
+
+// issueNumberFromWorkBranch extracts the issue number from generated work
+// branch names such as issue-42-title or issue/42-title.
+func issueNumberFromWorkBranch(branch string) (int, bool) {
+	branch = strings.TrimSpace(branch)
+	var rest string
+	switch {
+	case strings.HasPrefix(branch, "issue/"):
+		rest = strings.TrimPrefix(branch, "issue/")
+	case strings.HasPrefix(branch, "issue-"):
+		rest = strings.TrimPrefix(branch, "issue-")
+	default:
+		return 0, false
+	}
+	end := strings.IndexFunc(rest, func(r rune) bool { return r < '0' || r > '9' })
+	digits := rest
+	if end >= 0 {
+		digits = rest[:end]
+		switch rest[end] {
+		case '-', '/':
+		default:
+			return 0, false
+		}
+	}
+	if digits == "" {
+		return 0, false
+	}
+	number, err := strconv.Atoi(digits)
+	if err != nil || number <= 0 {
+		return 0, false
+	}
+	return number, true
 }
 
 func currentWorkBranch(runner CommandRunner) (string, error) {

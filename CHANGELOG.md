@@ -6,6 +6,19 @@ Gira uses SemVer tags. The bump rule is in `docs/release-distribution.md` ("Vers
 
 ## Unreleased
 
+Fixed:
+
+- `ticket new --start` preflights the worktree before creating the issue, so a
+  dirty checkout fails without a partial ticket, and a start failure after
+  creation names the created issue and the `gira ticket start N` recovery.
+  `ticket start` refuses to auto-bind a checked-out `issue-N` branch that
+  belongs to another ticket; `--branch new` or `--current` remain explicit
+  choices. `doctor` passes onboarding readiness when a managed repository has
+  closed work but no open issues, while a repository with neither still fails.
+  `workspace init` verifies that the inbox and target repositories exist, and
+  `adopt repo` uses an explicit `INBOX_REPO` workspace placeholder instead of
+  naming a fixed nonexistent repository (#1050).
+
 Added:
 
 - First-run guidance now follows an order that does not stall: the quickstart

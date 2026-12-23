@@ -1504,6 +1504,10 @@ var newWorkspaceInitReport = func(input gira.WorkspaceInitInput) (gira.Workspace
 	return gira.BuildWorkspaceInitReport(input)
 }
 
+var validateWorkspaceInitRepos = func(inbox string, repos []string) error {
+	return gira.ValidateWorkspaceInitRepos(inbox, repos, gira.ExecCommandRunner{})
+}
+
 var newWorkspaceCapabilityReport = func(configPath string) (gira.WorkspaceCapabilityReport, error) {
 	resolved, err := gira.ResolveWorkspaceConfig(configPath)
 	if err != nil {
@@ -9484,6 +9488,10 @@ func runWorkspaceInit(args []string, stdout io.Writer, stderr io.Writer) int {
 		fmt.Fprint(stderr, "--inbox-repo is required\n\n")
 		fmt.Fprint(stderr, workspaceHelp)
 		return 2
+	}
+	if err := validateWorkspaceInitRepos(*inboxRepo, repos); err != nil {
+		fmt.Fprintf(stderr, "%v\n", err)
+		return 1
 	}
 	report, err := newWorkspaceInitReport(gira.WorkspaceInitInput{Name: *name, Owner: *owner, InboxRepo: *inboxRepo, Repos: repos, ProjectOwner: *projectOwner, ProjectTitle: *projectTitle, ProjectNumber: *projectNumber, Scope: *scope, ConfigRoot: *configRoot, Path: *pathValue, Merge: *merge, Overwrite: *overwrite, DryRun: *dryRun, Apply: *apply})
 	if err != nil {

@@ -1,6 +1,7 @@
 package gira
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -317,5 +318,28 @@ func TestBuildWorkspaceInitReportValidatesRepoAllowlist(t *testing.T) {
 	_, err := BuildWorkspaceInitReport(WorkspaceInitInput{InboxRepo: "StatPan/gira", Repos: []string{"StatPan/gira", "StatPan/gira"}, DryRun: true})
 	if err == nil || !strings.Contains(err.Error(), "duplicate") {
 		t.Fatalf("expected duplicate repo error, got %v", err)
+	}
+}
+
+func TestValidateWorkspaceInitRepos(t *testing.T) {
+	runner := &ticketNewRunner{outputs: map[string][]byte{
+		"gh repo view StatPan/inbox --json name": []byte(`{"name":"inbox"}`),
+		"gh repo view StatPan/app --json name":   []byte(`{"name":"app"}`),
+	}}
+	if err := ValidateWorkspaceInitRepos("StatPan/inbox", []string{"StatPan/app", "StatPan/inbox"}, runner); err != nil {
+		t.Fatalf("ValidateWorkspaceInitRepos error: %v", err)
+	}
+	if len(runner.calls) != 2 {
+		t.Fatalf("expected one lookup per unique repo, calls=%v", runner.calls)
+	}
+
+	missing := &ticketNewRunner{outputs: map[string][]byte{
+		"gh repo view StatPan/inbox --json name": []byte(`{"name":"inbox"}`),
+	}, errs: map[string]error{
+		"gh repo view StatPan/missing --json name": fmt.Errorf("gh: Not Found (HTTP 404)"),
+	}}
+	err := ValidateWorkspaceInitRepos("StatPan/inbox", []string{"StatPan/missing"}, missing)
+	if err == nil || !strings.Contains(err.Error(), "StatPan/missing") || !strings.Contains(err.Error(), "not accessible") {
+		t.Fatalf("expected missing repo error, got %v", err)
 	}
 }

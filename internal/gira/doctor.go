@@ -348,6 +348,14 @@ func onboardReadinessDoctorCheck(repo RepoRef, runner CommandRunner, checkedAt t
 		return providerObservationDoctorCheck("onboard_readiness", err.Error(), fmt.Sprintf("fix read access or repository data, then rerun `gira doctor --repo %s`", repo.FullName()))
 	}
 	if summary.Counts.Issues.Open == 0 {
+		if summary.Counts.Issues.Closed > 0 {
+			return DoctorCheck{
+				ID:           "onboard_readiness",
+				Status:       DoctorCheckPass,
+				Detail:       fmt.Sprintf("open issues=0; closed issues=%d; repository is ready for new tickets", summary.Counts.Issues.Closed),
+				FindingClass: DoctorFindingManagedPolicy,
+			}
+		}
 		return policyFindingDoctorCheck(policy, "onboard_readiness", "open issues=0", fmt.Sprintf("create or sync ready issues for %s before using Gira for daily operation", repo.FullName()))
 	}
 	if summary.Counts.Milestones.Total == 0 {

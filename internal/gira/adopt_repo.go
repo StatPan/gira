@@ -447,7 +447,7 @@ func adoptRepoWorkspaceStep(report AdoptRepoReport) string {
 	if repo, err := ParseRepoRef(report.Repo); err == nil {
 		owner = repo.Owner
 	}
-	inboxRepo := owner + "/backlog"
+	inboxRepo := owner + "/INBOX_REPO"
 	return fmt.Sprintf("choose an inbox repo, then run: gira workspace init --inbox-repo %s --repo %s --path %s --dry-run", QuoteShellArg(inboxRepo), QuoteShellArg(report.Repo), QuoteShellArg(report.Path))
 }
 

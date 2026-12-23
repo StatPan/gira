@@ -410,3 +410,19 @@ func doctorCheckByID(report DoctorReport, id string) *DoctorCheck {
 	}
 	return nil
 }
+
+func TestBuildDoctorReportPassesOnboardReadinessWithClosedWorkOnly(t *testing.T) {
+	runner := readyDoctorRunner()
+	runner.responses["gh api repos/StatPan/gira/issues --paginate --slurp -X GET -f state=all -f per_page=100"] = `[[{"number":128,"title":"Finished work","state":"closed","labels":[{"name":"type:task"},{"name":"status:done"}],"milestone":{"title":"MVP"},"updated_at":"2026-05-05T12:00:00Z","html_url":"https://github.com/StatPan/gira/issues/128"}]]`
+	runner.responses["gh issue list --repo StatPan/gira --state closed --limit 1000 --json number,title,labels"] = `[{"number":128,"title":"Finished work","labels":[{"name":"status:done"}]}]`
+	runner.responses["gh issue list --repo StatPan/gira --state all --limit 1000 --json number,title,state,labels,body"] = `[{"number":128,"title":"Finished work","state":"CLOSED","body":"` + ProvenanceBlockStart + `\nplanning: human\nimplementation:\nreview:\n` + ProvenanceBlockEnd + `","labels":[{"name":"type:task"},{"name":"status:done"}]}]`
+
+	report := BuildDoctorReport("StatPan/gira", runner, time.Date(2026, 5, 5, 12, 0, 0, 0, time.UTC))
+	check := doctorCheckByID(report, "onboard_readiness")
+	if check == nil || check.Status != DoctorCheckPass {
+		t.Fatalf("onboard_readiness = %+v, want pass with closed work only: %+v", check, report.Checks)
+	}
+	if !strings.Contains(check.Detail, "closed issues=1") {
+		t.Fatalf("onboard_readiness detail = %q, want closed issue count", check.Detail)
+	}
+}

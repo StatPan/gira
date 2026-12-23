@@ -8981,20 +8981,20 @@ func TestExportDashboardWorkspaceApplyWritesArtifacts(t *testing.T) {
 		}
 		report := gira.WorkspaceReport{Workspace: workspace, Queues: queues, FetchedAt: "2026-05-31T09:00:00Z"}
 		return gira.DashboardExportPlan{
-			Command:       "export dashboard",
-			DryRun:        dryRun,
-			Workspace:     &workspace,
-			OutputRoot:    outputRoot,
-			SchemaVersion: gira.DashboardExportSchemaVersion,
-			SnapshotAt:    "2026-05-31T09:00:00Z",
-			Artifacts:     gira.DashboardExportWorkspaceArtifacts(),
-			Counts:        gira.DashboardExportCounts{WorkspaceRepos: 1, WorkspaceQueueItems: 1},
-		}, gira.DashboardExportBundle{
-			Manifest:           gira.DashboardExportManifest{SchemaVersion: gira.DashboardExportSchemaVersion, SnapshotAt: "2026-05-31T09:00:00Z", Workspace: &workspace, Artifacts: gira.DashboardExportWorkspaceArtifacts()},
-			WorkspaceStatus:    &report,
-			WorkspaceQueues:    &queues,
-			WorkspaceDashboard: &dashboard,
-		}, nil
+				Command:       "export dashboard",
+				DryRun:        dryRun,
+				Workspace:     &workspace,
+				OutputRoot:    outputRoot,
+				SchemaVersion: gira.DashboardExportSchemaVersion,
+				SnapshotAt:    "2026-05-31T09:00:00Z",
+				Artifacts:     gira.DashboardExportWorkspaceArtifacts(),
+				Counts:        gira.DashboardExportCounts{WorkspaceRepos: 1, WorkspaceQueueItems: 1},
+			}, gira.DashboardExportBundle{
+				Manifest:           gira.DashboardExportManifest{SchemaVersion: gira.DashboardExportSchemaVersion, SnapshotAt: "2026-05-31T09:00:00Z", Workspace: &workspace, Artifacts: gira.DashboardExportWorkspaceArtifacts()},
+				WorkspaceStatus:    &report,
+				WorkspaceQueues:    &queues,
+				WorkspaceDashboard: &dashboard,
+			}, nil
 	}
 
 	outputRoot := filepath.Join(t.TempDir(), "workspace-dashboard")

@@ -12,9 +12,10 @@ Changed:
   location, pass/fail condition, automatic trigger, and whether they have
   caught a real failure. CI now runs a `gofmt`/`go vet` gate on Go changes, and
   docs deployment smoke-checks that the served page has the expected title.
-  Both new gates have negative controls; the static gate immediately found an
-  unformatted test file, and the public-command coverage test now proves it
-  rejects a deliberately missing spec (#1054).
+  Both new gates have negative controls; the static gate found two formatting
+  drifts, including one visible only under the CI Go 1.26 toolchain, and now
+  pins the go.mod toolchain. The public-command coverage test proves it rejects
+  a deliberately missing spec (#1054).
 
 - The generated command reference now covers every public `gira --help`
   command family and its flags, including init, adopt, doctor, workspace

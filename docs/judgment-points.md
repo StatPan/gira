@@ -25,7 +25,7 @@ Two groups are kept separate on purpose:
 | J12 | The operator skill must stay within its context budget | `internal/gira/token_budget_test.go` `TestAgentContextBudgetBaseline` | At most 3,650 tokens and 14,250 bytes | Any excess fails the Go test | CI on Go changes; docs contract on docs changes | Earlier skill growth reached 3,568 tokens against the old 3,545 cap and failed |
 | J13 | Every registry command must carry complete adapter metadata | `internal/gira/command_registry_test.go` `TestCommandCapabilitiesCoverAdapterClasses` | Every spec has a tier, docs, capability class, and JSON support | Missing metadata fails the test | CI on Go changes; docs contract on docs changes | This change: `mcp doctor` failed before its JSON support was declared |
 | J15 | The Go test suite must pass | `go test ./...` | Exit code 0 | Any failing or uncompilable test | CI on Go changes; every full run | Development of this change: broken edits and stale expectations failed the suite before commit |
-| J16 | Go files must be formatted and vet-clean | `scripts/check-go-static.sh` | `gofmt -l` is empty and `go vet ./...` exits 0 | Any listed file or vet diagnostic | CI on Go changes | Added now: the first run caught unformatted `internal/gira/agent_prompt_test.go` |
+| J16 | Go files must be formatted and vet-clean | `scripts/check-go-static.sh` | `gofmt -l` is empty and `go vet ./...` exits 0 under the go.mod toolchain | Any listed file or vet diagnostic | CI on Go changes | Added now: it caught unformatted `internal/gira/agent_prompt_test.go` locally, then CI's Go 1.26 toolchain caught `internal/cli/cli_test.go`; the gate now pins the go.mod toolchain so local and CI agree |
 
 ## Guards Without A Recorded Catch Yet
 

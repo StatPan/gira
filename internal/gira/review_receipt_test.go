@@ -128,6 +128,8 @@ func TestParseReviewerRunResult(t *testing.T) {
 	}{
 		{name: "fenced json approve", text: "notes\n```json\n{\"recommended_action\":\"approve\",\"reviewer_notes\":\"looks good\",\"test_gaps\":[\"none\"]}\n```", want: "approve"},
 		{name: "fenced json with nested object", text: "```json\n{\"recommended_action\":\"approve\",\"details\":{\"checked\":[\"tests\"]}}\n```", want: "approve"},
+		{name: "uppercase json fence", text: "```JSON\n{\"recommended_action\":\"approve\"}\n```", want: "approve"},
+		{name: "case varied verdict field", text: "```json\n{\"Verdict\":\"approve\"}\n```", want: "approve"},
 		{name: "line request changes", text: "Recommended action: request_changes\n", want: "request_changes"},
 		{name: "verdict line", text: "Verdict = APPROVE\n", want: "approve"},
 		{name: "conflicting", text: "recommended_action: approve\nverdict: request_changes\n", wantErr: true},
@@ -182,6 +184,26 @@ func TestReviewReceiptVerdictRejectsMalformedMetadataOverride(t *testing.T) {
 		{
 			name: "malformed json fence",
 			text: "```json\n{\"recommended_action\":\"request_changes\",\n```",
+		},
+		{
+			name: "unclosed json fence",
+			text: "```json\n{\"recommended_action\":\"request_changes\"}",
+		},
+		{
+			name: "uppercase json fence",
+			text: "```JSON\n{\"recommended_action\":\"request_changes\"}\n```",
+		},
+		{
+			name: "duplicate verdict keys",
+			text: `{"verdict":"request_changes","verdict":"approve"}`,
+		},
+		{
+			name: "duplicate mixed-case verdict keys",
+			text: `{"Verdict":"request_changes","verdict":"approve"}`,
+		},
+		{
+			name: "case varied verdict field",
+			text: `{"Verdict":"request_changes"}`,
 		},
 	}
 	for _, tt := range tests {

@@ -3,6 +3,7 @@ package gira
 import (
 	"encoding/json"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -52,7 +53,8 @@ type ReviewReceiptReport struct {
 	NextStep      string                    `json:"next_step,omitempty"`
 }
 
-var reviewerResultFencePattern = regexp.MustCompile("(?s)```[ \t]*(json)?[ \t]*\\n?(.*?)```")
+var reviewerResultFencePattern = regexp.MustCompile("(?s)```[ \t]*((?i:json))?[ \t]*\\n?(.*?)```")
+var reviewerJSONFenceOpenPattern = regexp.MustCompile("(?i)```[ \t]*json\\b")
 var reviewerResultLinePattern = regexp.MustCompile(`(?im)^\s*(?:recommended[_ ]action|verdict|decision)\s*[:=]\s*"?([a-z][a-z _-]*)"?\s*$`)
 
 func BuildReviewReceiptReport(input ReviewReceiptInput, status *DevPRStatusResult, runner CommandRunner) (ReviewReceiptReport, error) {
@@ -401,6 +403,9 @@ func reviewReceiptVerdict(text string, override string) (ReviewerRunVerdict, err
 	if text == "" {
 		return ReviewerRunVerdict{}, fmt.Errorf("reviewer result is empty")
 	}
+	if reviewerJSONFenceOpenPattern.MatchString(text) && strings.Count(text, "```")%2 != 0 {
+		return ReviewerRunVerdict{}, fmt.Errorf("reviewer result has an unterminated json fence; refusing to infer a verdict from it")
+	}
 	overrideAction := ""
 	if value := strings.TrimSpace(override); value != "" {
 		overrideAction = normalizeReviewerAction(value)
@@ -410,7 +415,8 @@ func reviewReceiptVerdict(text string, override string) (ReviewerRunVerdict, err
 	}
 	verdicts := []ReviewerRunVerdict{}
 	for _, match := range reviewerResultFencePattern.FindAllStringSubmatch(text, -1) {
-		parsed, ok, err := parseReviewerResultJSON(match[2], strings.EqualFold(match[1], "json"))
+		body := match[2]
+		parsed, ok, err := parseReviewerResultJSON(body, strings.EqualFold(match[1], "json") || strings.HasPrefix(strings.TrimSpace(body), "{"))
 		if err != nil {
 			return ReviewerRunVerdict{}, err
 		}
@@ -462,8 +468,8 @@ func reviewReceiptVerdict(text string, override string) (ReviewerRunVerdict, err
 }
 
 func parseReviewerResultJSON(text string, strict bool) (ReviewerRunVerdict, bool, error) {
-	var fields map[string]json.RawMessage
-	if err := json.Unmarshal([]byte(text), &fields); err != nil {
+	fields, err := reviewerJSONFields(text)
+	if err != nil {
 		if strict {
 			return ReviewerRunVerdict{}, false, fmt.Errorf("reviewer result JSON is malformed; refusing to infer a verdict from it")
 		}
@@ -497,6 +503,49 @@ func parseReviewerResultJSON(text string, strict bool) (ReviewerRunVerdict, bool
 		notes, _, _ = reviewerJSONStringField(fields, "notes")
 	}
 	return ReviewerRunVerdict{Action: action, Notes: strings.TrimSpace(notes), TestGaps: reviewerJSONStringList(fields["test_gaps"])}, true, nil
+}
+
+func reviewerJSONFields(text string) (map[string]json.RawMessage, error) {
+	decoder := json.NewDecoder(strings.NewReader(text))
+	token, err := decoder.Token()
+	if err != nil {
+		return nil, err
+	}
+	if delim, ok := token.(json.Delim); !ok || delim != '{' {
+		return nil, fmt.Errorf("reviewer result JSON is not an object")
+	}
+	fields := map[string]json.RawMessage{}
+	seenVerdicts := map[string]struct{}{}
+	for decoder.More() {
+		keyToken, err := decoder.Token()
+		if err != nil {
+			return nil, err
+		}
+		key, ok := keyToken.(string)
+		if !ok {
+			return nil, fmt.Errorf("reviewer result JSON has a non-string key")
+		}
+		var raw json.RawMessage
+		if err := decoder.Decode(&raw); err != nil {
+			return nil, err
+		}
+		lower := strings.ToLower(strings.TrimSpace(key))
+		if lower == "verdict" || lower == "recommended_action" {
+			if _, duplicate := seenVerdicts[lower]; duplicate {
+				return nil, fmt.Errorf("reviewer result has duplicate %q fields", lower)
+			}
+			seenVerdicts[lower] = struct{}{}
+		}
+		fields[lower] = raw
+	}
+	if _, err := decoder.Token(); err != nil {
+		return nil, err
+	}
+	var trailing any
+	if err := decoder.Decode(&trailing); err != io.EOF {
+		return nil, fmt.Errorf("reviewer result JSON has trailing content")
+	}
+	return fields, nil
 }
 
 func reviewerJSONStringField(fields map[string]json.RawMessage, name string) (string, bool, error) {

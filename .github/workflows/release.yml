@@ -149,11 +149,15 @@ jobs:
       - name: Check install script
         run: sh -n install.sh
 
+      - name: Check Go formatting and vet
+        if: matrix.goos == 'linux' && matrix.goarch == 'amd64' && needs.changes.outputs.go == 'true'
+        run: sh scripts/check-go-static.sh .
+
       - name: Check shell scripts
         if: matrix.goos == 'linux' && matrix.goarch == 'amd64' && needs.changes.outputs.scripts == 'true'
         run: |
           set -euo pipefail
-          for script in scripts/check-docs-contract.sh scripts/check-docs-links.mjs scripts/check-docs-analytics.mjs scripts/test-docs-analytics.mjs scripts/check-operational-contract.sh scripts/check-release-notes-contract.sh scripts/package-docs-snapshot.sh scripts/build-docs-site.sh scripts/check-generated-docs.sh; do
+          for script in scripts/check-docs-contract.sh scripts/check-docs-links.mjs scripts/check-docs-analytics.mjs scripts/test-docs-analytics.mjs scripts/check-docs-deploy-smoke.sh scripts/test-docs-deploy-smoke.sh scripts/check-go-static.sh scripts/test-go-static.sh scripts/check-operational-contract.sh scripts/check-release-notes-contract.sh scripts/package-docs-snapshot.sh scripts/build-docs-site.sh scripts/check-generated-docs.sh; do
             case "$script" in
               *.mjs) node --check "$script" ;;
               *) sh -n "$script" ;;
@@ -203,6 +207,14 @@ jobs:
       - name: Test generated docs verification
         if: matrix.goos == 'linux' && matrix.goarch == 'amd64' && needs.changes.outputs.scripts == 'true'
         run: bash scripts/test-generated-docs.sh
+
+      - name: Test docs deploy smoke gate
+        if: matrix.goos == 'linux' && matrix.goarch == 'amd64' && needs.changes.outputs.scripts == 'true'
+        run: sh scripts/test-docs-deploy-smoke.sh
+
+      - name: Test Go static gate
+        if: matrix.goos == 'linux' && matrix.goarch == 'amd64' && needs.changes.outputs.scripts == 'true'
+        run: sh scripts/test-go-static.sh
 
       - name: Validate release-notes contract
         if: github.event_name == 'pull_request' && matrix.goos == 'linux' && matrix.goarch == 'amd64'

@@ -2,6 +2,9 @@
 
 Operational contract gates catch impossible lifecycle state before Gira renders reports, queues work, or asks an agent to continue.
 
+The full inventory of code-defined pass/fail judgments, when each runs, and what
+each has actually caught is in [Judgment Points](judgment-points.md).
+
 The first gate covers `ticket-status/v1` through `ValidateWorkStatusContract`. It validates the normalized state Gira already produces from GitHub issue, PR, check, review, and finish evidence.
 
 ## Scope

@@ -53,12 +53,16 @@ jobs:
     needs: build
     runs-on: ubuntu-latest
     permissions:
+      contents: read
       pages: write
       id-token: write
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
     steps:
+      - name: Check out repository
+        uses: actions/checkout@v6.0.2
+
       - name: Deploy to GitHub Pages
         id: deployment
         uses: actions/deploy-pages@v5.0.0
@@ -67,3 +71,8 @@ jobs:
         if: ${{ failure() && steps.deployment.outcome == 'failure' }}
         run: |
           echo "::error::GitHub Pages deployment failed. Verify the Pages environment and deployment permissions, then rerun the workflow."
+
+      - name: Smoke check deployed docs
+        env:
+          PAGE_URL: ${{ steps.deployment.outputs.page_url }}
+        run: sh scripts/check-docs-deploy-smoke.sh "${PAGE_URL:-https://gira.statpan.com/}" 12 5

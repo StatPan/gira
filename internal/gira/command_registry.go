@@ -1481,7 +1481,7 @@ func CoreCommandSpecs() []CommandSpec {
 		{
 			Path:    []string{"ticket", "finish"},
 			Summary: "Merge when allowed; draft needs preview; zero checks OK if none required; cleanup opt-in.",
-			Usage:   "gira ticket finish [TICKET] --dry-run|--apply [--repo OWNER/REPO] [--expect-head FULL_SHA] [--sync-local] [--cleanup-local] [--allow-no-checks]",
+			Usage:   "gira ticket finish [TICKET] --dry-run|--apply [--repo OWNER/REPO] [--wait 0s] [--expect-head FULL_SHA] [--sync-local] [--cleanup-local] [--allow-no-checks]",
 			Since:   "v1.0.0",
 			Flags: []FlagSpec{
 				{Name: "--wait", Summary: "Wait up to this duration for pending checks before evaluating finish gates."},
@@ -2011,6 +2011,7 @@ func CoreCommandSpecs() []CommandSpec {
 				{Name: "--config", Summary: "Explicit workspace config path."},
 				{Name: "--repo", Summary: "Narrow to execution repos."},
 				{Name: "--limit", Summary: "Maximum execution repos to inspect."},
+				{Name: "--active-only", Summary: "Show only repositories with open work or an active milestone."},
 				{Name: "--max-concurrency", Summary: "Bound concurrent repo status fetches. Default: 4."},
 				{Name: "--cache-root", Summary: "Override the workspace status cache root."},
 				{Name: "--cache-ttl", Summary: "Reuse recent per-repo status cache."},
@@ -2035,8 +2036,9 @@ func CoreCommandSpecs() []CommandSpec {
 		{
 			Path:    []string{"workspace", "ticket", "new"},
 			Summary: "Create a repo-agnostic inbox ticket and optionally route it to a repo.",
-			Usage:   "gira workspace ticket new \"Title\" [--body TEXT|--body-file PATH|-] [--repo OWNER/REPO --dry-run|--apply] [--config .gira/config.yaml] [--json]",
+			Usage:   "gira workspace ticket new \"Title\" [--title TITLE] [--body TEXT|--body-file PATH|-] [--repo OWNER/REPO --dry-run|--apply] [--config .gira/config.yaml] [--json]",
 			Flags: []FlagSpec{
+				{Name: "--title", Summary: "Ticket title. Can also be a positional title."},
 				{Name: "--body", Summary: "Ticket body text."},
 				{Name: "--body-file", Summary: "Read the ticket body from file, or - for stdin."},
 				{Name: "--repo", Summary: "Target execution repo for routing."},
@@ -2144,12 +2146,15 @@ func applyCommandSurfaceMetadata(specs []CommandSpec) {
 		key := commandSpecKey(specs[i].Path)
 		specs[i].Tier = CommandTierSupporting
 		switch {
-		case strings.HasPrefix(key, "ticket ") || strings.HasPrefix(key, "workspace ") || strings.HasPrefix(key, "feature ") || strings.HasPrefix(key, "milestone "):
+		case strings.HasPrefix(key, "ticket ") || strings.HasPrefix(key, "workspace ") || strings.HasPrefix(key, "feature ") || strings.HasPrefix(key, "milestone ") ||
+			key == "init" || strings.HasPrefix(key, "adopt ") || strings.HasPrefix(key, "projects ") || strings.HasPrefix(key, "repo ") || strings.HasPrefix(key, "sprint "):
 			specs[i].Tier = CommandTierManagedDelivery
 		case strings.HasPrefix(key, "goal ") || strings.HasPrefix(key, "queue ") || strings.HasPrefix(key, "pm ") || key == "dispatch goal":
 			specs[i].Tier = CommandTierAdvancedOrchestration
-		case key == "status" || strings.HasPrefix(key, "report ") || strings.HasPrefix(key, "stats ") || key == "release readiness" || strings.HasPrefix(key, "config ") || key == "jira doctor":
+		case key == "status" || key == "guide" || strings.HasPrefix(key, "report ") || strings.HasPrefix(key, "stats ") || key == "release readiness" || strings.HasPrefix(key, "config ") || key == "jira doctor":
 			specs[i].Tier = CommandTierAssist
+		case strings.HasPrefix(key, "work ") || strings.HasPrefix(key, "dev "):
+			specs[i].Tier = CommandTierCompatibility
 		}
 		switch key {
 		case "ticket handoff":
@@ -2314,16 +2319,18 @@ func applyAdapterCapabilities(specs []CommandSpec) {
 		case "ticket status":
 			specs[i].Adapter = adapterRead(JSONSupportStable)
 		case "guide":
-			specs[i].Adapter = adapterRead(JSONSupportNone)
+			specs[i].Adapter = adapterRead(JSONSupportNone, "gira docs")
 		case "status", "release readiness", "doctor", "mcp doctor", "ticket list", "epic list", "epic status",
 			"audit readiness", "audit drift", "audit workflow", "audit verify",
-			"upgrade", "version", "run status", "run collect", "work status", "dev pr status",
+			"version", "run status", "run collect", "work status", "dev pr status",
 			"workspace validate", "workspace capability", "workspace project plan":
 			specs[i].Adapter = adapterRead(JSONSupportStable)
 		case "workspace backlog":
 			specs[i].Adapter = adapterRead(JSONSupportStable, "gira workspace list")
 		case "mcp serve":
 			specs[i].Adapter = AdapterCommandCapability{Class: AdapterCapabilityRead, JSONSupport: JSONSupportNone, Notes: "Starts a stdio MCP server exposing the same Gira lifecycle through explicit argv; it does not expose raw shell or raw gh."}
+		case "upgrade":
+			specs[i].Adapter = AdapterCommandCapability{Class: AdapterCapabilityRead, JSONSupport: JSONSupportStable, Aliases: []string{"gira update"}, Notes: "Reads release information; --notify-once may also write a local once-per-version notice file."}
 		case "init":
 			specs[i].Adapter = adapterDryRun("plans onboarding prerequisites and next steps without mutating; apply mode is not available in this slice", JSONSupportStable)
 		case "adopt repo":
@@ -2355,13 +2362,13 @@ func applyAdapterCapabilities(specs []CommandSpec) {
 		case "workspace sync":
 			specs[i].Adapter = adapterApply("syncs Gira metadata across inbox and execution repos; --dry-run previews changes", JSONSupportStable)
 		case "workspace ticket new":
-			specs[i].Adapter = adapterApply("creates an inbox issue and optionally routes it; --dry-run previews", JSONSupportStable)
+			specs[i].Adapter = adapterApply("creates an inbox issue immediately when routing is not requested; --dry-run and --apply apply only to routing to an execution repo", JSONSupportStable)
 		case "workspace ticket route":
 			specs[i].Adapter = adapterApply("routes an inbox ticket to an execution repo; --dry-run previews", JSONSupportStable)
 		case "workspace project adopt":
 			specs[i].Adapter = adapterApply("records an existing GitHub Project in workspace config; --dry-run previews", JSONSupportStable)
 		case "ops sync":
-			specs[i].Adapter = adapterApply("syncs labels, milestones, and optional bootstrap issues; --dry-run previews changes", JSONSupportStable)
+			specs[i].Adapter = adapterApply("syncs labels, milestones, and optional bootstrap issues; --dry-run previews changes", JSONSupportNone, "gira sync")
 		default:
 			specs[i].Adapter = adapterUnsupported("missing adapter capability metadata", "")
 		}

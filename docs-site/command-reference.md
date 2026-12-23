@@ -8,7 +8,7 @@ The index covers the public command surface shown by `gira --help`. Compatibilit
 
 List unmapped issues and apply explicit milestone or label mappings.
 
-Discovery tier: `supporting`.
+Discovery tier: `managed_delivery`.
 
 Usage:
 
@@ -35,7 +35,7 @@ Documented in: `README.md`, `docs/adoption-migration-playbook.md`, `docs-site/qu
 
 Detect existing repository state and apply a minimal Gira contract.
 
-Discovery tier: `supporting`.
+Discovery tier: `managed_delivery`.
 
 Usage:
 
@@ -231,7 +231,7 @@ Documented in: `docs/global-config-registry.md`, `docs/state-model.md`, `docs-si
 
 Open a linked PR for an issue branch.
 
-Discovery tier: `supporting`.
+Discovery tier: `compatibility`.
 
 Usage:
 
@@ -251,7 +251,7 @@ Documented in: `docs-site/ticket-workflow.md`, `docs/cli-mcp-workflow-parity.md`
 
 Show linked PR status for an issue.
 
-Discovery tier: `supporting`.
+Discovery tier: `compatibility`.
 
 Usage:
 
@@ -271,7 +271,7 @@ Documented in: `docs-site/ticket-workflow.md`, `docs/cli-mcp-workflow-parity.md`
 
 Create or bind an issue branch with developer workflow helpers.
 
-Discovery tier: `supporting`.
+Discovery tier: `compatibility`.
 
 Usage:
 
@@ -836,7 +836,9 @@ Documented in: `docs/goal-operating-model.md`, `docs-site/command-reference.md`
 
 Show built-in quickstart, ticket, stats, agent, and capability guides.
 
-Discovery tier: `supporting`.
+Discovery tier: `assist`.
+
+Compatibility aliases: `gira docs`.
 
 Usage:
 
@@ -850,7 +852,7 @@ Documented in: `README.md`, `docs-site/quickstart.md`, `docs-site/agent-operator
 
 Run one-command onboarding checks and emit a fail-closed next-step plan.
 
-Discovery tier: `supporting`.
+Discovery tier: `managed_delivery`.
 
 Usage:
 
@@ -1305,6 +1307,8 @@ Documented in: `docs/github-api-limits.md`, `docs/workflow-cost-profiles.md`, `d
 Sync Gira labels, milestones, and optionally bootstrap issues through gh.
 
 Discovery tier: `supporting`.
+
+Compatibility aliases: `gira sync`.
 
 Usage:
 
@@ -1816,7 +1820,7 @@ Documented in: `docs/pm-skill.md`, `docs-site/command-reference.md`
 
 Mirror configured repo issues into the existing workspace GitHub Project.
 
-Discovery tier: `supporting`.
+Discovery tier: `managed_delivery`.
 
 Usage:
 
@@ -2015,7 +2019,7 @@ Documented in: `README.md`, `docs/v2-release-readiness.md`, `docs-site/sprint-re
 
 Import repo-local contract metadata into the global registry.
 
-Discovery tier: `supporting`.
+Discovery tier: `managed_delivery`.
 
 Usage:
 
@@ -2039,7 +2043,7 @@ Documented in: `docs/global-config-registry.md`, `docs-site/global-config.md`
 
 Register a GitHub repository and optional checkout path in the global registry.
 
-Discovery tier: `supporting`.
+Discovery tier: `managed_delivery`.
 
 Usage:
 
@@ -2559,7 +2563,7 @@ Documented in: `README.md`, `docs/global-config-registry.md`, `docs-site/global-
 
 Close a sprint, record completed issues, and choose spillover disposition.
 
-Discovery tier: `supporting`.
+Discovery tier: `managed_delivery`.
 
 Usage:
 
@@ -2584,7 +2588,7 @@ Documented in: `docs-site/sprint-release.md`, `docs-site/command-reference.md`
 
 Plan a sprint iteration assignment from explicit issue numbers and capacity.
 
-Discovery tier: `supporting`.
+Discovery tier: `managed_delivery`.
 
 Usage:
 
@@ -2608,7 +2612,7 @@ Documented in: `docs-site/sprint-release.md`, `docs-site/command-reference.md`
 
 Roll incomplete sprint work into a follow-up milestone.
 
-Discovery tier: `supporting`.
+Discovery tier: `managed_delivery`.
 
 Usage:
 
@@ -2630,7 +2634,7 @@ Documented in: `docs-site/sprint-release.md`, `docs-site/command-reference.md`
 
 Start a planned sprint iteration and mark it active.
 
-Discovery tier: `supporting`.
+Discovery tier: `managed_delivery`.
 
 Usage:
 
@@ -2811,7 +2815,7 @@ Discovery tier: `managed_delivery`.
 Usage:
 
 ```bash
-gira ticket finish [TICKET] --dry-run|--apply [--repo OWNER/REPO] [--expect-head FULL_SHA] [--sync-local] [--cleanup-local] [--allow-no-checks]
+gira ticket finish [TICKET] --dry-run|--apply [--repo OWNER/REPO] [--wait 0s] [--expect-head FULL_SHA] [--sync-local] [--cleanup-local] [--allow-no-checks]
 ```
 
 Since: `v1.0.0`
@@ -3431,6 +3435,8 @@ Check the latest release and print safe upgrade instructions for the installed c
 
 Discovery tier: `supporting`.
 
+Compatibility aliases: `gira update`.
+
 Usage:
 
 ```bash
@@ -3467,7 +3473,7 @@ Documented in: `README.md`, `docs-site/install.md`
 
 Validate or create a linked PR with Closes #N and update review status.
 
-Discovery tier: `supporting`.
+Discovery tier: `compatibility`.
 
 Usage:
 
@@ -3493,7 +3499,7 @@ Documented in: `docs-site/ticket-workflow.md`, `docs/cli-mcp-workflow-parity.md`
 
 Verify a ready issue, then create or explicitly bind its branch and move to in-progress.
 
-Discovery tier: `supporting`.
+Discovery tier: `compatibility`.
 
 Usage:
 
@@ -3519,7 +3525,7 @@ Documented in: `docs-site/ticket-workflow.md`, `docs/cli-mcp-workflow-parity.md`
 
 Report issue status, linked PR blockers, and next action.
 
-Discovery tier: `supporting`.
+Discovery tier: `compatibility`.
 
 Usage:
 
@@ -3554,6 +3560,7 @@ Flags:
 - `--config`: Explicit workspace config path.
 - `--repo`: Narrow to execution repos.
 - `--limit`: Maximum execution repos to inspect.
+- `--active-only`: Show only repositories with open work or an active milestone.
 - `--max-concurrency`: Bound concurrent repo status fetches. Default: 4.
 - `--cache-root`: Override the workspace status cache root.
 - `--cache-ttl`: Reuse recent per-repo status cache.
@@ -3759,11 +3766,12 @@ Discovery tier: `managed_delivery`.
 Usage:
 
 ```bash
-gira workspace ticket new "Title" [--body TEXT|--body-file PATH|-] [--repo OWNER/REPO --dry-run|--apply] [--config .gira/config.yaml] [--json]
+gira workspace ticket new "Title" [--title TITLE] [--body TEXT|--body-file PATH|-] [--repo OWNER/REPO --dry-run|--apply] [--config .gira/config.yaml] [--json]
 ```
 
 Flags:
 
+- `--title`: Ticket title. Can also be a positional title.
 - `--body`: Ticket body text.
 - `--body-file`: Read the ticket body from file, or - for stdin.
 - `--repo`: Target execution repo for routing.

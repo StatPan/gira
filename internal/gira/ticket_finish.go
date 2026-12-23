@@ -417,6 +417,23 @@ func FinishWorkWithOptions(repo RepoRef, issueNumber int, dryRun bool, wait time
 	}
 
 	if containsString(status.Blockers, "draft") {
+		// Marking a draft ready mutates the pull request, so freshness must be
+		// established first. A stale base would otherwise be readied and then
+		// judged by an obsolete policy on a later invocation.
+		if baseSHA, tipSHA, blocker, remediation := finishReviewBaseFreshness(repo, status, runner); blocker != "" {
+			result.ReviewEvidence = blockedFinishReview(FinishReviewEvidence{HeadSHA: strings.TrimSpace(status.HeadSHA), BaseSHA: baseSHA, BaseTipSHA: tipSHA}, blocker, remediation)
+			result.Blockers = appendUniqueStrings(result.Blockers, mergeBlockers(status.Blockers)...)
+			result.Blockers = appendUniqueStrings(result.Blockers, jiraDone.Blockers...)
+			result.Blockers = appendUniqueStrings(result.Blockers, blocker)
+			result.Actions = append(result.Actions, WorkFinishAction{Action: "review:verify", Status: "blocked", Detail: blocker})
+			appendJiraDoneBlockedAction(&result, jiraDone)
+			result.NextStep = remediation
+			report, reportErr := finishWithStatus(repo, issueNumber, runner, result, &status, nil)
+			if dryRun || reportErr != nil {
+				return report, reportErr
+			}
+			return report, fmt.Errorf("ticket finish blocked: %s", blocker)
+		}
 		result.Actions = append(result.Actions, WorkFinishAction{Action: "finish:intent", Status: "observed", Detail: "terminal finish requested while the current lifecycle recommendation is mark_pr_ready"})
 		result.Actions = append(result.Actions, plannedOrAppliedAction("pr:ready", dryRun, fmt.Sprintf("mark PR #%d ready for review", status.PRNumber)))
 		result.Warnings = append(result.Warnings, "terminal finish requested for a Draft PR; this invocation stops after marking it ready and requires a new dry-run before merge")
@@ -611,7 +628,7 @@ func FinishWorkWithOptions(repo RepoRef, issueNumber int, dryRun bool, wait time
 	}
 	nativeMergedVerified := false
 	if policy.Value == FinishReviewPolicyRecordedIndependent {
-		freshStatus, mergeErr := finishRecordedReviewMerge(repo, issueNumber, status, policy, result.HeadConstraint.ExpectedHeadSHA, runner, &result, attestationAuthorized)
+		freshStatus, freshEvidence, mergeErr := finishRecordedReviewMerge(repo, issueNumber, status, policy, result.HeadConstraint.ExpectedHeadSHA, runner, &result, attestationAuthorized)
 		if mergeErr == nil {
 			status = freshStatus
 			result.PRState = status.State
@@ -631,7 +648,15 @@ func FinishWorkWithOptions(repo RepoRef, issueNumber int, dryRun bool, wait time
 			} else {
 				current, statusErr := DevPRStatus(repo, issueNumber, runner)
 				result.MergeRequestStatus = "not_requested"
-				result.Blockers = appendUniqueStrings(result.Blockers, "review_evidence_unavailable")
+				if freshEvidence.Blocker != "" {
+					result.ReviewEvidence = freshEvidence
+					result.Blockers = appendUniqueStrings(result.Blockers, freshEvidence.Blocker)
+					if strings.TrimSpace(freshEvidence.Remediation) != "" {
+						result.NextStep = freshEvidence.Remediation
+					}
+				} else {
+					result.Blockers = appendUniqueStrings(result.Blockers, "review_evidence_unavailable")
+				}
 				result.HeadConstraint.State = "review_revalidation_failed"
 				result.HeadConstraint.MismatchReason = err.Error()
 				result.Actions = append(result.Actions, WorkFinishAction{Action: "pr:merge", Status: "blocked", Detail: "recorded review revalidation failed before merge dispatch"})
@@ -957,43 +982,57 @@ func workFinishCommandWithOptions(repo RepoRef, issueNumber int, expectedHeadSHA
 	return command
 }
 
-func finishRecordedReviewMerge(repo RepoRef, issueNumber int, status DevPRStatusResult, policy FinishReviewPolicy, expectedHeadSHA string, runner CommandRunner, result *WorkFinishResult, allowNoChecks bool) (DevPRStatusResult, error) {
-	fresh, err := revalidateRecordedReviewBeforeMerge(repo, issueNumber, status, policy, runner, allowNoChecks)
+func finishRecordedReviewMerge(repo RepoRef, issueNumber int, status DevPRStatusResult, policy FinishReviewPolicy, expectedHeadSHA string, runner CommandRunner, result *WorkFinishResult, allowNoChecks bool) (DevPRStatusResult, FinishReviewEvidence, error) {
+	fresh, evidence, err := revalidateRecordedReviewBeforeMerge(repo, issueNumber, status, policy, runner, allowNoChecks)
 	if err != nil {
-		return status, fmt.Errorf("recorded review revalidation failed: %w", err)
+		if evidence.Blocker == "" {
+			// Without fresh review evidence the reviewed snapshot stays the
+			// reference point; only a freshly observed blocker replaces it.
+			fresh = status
+		}
+		return fresh, evidence, fmt.Errorf("recorded review revalidation failed: %w", err)
 	}
 	if result != nil && result.HeadConstraint != nil {
 		result.HeadConstraint.ObservedPreMergeHeadSHA = strings.TrimSpace(fresh.HeadSHA)
 	}
-	return fresh, finishMergePR(repo, fresh, runner, result, expectedHeadSHA)
+	return fresh, evidence, finishMergePR(repo, fresh, runner, result, expectedHeadSHA)
 }
 
-func revalidateRecordedReviewBeforeMerge(repo RepoRef, issueNumber int, reviewed DevPRStatusResult, reviewedPolicy FinishReviewPolicy, runner CommandRunner, allowNoChecks bool) (DevPRStatusResult, error) {
+func revalidateRecordedReviewBeforeMerge(repo RepoRef, issueNumber int, reviewed DevPRStatusResult, reviewedPolicy FinishReviewPolicy, runner CommandRunner, allowNoChecks bool) (DevPRStatusResult, FinishReviewEvidence, error) {
 	fresh, err := DevPRStatus(repo, issueNumber, runner)
 	if err != nil {
-		return reviewed, fmt.Errorf("refresh PR metadata: %w", err)
+		return reviewed, FinishReviewEvidence{}, fmt.Errorf("refresh PR metadata: %w", err)
 	}
 	applyFinishNoChecksAttestation(&fresh, allowNoChecks)
 	if fresh.PRNumber != reviewed.PRNumber || !strings.EqualFold(strings.TrimSpace(fresh.State), "OPEN") || fresh.IsDraft || !fresh.ClosingReference || !fresh.Binding.Trusted ||
 		!strings.EqualFold(strings.TrimSpace(fresh.HeadSHA), strings.TrimSpace(reviewed.HeadSHA)) ||
 		!strings.EqualFold(strings.TrimSpace(fresh.BaseSHA), strings.TrimSpace(reviewed.BaseSHA)) ||
 		strings.TrimSpace(fresh.Binding.BaseRef) != strings.TrimSpace(reviewed.Binding.BaseRef) {
-		return fresh, fmt.Errorf("PR identity, head, base, draft, state, closing reference, or branch binding changed since review")
+		return fresh, FinishReviewEvidence{}, fmt.Errorf("PR identity, head, base, draft, state, closing reference, or branch binding changed since review")
 	}
 	for _, blocker := range fresh.Blockers {
 		if blocker != "review" {
-			return fresh, fmt.Errorf("PR has a current non-review blocker: %s", blocker)
+			return fresh, FinishReviewEvidence{}, fmt.Errorf("PR has a current non-review blocker: %s", blocker)
 		}
 	}
 	freshPolicy := resolveFinishReviewPolicy(repo, fresh, runner)
 	if freshPolicy.ValidationError != "" || !sameFinishReviewPolicy(freshPolicy, reviewedPolicy) {
-		return fresh, fmt.Errorf("committed review policy changed or could not be revalidated")
+		// A base tip that moved is the root cause even when the committed
+		// policy can no longer be re-read; report it instead of asking for a
+		// repair of configuration that may simply be obsolete.
+		if baseSHA, tipSHA, blocker, remediation := finishReviewBaseFreshness(repo, fresh, runner); blocker != "" {
+			return fresh, blockedFinishReview(FinishReviewEvidence{HeadSHA: strings.TrimSpace(fresh.HeadSHA), BaseSHA: baseSHA, BaseTipSHA: tipSHA}, blocker, remediation), fmt.Errorf("current recorded review is not satisfied: %s", blocker)
+		}
+		return fresh, FinishReviewEvidence{}, fmt.Errorf("committed review policy changed or could not be revalidated")
 	}
+	// Carry the observed evidence back even when it blocks, so the caller can
+	// report the specific blocker and the freshly observed base tip instead of
+	// a generic revalidation failure next to the earlier successful evidence.
 	evidence := finishReviewEvidence(repo, fresh, freshPolicy, runner)
 	if evidence.Blocker != "" || (evidence.Status != "independent_recorded" && evidence.Status != "approved") {
-		return fresh, fmt.Errorf("current recorded review is not satisfied: %s", evidence.Blocker)
+		return fresh, evidence, fmt.Errorf("current recorded review is not satisfied: %s", evidence.Blocker)
 	}
-	return fresh, nil
+	return fresh, evidence, nil
 }
 
 func finishMergePR(repo RepoRef, status DevPRStatusResult, runner CommandRunner, result *WorkFinishResult, expectedHeadSHA string) error {

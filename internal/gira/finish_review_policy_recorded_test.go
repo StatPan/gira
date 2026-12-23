@@ -127,7 +127,7 @@ func TestRecordedReviewMergeRevalidatesAndPreservesNativeApproval(t *testing.T) 
 	t.Run("changed head prevents merge", func(t *testing.T) {
 		runner := &recordedReviewLifecycleRunner{root: root, headSHA: changedHead, baseSHA: baseSHA, reviews: []finishReview{approved}}
 		status := recordedReviewLifecycleStatus(reviewedHead, baseSHA)
-		_, err := finishRecordedReviewMerge(repo, 219, status, policy, reviewedHead, runner, &WorkFinishResult{}, false)
+		_, _, err := finishRecordedReviewMerge(repo, 219, status, policy, reviewedHead, runner, &WorkFinishResult{}, false)
 		if err == nil || !strings.Contains(err.Error(), "changed since review") {
 			t.Fatalf("changed PR head should block the pre-merge recheck, got %v", err)
 		}
@@ -139,7 +139,7 @@ func TestRecordedReviewMergeRevalidatesAndPreservesNativeApproval(t *testing.T) 
 	t.Run("current native approval remains valid under recorded policy", func(t *testing.T) {
 		runner := &recordedReviewLifecycleRunner{root: root, headSHA: reviewedHead, baseSHA: baseSHA, reviews: []finishReview{approved}}
 		status := recordedReviewLifecycleStatus(reviewedHead, baseSHA)
-		if _, err := finishRecordedReviewMerge(repo, 219, status, policy, reviewedHead, runner, &WorkFinishResult{}, false); err != nil {
+		if _, _, err := finishRecordedReviewMerge(repo, 219, status, policy, reviewedHead, runner, &WorkFinishResult{}, false); err != nil {
 			t.Fatalf("current native approval should satisfy recorded policy: %v", err)
 		}
 		want := "gh pr merge 220 --repo StatPan/gira --squash --delete-branch --match-head-commit " + reviewedHead
@@ -151,7 +151,7 @@ func TestRecordedReviewMergeRevalidatesAndPreservesNativeApproval(t *testing.T) 
 	t.Run("case-only base-ref drift prevents merge", func(t *testing.T) {
 		runner := &recordedReviewLifecycleRunner{root: root, headSHA: reviewedHead, baseSHA: baseSHA, baseRef: "Dev", reviews: []finishReview{approved}}
 		status := recordedReviewLifecycleStatus(reviewedHead, baseSHA)
-		_, err := finishRecordedReviewMerge(repo, 219, status, policy, reviewedHead, runner, &WorkFinishResult{}, false)
+		_, _, err := finishRecordedReviewMerge(repo, 219, status, policy, reviewedHead, runner, &WorkFinishResult{}, false)
 		if err == nil || !strings.Contains(err.Error(), "changed since review") {
 			t.Fatalf("case-only base-ref drift should block the pre-merge recheck, got %v", err)
 		}
@@ -236,6 +236,8 @@ func (r *recordedReviewLifecycleRunner) Run(name string, args ...string) ([]byte
 		return githubContentsFile(".gira/config.yaml", recordedPolicyYAML()), nil
 	case strings.HasPrefix(key, "gh api repos/StatPan/gira/contents/"+RecordedReviewGatePath+" --method GET -f ref="):
 		return githubContentsFile(RecordedReviewGatePath, recordedReviewGateJSON("dev")), nil
+	case strings.HasPrefix(key, "gh api repos/StatPan/gira/git/ref/heads/"):
+		return []byte(r.baseSHA + "\n"), nil
 	case key == "gh api repos/StatPan/gira/issues/219":
 		body := r.issueBody
 		if body == "" {
@@ -331,7 +333,8 @@ func TestRecordedReviewPolicyReadsBaseGateFile(t *testing.T) {
 	runner := &finishPolicyTestRunner{outputs: map[string][]byte{
 		baseConfigKey: githubContentsFile(".gira/config.yaml", recordedPolicyYAML()),
 		gateKey:       githubContentsFile(RecordedReviewGatePath, recordedReviewGateJSON("main")),
-		"gh api repos/StatPan/gira/pulls/8/reviews --paginate --slurp": mustJSON(t, [][]finishReview{{}}),
+		"gh api repos/StatPan/gira/pulls/8/reviews --paginate --slurp":  mustJSON(t, [][]finishReview{{}}),
+		"gh api repos/StatPan/gira/git/ref/heads/main --jq .object.sha": []byte(baseSHA + "\n"),
 	}}
 	status := DevPRStatusResult{
 		Repo:     "StatPan/gira",
@@ -383,7 +386,10 @@ func TestRecordedReviewGateFailuresAreClosed(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			runner := &finishPolicyTestRunner{outputs: map[string][]byte{baseConfigKey: recordedBaseConfig}, errs: map[string]error{}}
+			runner := &finishPolicyTestRunner{outputs: map[string][]byte{
+				baseConfigKey: recordedBaseConfig,
+				"gh api repos/StatPan/gira/git/ref/heads/main --jq .object.sha": []byte(baseSHA + "\n"),
+			}, errs: map[string]error{}}
 			if tt.err != nil {
 				runner.errs[gateKey] = tt.err
 			} else {

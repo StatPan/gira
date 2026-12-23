@@ -1826,7 +1826,7 @@ func nextWorkAction(issueState string, status string, pr DevPRStatusResult) stri
 			return "correct_pr_base"
 		case "draft":
 			return "mark_pr_ready"
-		case "review", "review_policy_not_configured", "review_policy_invalid", "review_required_but_absent", "review_evidence_unavailable", "review_approval_stale", "review_changes_requested", "recorded_review_target_not_allowed", "recorded_review_invalid", "recorded_review_blocked", "recorded_review_stale":
+		case "review", "review_policy_not_configured", "review_policy_invalid", "review_policy_stale_base", "review_required_but_absent", "review_evidence_unavailable", "review_approval_stale", "review_changes_requested", "recorded_review_target_not_allowed", "recorded_review_invalid", "recorded_review_blocked", "recorded_review_stale":
 			return "address_review"
 		case "checks", "checks_pending":
 			return "wait_for_checks"

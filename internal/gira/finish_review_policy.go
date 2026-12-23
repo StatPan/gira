@@ -49,6 +49,7 @@ type FinishReviewEvidence struct {
 	Decision    string `json:"decision,omitempty"`
 	HeadSHA     string `json:"head_sha,omitempty"`
 	BaseSHA     string `json:"base_sha,omitempty"`
+	BaseTipSHA  string `json:"base_tip_sha,omitempty"`
 	ApprovalSHA string `json:"approval_sha,omitempty"`
 	Source      string `json:"source,omitempty"`
 	Recorder    string `json:"recorder,omitempty"`
@@ -379,6 +380,16 @@ func isGitHubNotFound(err error) bool {
 
 func finishReviewEvidence(repo RepoRef, status DevPRStatusResult, policy FinishReviewPolicy, runner CommandRunner) FinishReviewEvidence {
 	evidence := FinishReviewEvidence{Decision: strings.ToUpper(strings.TrimSpace(status.ReviewDecision)), HeadSHA: strings.TrimSpace(status.HeadSHA), BaseSHA: strings.TrimSpace(status.BaseSHA)}
+	// Freshness comes before policy interpretation. The policy is read from the
+	// PR base commit, so if that commit is no longer the tip of the base branch
+	// the committed policy itself may be obsolete. Even an unreadable or
+	// invalid policy must not mask a stale starting point.
+	if _, tipSHA, blocker, remediation := finishReviewBaseFreshness(repo, status, runner); blocker != "" {
+		evidence.BaseTipSHA = tipSHA
+		return blockedFinishReview(evidence, blocker, remediation)
+	} else if tipSHA != "" {
+		evidence.BaseTipSHA = tipSHA
+	}
 	if policy.ValidationError != "" {
 		return blockedFinishReview(evidence, "review_policy_invalid", "Repair the repository finish-review configuration and retry.")
 	}
@@ -421,6 +432,42 @@ func blockedFinishReview(evidence FinishReviewEvidence, blocker, remediation str
 	evidence.Blocker = blocker
 	evidence.Remediation = remediation
 	return evidence
+}
+
+// finishReviewBaseFreshness verifies that the pull request base commit is the
+// current tip of its base branch. When it is not, any policy read from that
+// commit describes an older starting point and must not be trusted. The
+// read-only check is shared by finish evaluation and by transitions that
+// mutate the pull request before evaluation, such as marking a draft ready.
+func finishReviewBaseFreshness(repo RepoRef, status DevPRStatusResult, runner CommandRunner) (baseSHA, tipSHA, blocker, remediation string) {
+	baseRef := strings.TrimSpace(status.Binding.BaseRef)
+	baseSHA = strings.TrimSpace(status.BaseSHA)
+	if baseRef == "" || !isFullCommitSHA(baseSHA) {
+		return baseSHA, "", "", ""
+	}
+	tipSHA, err := readBaseTipSHA(repo, baseRef, runner)
+	if err != nil {
+		return baseSHA, "", "review_evidence_unavailable", "Restore read access to the current base branch tip and rerun ticket finish."
+	}
+	if !strings.EqualFold(tipSHA, baseSHA) {
+		return baseSHA, tipSHA, "review_policy_stale_base", "The pull request base commit is not the current " + baseRef + " tip; merge or rebase the current tip into the pull request so finish reads the committed policy, then retry."
+	}
+	return baseSHA, tipSHA, "", ""
+}
+
+func readBaseTipSHA(repo RepoRef, baseRef string, runner CommandRunner) (string, error) {
+	if runner == nil {
+		return "", fmt.Errorf("GitHub reader is unavailable")
+	}
+	out, err := runner.Run("gh", "api", fmt.Sprintf("repos/%s/git/ref/heads/%s", repo.FullName(), baseRef), "--jq", ".object.sha")
+	if err != nil {
+		return "", err
+	}
+	sha := strings.TrimSpace(string(out))
+	if !isFullCommitSHA(sha) {
+		return "", fmt.Errorf("base branch %q tip SHA is unavailable", baseRef)
+	}
+	return sha, nil
 }
 
 func fetchFinishReviews(repo RepoRef, prNumber int, runner CommandRunner) ([]finishReview, error) {

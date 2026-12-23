@@ -115,30 +115,35 @@ func TestQARecordedFinishLifecycleRejectsUnsafePreflight(t *testing.T) {
 
 func TestQARecordedFinishLifecycleRechecksEvidenceBeforeMerge(t *testing.T) {
 	tests := []struct {
-		name   string
-		mutate func(*testing.T, *recordedFinishLifecycleRunner)
+		name      string
+		wantBlock string
+		mutate    func(*testing.T, *recordedFinishLifecycleRunner)
 	}{
 		{
-			name: "changed head",
+			name:      "changed head",
+			wantBlock: "review_evidence_unavailable",
 			mutate: func(_ *testing.T, runner *recordedFinishLifecycleRunner) {
 				runner.revalidation.HeadSHA = qaRecordedReviewHead2
 			},
 		},
 		{
-			name: "changed base",
+			name:      "changed base",
+			wantBlock: "review_evidence_unavailable",
 			mutate: func(_ *testing.T, runner *recordedFinishLifecycleRunner) {
 				runner.revalidation.BaseSHA = qaRecordedReviewHead3
 			},
 		},
 		{
-			name: "new changes requested review",
+			name:      "new changes requested review",
+			wantBlock: "review_changes_requested",
 			mutate: func(_ *testing.T, runner *recordedFinishLifecycleRunner) {
 				login := runner.initial.Reviews[0].User.Login
 				runner.revalidation.Reviews = []finishReview{qaNativeReview(901, login, "CHANGES_REQUESTED", runner.revalidation.HeadSHA)}
 			},
 		},
 		{
-			name: "fresh receipt is blocked",
+			name:      "fresh receipt is blocked",
+			wantBlock: "recorded_review_blocked",
 			mutate: func(t *testing.T, runner *recordedFinishLifecycleRunner) {
 				blocked := runner.revalidation.Reviews[0]
 				blocked = qaRewriteLifecycleReceipt(t, blocked, func(receipt *IndependentReviewReceipt) {
@@ -164,8 +169,13 @@ func TestQARecordedFinishLifecycleRechecksEvidenceBeforeMerge(t *testing.T) {
 			if err == nil {
 				t.Fatal("changed pre-merge review evidence should block apply")
 			}
-			if !containsString(result.Blockers, "review_evidence_unavailable") {
-				t.Fatalf("blockers = %v, want review_evidence_unavailable (error %v)", result.Blockers, err)
+			if !containsString(result.Blockers, tt.wantBlock) {
+				t.Fatalf("blockers = %v, want %q (error %v)", result.Blockers, tt.wantBlock, err)
+			}
+			if tt.wantBlock != "review_evidence_unavailable" {
+				if result.ReviewEvidence.Blocker != tt.wantBlock || result.ReviewEvidence.Status != "blocked" {
+					t.Fatalf("fresh review evidence must replace the obsolete successful evidence: %+v", result.ReviewEvidence)
+				}
 			}
 			if runner.pullReads < 2 {
 				t.Fatalf("expected initial status and fresh pre-merge status reads, got %d", runner.pullReads)

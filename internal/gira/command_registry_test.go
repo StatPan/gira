@@ -1,6 +1,7 @@
 package gira
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -69,66 +70,118 @@ func TestCommandReferenceDocsSiteIsGeneratedFromRegistry(t *testing.T) {
 	}
 }
 
+var publicRootHelpCommands = []string{
+	"guide", "status", "report", "stats", "release", "config", "init", "adopt",
+	"ticket", "new", "start", "workspace", "projects", "repo", "feature",
+	"milestone", "sprint", "dispatch", "goal", "queue", "pm", "mcp", "setup",
+	"run", "epic", "upgrade", "cache", "completion", "version", "audit", "ops",
+	"work", "dev",
+}
+
+var publicCommandAliasTargets = map[string]string{"new": "ticket new", "start": "ticket start"}
+
+var expectedPublicCommandTiers = map[string]CommandTier{
+	"guide":    CommandTierAssist,
+	"init":     CommandTierManagedDelivery,
+	"adopt":    CommandTierManagedDelivery,
+	"projects": CommandTierManagedDelivery,
+	"repo":     CommandTierManagedDelivery,
+	"sprint":   CommandTierManagedDelivery,
+	"work":     CommandTierCompatibility,
+	"dev":      CommandTierCompatibility,
+}
+
+var expectedPublicCommandAliases = map[string]string{
+	"guide":    "gira docs",
+	"upgrade":  "gira update",
+	"ops sync": "gira sync",
+}
+
 func TestCoreCommandSpecsCoverPublicRootHelpCommands(t *testing.T) {
-	public := []string{
-		"guide", "status", "report", "stats", "release", "config", "init", "adopt",
-		"ticket", "new", "start", "workspace", "projects", "repo", "feature",
-		"milestone", "sprint", "dispatch", "goal", "queue", "pm", "mcp", "setup",
-		"run", "epic", "upgrade", "cache", "completion", "version", "audit", "ops",
-		"work", "dev",
+	if err := publicCommandCoverageError(CoreCommandSpecs()); err != nil {
+		t.Fatal(err)
 	}
-	aliasTargets := map[string]string{"new": "ticket new", "start": "ticket start"}
-	for _, name := range public {
-		if target, ok := aliasTargets[name]; ok {
-			spec, found := FindCommandSpec(strings.Split(target, " ")...)
-			if !found || !containsString(spec.Adapter.Aliases, "gira "+name) {
-				t.Fatalf("public command %q has no registry spec or compatibility alias", name)
-			}
-			continue
-		}
-		found := false
-		for _, spec := range CoreCommandSpecs() {
-			if len(spec.Path) > 0 && spec.Path[0] == name {
-				found = true
-				break
-			}
-		}
-		if !found {
-			t.Fatalf("public root-help command %q has no registry spec", name)
-		}
+}
+
+func TestPublicCommandCoverageRejectsMissingSpec(t *testing.T) {
+	withoutInit := removeCommandSpec(CoreCommandSpecs(), "init")
+	err := publicCommandCoverageError(withoutInit)
+	if err == nil || !strings.Contains(err.Error(), `"init"`) {
+		t.Fatalf("coverage gate error = %v, want missing init spec", err)
 	}
-	expectedTiers := map[string]CommandTier{
-		"guide":    CommandTierAssist,
-		"init":     CommandTierManagedDelivery,
-		"adopt":    CommandTierManagedDelivery,
-		"projects": CommandTierManagedDelivery,
-		"repo":     CommandTierManagedDelivery,
-		"sprint":   CommandTierManagedDelivery,
-		"work":     CommandTierCompatibility,
-		"dev":      CommandTierCompatibility,
-	}
-	for name, want := range expectedTiers {
-		for _, spec := range CoreCommandSpecs() {
-			if len(spec.Path) == 0 || spec.Path[0] != name {
-				continue
-			}
-			if spec.Tier != want {
-				t.Fatalf("public command %q tier = %q, want %q", name, spec.Tier, want)
-			}
+
+	wrongTier := append([]CommandSpec(nil), CoreCommandSpecs()...)
+	for i := range wrongTier {
+		if len(wrongTier[i].Path) == 1 && wrongTier[i].Path[0] == "guide" {
+			wrongTier[i].Tier = CommandTierSupporting
 			break
 		}
 	}
-	aliases := map[string]string{
-		"guide":    "gira docs",
-		"upgrade":  "gira update",
-		"ops sync": "gira sync",
+	err = publicCommandCoverageError(wrongTier)
+	if err == nil || !strings.Contains(err.Error(), `"guide"`) {
+		t.Fatalf("coverage gate error = %v, want tier mismatch for guide", err)
 	}
-	for path, alias := range aliases {
-		spec, found := FindCommandSpec(strings.Split(path, " ")...)
-		if !found || !containsString(spec.Adapter.Aliases, alias) {
-			t.Fatalf("public command %q must record alias %q", path, alias)
+}
+
+func publicCommandCoverageError(specs []CommandSpec) error {
+	for _, name := range publicRootHelpCommands {
+		if target, ok := publicCommandAliasTargets[name]; ok {
+			spec, found := findCommandSpecIn(specs, strings.Split(target, " ")...)
+			if !found || !containsString(spec.Adapter.Aliases, "gira "+name) {
+				return fmt.Errorf("public command %q has no registry spec or compatibility alias", name)
+			}
+			continue
+		}
+		if _, found := findTopLevelCommandSpec(specs, name); !found {
+			return fmt.Errorf("public root-help command %q has no registry spec", name)
 		}
 	}
+	for name, want := range expectedPublicCommandTiers {
+		spec, found := findTopLevelCommandSpec(specs, name)
+		if !found {
+			return fmt.Errorf("public command %q has no registry spec", name)
+		}
+		if spec.Tier != want {
+			return fmt.Errorf("public command %q tier = %q, want %q", name, spec.Tier, want)
+		}
+	}
+	for path, alias := range expectedPublicCommandAliases {
+		spec, found := findCommandSpecIn(specs, strings.Split(path, " ")...)
+		if !found || !containsString(spec.Adapter.Aliases, alias) {
+			return fmt.Errorf("public command %q must record alias %q", path, alias)
+		}
+	}
+	return nil
+}
+
+func findTopLevelCommandSpec(specs []CommandSpec, name string) (CommandSpec, bool) {
+	for _, spec := range specs {
+		if len(spec.Path) > 0 && spec.Path[0] == name {
+			return spec, true
+		}
+	}
+	return CommandSpec{}, false
+}
+
+func findCommandSpecIn(specs []CommandSpec, path ...string) (CommandSpec, bool) {
+	key := commandSpecKey(path)
+	for _, spec := range specs {
+		if commandSpecKey(spec.Path) == key {
+			return spec, true
+		}
+	}
+	return CommandSpec{}, false
+}
+
+func removeCommandSpec(specs []CommandSpec, path ...string) []CommandSpec {
+	key := commandSpecKey(path)
+	filtered := make([]CommandSpec, 0, len(specs))
+	for _, spec := range specs {
+		if commandSpecKey(spec.Path) != key {
+			filtered = append(filtered, spec)
+		}
+	}
+	return filtered
 }
 
 func TestCommandCapabilitiesCoverAdapterClasses(t *testing.T) {

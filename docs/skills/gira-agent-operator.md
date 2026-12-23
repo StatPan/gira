@@ -179,3 +179,5 @@ provenance levels and receipt expectations.
   `<!-- gira:agent-skill:start -->` and `<!-- gira:agent-skill:end -->`.
 - The operator-skill budget is 3,650 tokens / 14,250 bytes. Review whether
   content can be tightened before raising it again.
+- Completion is a passing gate, not a prose claim; see
+  `docs/judgment-points.md`.

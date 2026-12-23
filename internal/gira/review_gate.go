@@ -275,6 +275,25 @@ func BuildMergeQueue(client ReviewGateClient, now time.Time, apply bool) (MergeQ
 	if err != nil {
 		return MergeQueueReport{}, err
 	}
+	if finishClient, ok := client.(FinishPolicyClient); ok {
+		for i := range queue.Items {
+			blocker, _, finishErr := finishClient.FinishReviewBlocker(queue.Items[i].PR.Number)
+			if finishErr != nil {
+				queue.Items[i].Blockers = appendUniqueStrings(queue.Items[i].Blockers, "finish_review_unavailable")
+				queue.Items[i].Findings = append(queue.Items[i].Findings, ReviewGateFinding{
+					FindingClass: ReviewFindingClassProvider,
+					Code:         "finish_review_unavailable",
+					Enforced:     true,
+					Message:      finishErr.Error(),
+					Target:       fmt.Sprintf("pr:%d", queue.Items[i].PR.Number),
+				})
+				continue
+			}
+			if blocker != "" {
+				queue.Items[i].Blockers = appendUniqueStrings(queue.Items[i].Blockers, blocker)
+			}
+		}
+	}
 	candidates := make([]ReviewQueueItem, 0)
 	merged := make([]int, 0)
 	for _, item := range queue.Items {
@@ -484,4 +503,54 @@ func ExtractClosureIssueNumbers(body string) []int {
 	}
 	sort.Ints(issues)
 	return issues
+}
+
+// FinishPolicyClient is optional. A client that can evaluate the committed
+// finish review policy exposes it so the merge queue cannot bypass the same
+// gate that ticket finish enforces.
+type FinishPolicyClient interface {
+	FinishReviewBlocker(number int) (blocker string, remediation string, err error)
+}
+
+func (c GHReviewGateClient) FinishReviewBlocker(number int) (string, string, error) {
+	out, err := c.runner.Run("gh", "pr", "view", fmt.Sprintf("%d", number), "--repo", c.repo.FullName(), "--json", "number,state,isDraft,reviewDecision,headRefOid,baseRefOid,baseRefName,url,author")
+	if err != nil {
+		return "", "", err
+	}
+	var pr struct {
+		Number         int    `json:"number"`
+		State          string `json:"state"`
+		IsDraft        bool   `json:"isDraft"`
+		ReviewDecision string `json:"reviewDecision"`
+		HeadRefOid     string `json:"headRefOid"`
+		BaseRefOid     string `json:"baseRefOid"`
+		BaseRefName    string `json:"baseRefName"`
+		URL            string `json:"url"`
+		Author         struct {
+			Login string `json:"login"`
+		} `json:"author"`
+	}
+	if err := json.Unmarshal(out, &pr); err != nil {
+		return "", "", fmt.Errorf("parse pr view: %w", err)
+	}
+	status := DevPRStatusResult{
+		Repo:           c.repo.FullName(),
+		PRNumber:       pr.Number,
+		PRURL:          pr.URL,
+		State:          pr.State,
+		IsDraft:        pr.IsDraft,
+		ReviewDecision: pr.ReviewDecision,
+		HeadSHA:        pr.HeadRefOid,
+		BaseSHA:        pr.BaseRefOid,
+		Author:         pr.Author.Login,
+		Binding:        DevPRBinding{Trusted: true, Source: "merge_queue", BaseRef: pr.BaseRefName},
+	}
+	policy := resolveFinishReviewPolicy(c.repo, status, c.runner)
+	if policy.Value == FinishReviewPolicyMissing && policy.ValidationError == "" {
+		// Repositories without a committed finish policy keep the legacy
+		// review-gate behavior; only an explicit contract adds this gate.
+		return "", "", nil
+	}
+	evidence := finishReviewEvidence(c.repo, status, policy, c.runner)
+	return evidence.Blocker, evidence.Remediation, nil
 }

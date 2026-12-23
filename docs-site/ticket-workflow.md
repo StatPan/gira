@@ -57,7 +57,7 @@ The default branch selection is `auto`:
 | Checkout | Automatic result |
 | --- | --- |
 | Resolved base branch | Create the suggested issue branch from that base. |
-| Existing non-base branch | Bind the current branch without checkout, rename, or push. |
+| Existing non-base branch | Bind the current branch without checkout, rename, or push. A branch whose `issue-N` prefix belongs to another ticket is refused; use `--branch new` or `--current` explicitly. |
 | Detached checkout | Create the suggested issue branch from the recorded/resolved base. |
 
 Use `--branch auto|new|current|NAME` for a deterministic choice. `NAME`

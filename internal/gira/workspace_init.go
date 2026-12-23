@@ -49,6 +49,29 @@ type WorkspaceInitReport struct {
 	NextStep    string           `json:"next_step"`
 }
 
+func ValidateWorkspaceInitRepos(inbox string, repos []string, runner CommandRunner) error {
+	if runner == nil {
+		runner = ExecCommandRunner{}
+	}
+	seen := map[string]struct{}{}
+	targets := append([]string{inbox}, repos...)
+	for _, target := range targets {
+		ref, err := ParseRepoRef(target)
+		if err != nil {
+			return fmt.Errorf("repository %q must be in OWNER/REPO format", target)
+		}
+		key := strings.ToLower(ref.FullName())
+		if _, ok := seen[key]; ok {
+			continue
+		}
+		seen[key] = struct{}{}
+		if _, err := runner.Run("gh", "repo", "view", ref.FullName(), "--json", "name"); err != nil {
+			return fmt.Errorf("repository %s is not accessible; create it or pass an existing --inbox-repo/--repo: %w", ref.FullName(), err)
+		}
+	}
+	return nil
+}
+
 func BuildWorkspaceInitReport(input WorkspaceInitInput) (WorkspaceInitReport, error) {
 	if input.DryRun == input.Apply {
 		return WorkspaceInitReport{}, fmt.Errorf("exactly one of --dry-run or --apply is required")

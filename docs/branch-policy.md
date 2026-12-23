@@ -101,6 +101,8 @@ The default `start_mode: auto` keeps everyday starts short. With no branch
 option, Gira validates the resolved base and then creates the suggested branch
 when the checkout is on that base (or detached); from an existing non-base
 checkout it records the current branch without checkout, rename, or push. It
+refuses to auto-bind a checked-out `issue-N-*` branch that belongs to a
+different ticket and asks for `--branch new` or an explicit `--current`. It
 never binds the resolved base as a work branch. The selected strategy and
 source are visible in dry-run JSON/text (`branch_strategy`, `branch_source`),
 and a non-default name remains an advisory mismatch rather than an error.

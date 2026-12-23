@@ -1275,7 +1275,15 @@ func TestStatsRepoRejectsDuplicateRepoAndReportsBuilderError(t *testing.T) {
 	}
 }
 
+func stubWorkspaceInitRepos(t *testing.T) {
+	t.Helper()
+	previous := validateWorkspaceInitRepos
+	validateWorkspaceInitRepos = func(string, []string) error { return nil }
+	t.Cleanup(func() { validateWorkspaceInitRepos = previous })
+}
+
 func TestWorkspaceInitProjectFlagsJSON(t *testing.T) {
+	stubWorkspaceInitRepos(t)
 	var stdout, stderr bytes.Buffer
 	code := Run([]string{
 		"workspace",
@@ -1313,6 +1321,7 @@ func TestWorkspaceInitProjectFlagsJSON(t *testing.T) {
 }
 
 func TestWorkspaceInitMergeFlagJSON(t *testing.T) {
+	stubWorkspaceInitRepos(t)
 	dir := t.TempDir()
 	configPath := filepath.Join(dir, ".gira", "config.yaml")
 	if err := os.MkdirAll(filepath.Dir(configPath), 0o755); err != nil {
@@ -1349,6 +1358,7 @@ func TestWorkspaceInitMergeFlagJSON(t *testing.T) {
 }
 
 func TestWorkspaceInitGlobalScopeJSON(t *testing.T) {
+	stubWorkspaceInitRepos(t)
 	root := t.TempDir()
 	var stdout, stderr bytes.Buffer
 	code := Run([]string{

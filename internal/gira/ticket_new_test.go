@@ -330,6 +330,7 @@ func TestTicketNewApplyStartRunsStartWork(t *testing.T) {
 	outputs := ticketNewLabelOutputs("type:task", "status:ready")
 	outputs["gh issue create --repo StatPan/gira --title Add retry --body "+defaultTicketNewBody("Add retry")+" --label type:task --label status:ready"] = []byte("https://github.com/StatPan/gira/issues/224\n")
 	outputs["gh api repos/StatPan/gira/issues/224"] = []byte(`{"number":224,"title":"Add retry","state":"open","labels":[{"name":"type:task"},{"name":"status:ready"}]}`)
+	outputs["git status --porcelain"] = nil
 	outputs["git checkout -b issue-224-add-retry origin/main"] = nil
 	outputs["gh api repos/StatPan/gira/issues/224/labels/status:ready -X DELETE"] = nil
 	outputs["gh api repos/StatPan/gira/issues/224/labels -X POST -f labels[]=status:in-progress"] = nil
@@ -434,5 +435,21 @@ func TestTicketNewApplyPreflightStopsBeforeIssueCreate(t *testing.T) {
 	}
 	if containsCall(runner.calls, "gh issue create") {
 		t.Fatalf("issue create should not run on missing labels: %v", runner.calls)
+	}
+}
+
+func TestTicketNewStartRefusesDirtyWorktreeBeforeIssueCreation(t *testing.T) {
+	configureManagedRequiredPolicyTest(t)
+	repo := RepoRef{Owner: "StatPan", Name: "gira"}
+	outputs := ticketNewLabelOutputs("type:task", "status:ready")
+	outputs["git status --porcelain"] = []byte(" M local.txt\n")
+	runner := &ticketNewRunner{outputs: outputs}
+
+	report, err := BuildTicketNewReport(TicketNewInput{Repo: repo, Title: "Add retry", Type: "task", Start: true}, runner)
+	if err == nil || !strings.Contains(err.Error(), "dirty worktree before ticket creation") {
+		t.Fatalf("expected dirty worktree preflight, report=%+v err=%v", report, err)
+	}
+	if containsCall(runner.calls, "gh issue create --repo StatPan/gira --title Add retry --body "+defaultTicketNewBody("Add retry")+" --label type:task --label status:ready") {
+		t.Fatalf("preflight must run before issue creation: %v", runner.calls)
 	}
 }

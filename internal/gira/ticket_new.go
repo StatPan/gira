@@ -161,6 +161,11 @@ func BuildTicketNewReport(input TicketNewInput, runner CommandRunner) (TicketNew
 		report.Approval = TicketNewApprovalEvidence(report)
 		return report, nil
 	}
+	if input.Start {
+		if err := preflightTicketNewStartWorktree(runner); err != nil {
+			return report, err
+		}
+	}
 	created, err := createRepoTicket(input.Repo, input.Title, body, labels, report.Milestone, runner)
 	if err != nil {
 		return report, err
@@ -194,11 +199,22 @@ func BuildTicketNewReport(input TicketNewInput, runner CommandRunner) (TicketNew
 		start, err := StartWorkWithOptions(input.Repo, created.Number, WorkStartOptions{Branch: input.Branch}, runner)
 		report.StartResult = start
 		if err != nil {
-			return report, err
+			return report, fmt.Errorf("ticket #%d was created but start failed; run `gira ticket start %d` after fixing the start error: %w", created.Number, created.Number, err)
 		}
 		report.NextStep = "gira ticket pr --dry-run"
 	}
 	return report, nil
+}
+
+func preflightTicketNewStartWorktree(runner CommandRunner) error {
+	out, err := runner.Run("git", "status", "--porcelain")
+	if err != nil {
+		return fmt.Errorf("check worktree before ticket creation: %w", err)
+	}
+	if strings.TrimSpace(string(out)) != "" {
+		return fmt.Errorf("dirty worktree before ticket creation; commit, stash, or intentionally clear local changes before running ticket new --start")
+	}
+	return nil
 }
 
 func ticketNewStartNextStep(issue int, startMode string, branch string) string {

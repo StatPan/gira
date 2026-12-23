@@ -300,7 +300,7 @@ func TestBuildAdoptRepoReportApplyMergeWritesConfigAndManagedBlock(t *testing.T)
 	output := FormatAdoptRepoReport(report)
 	for _, want := range []string{
 		"config: scope=repo-local workspace_ready=false",
-		"workspace next step: choose an inbox repo, then run: gira workspace init --inbox-repo StatPan/backlog --repo StatPan/gira --path",
+		"workspace next step: choose an inbox repo, then run: gira workspace init --inbox-repo StatPan/INBOX_REPO --repo StatPan/gira --path",
 		"onboarding:",
 		"commit the adopted files and push them to the base branch before creating tickets",
 		"set finish_review_policy: none or required in .gira/config.yaml before the first PR",

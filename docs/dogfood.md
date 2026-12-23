@@ -35,8 +35,8 @@ gira projects sync --config .gira/config.yaml --dry-run
 Create a repo-bound ticket, then start work:
 
 ```bash
-gira ticket new "TITLE" --goal "GOAL" --acceptance "item 1;item 2" --dry-run
-gira ticket new "TITLE" --goal "GOAL" --acceptance "item 1;item 2" --apply --start
+gira ticket new "TITLE" --goal "GOAL" --scope "SCOPE" --acceptance "item 1;item 2" --dry-run
+gira ticket new "TITLE" --goal "GOAL" --scope "SCOPE" --acceptance "item 1;item 2" --apply --start
 ```
 
 For a complete Markdown issue packet, use Gira instead of raw `gh` so the

@@ -120,8 +120,8 @@ The current CLI exposes the Jira-style daily loop through `gira ticket`. Advance
 Agents should use `gira ticket status`, `gira ticket start`, `gira ticket pr`, `gira ticket checks`, `gira ticket wait`, and `gira ticket finish` for lifecycle work. Use raw `gh` only when Gira has no lifecycle command.
 
 ```bash
-gira ticket new "Title" --goal "Goal" --acceptance "item 1;item 2" --dry-run
-gira ticket new "Title" --goal "Goal" --acceptance "item 1;item 2" --apply --start
+gira ticket new "Title" --goal "Goal" --scope "Bounded scope" --acceptance "item 1;item 2" --dry-run
+gira ticket new "Title" --goal "Goal" --scope "Bounded scope" --acceptance "item 1;item 2" --apply --start
 gira ticket start N --dry-run
 gira ticket start N --apply
 gira ticket pr --dry-run

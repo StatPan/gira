@@ -1814,3 +1814,61 @@ func TestWorkStatusNextStepExplainsCheckBlockers(t *testing.T) {
 		t.Fatalf("next step = %q", got)
 	}
 }
+
+func TestIssueNumberFromWorkBranch(t *testing.T) {
+	cases := []struct {
+		branch string
+		want   int
+		ok     bool
+	}{
+		{"issue-42-add-api", 42, true},
+		{"issue/42-add-api", 42, true},
+		{"issue-42", 42, true},
+		{"issue/7", 7, true},
+		{"issue-abc", 0, false},
+		{"issue-0-zero", 0, false},
+		{"release/fix-queue", 0, false},
+		{"", 0, false},
+	}
+	for _, tc := range cases {
+		got, ok := issueNumberFromWorkBranch(tc.branch)
+		if got != tc.want || ok != tc.ok {
+			t.Fatalf("issueNumberFromWorkBranch(%q) = %d,%v want %d,%v", tc.branch, got, ok, tc.want, tc.ok)
+		}
+	}
+}
+
+func TestStartWorkRefusesToAutoBindAnotherTicketsBranch(t *testing.T) {
+	root := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(root, ".gira"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	config := "repo: StatPan/gira\nprofiles:\n  default:\n    labels: []\n    milestones: []\n    issue_templates: []\nbranch_policy:\n  mode: github-flow\n  start_mode: explicit\n"
+	if err := os.WriteFile(filepath.Join(root, ".gira", "config.yaml"), []byte(config), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(root)
+	repo := RepoRef{Owner: "StatPan", Name: "gira"}
+	baseOutputs := func() map[string][]byte {
+		return map[string][]byte{
+			"gh api repos/StatPan/gira/issues/126":                                               []byte(`{"number":126,"title":"Work command","state":"open","labels":[{"name":"status:ready"}]}`),
+			"git branch --show-current":                                                          []byte("issue-9-other-work\n"),
+			"gh api repos/StatPan/gira/issues/126/labels/status:ready -X DELETE":                 nil,
+			"gh api repos/StatPan/gira/issues/126/labels -X POST -f labels[]=status:in-progress": nil,
+		}
+	}
+
+	autoRunner := &workRunner{outputs: baseOutputs()}
+	if _, err := StartWorkWithOptions(repo, 126, WorkStartOptions{Branch: "auto"}, autoRunner); err == nil || !strings.Contains(err.Error(), "belongs to ticket #9") {
+		t.Fatalf("expected cross-ticket branch refusal, got %v", err)
+	}
+	if containsCall(autoRunner.calls, "gh api repos/StatPan/gira/issues/126/labels -X POST -f labels[]=status:in-progress") {
+		t.Fatalf("refusal must happen before mutation: %v", autoRunner.calls)
+	}
+
+	explicitRunner := &workRunner{outputs: baseOutputs()}
+	result, err := StartWorkWithOptions(repo, 126, WorkStartOptions{Current: true}, explicitRunner)
+	if err != nil || result.Branch != "issue-9-other-work" {
+		t.Fatalf("explicit --current must still bind the branch: result=%+v err=%v", result, err)
+	}
+}

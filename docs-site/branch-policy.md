@@ -20,7 +20,9 @@ lifecycle state, and preserve and validate it through the full ticket flow.
 
 The default `start_mode: auto` creates the suggested branch from the resolved
 base (or from a detached checkout), and binds an existing non-base checkout
-without checkout, rename, or push. The resolved base is never bound as a work
+without checkout, rename, or push. It will not auto-bind a checked-out
+`issue-N-*` branch that belongs to a different ticket; pass `--branch new` or
+`--current` to choose deliberately. The resolved base is never bound as a work
 branch. Use `--branch auto|new|current|NAME` for deterministic selection;
 `--create`, `--current`, and `--adopt BRANCH` remain compatibility spellings.
 `--branch` and a compatibility spelling cannot be combined. Set

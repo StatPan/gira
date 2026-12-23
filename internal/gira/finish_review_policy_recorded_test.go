@@ -376,6 +376,9 @@ func TestRecordedReviewGateFailuresAreClosed(t *testing.T) {
 		{name: "gate cannot disable itself", output: githubContentsFile(RecordedReviewGatePath, `{"schema_version":"independent-review-gate/v1","policy":"none","allowed_recorders":["review-bot"],"allowed_base_branches":["main"]}`)},
 		{name: "gate requires a recorder", output: githubContentsFile(RecordedReviewGatePath, `{"schema_version":"independent-review-gate/v1","policy":"required_or_recorded_independent","allowed_recorders":[],"allowed_base_branches":["main"]}`)},
 		{name: "gate requires a base branch", output: githubContentsFile(RecordedReviewGatePath, `{"schema_version":"independent-review-gate/v1","policy":"required_or_recorded_independent","allowed_recorders":["review-bot"],"allowed_base_branches":[]}`)},
+		{name: "gate rejects duplicate policy keys", output: githubContentsFile(RecordedReviewGatePath, `{"schema_version":"independent-review-gate/v1","policy":"none","policy":"required_or_recorded_independent","allowed_recorders":["review-bot"],"allowed_base_branches":["main"]}`)},
+		{name: "gate rejects case-folded duplicate keys", output: githubContentsFile(RecordedReviewGatePath, `{"Schema_Version":"independent-review-gate/v1","schema_version":"independent-review-gate/v1","policy":"required_or_recorded_independent","allowed_recorders":["review-bot"],"allowed_base_branches":["main"]}`)},
+		{name: "gate rejects duplicate recorder keys", output: githubContentsFile(RecordedReviewGatePath, `{"schema_version":"independent-review-gate/v1","policy":"required_or_recorded_independent","allowed_recorders":[],"allowed_recorders":["review-bot"],"allowed_base_branches":["main"]}`)},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -394,6 +397,32 @@ func TestRecordedReviewGateFailuresAreClosed(t *testing.T) {
 				t.Fatalf("invalid gate must block finish with review_policy_invalid, got %+v", evidence)
 			}
 		})
+	}
+}
+
+func TestValidateUniqueJSONKeys(t *testing.T) {
+	valid := []string{
+		`{"a":1,"b":{"c":2,"d":[{"e":3,"f":4}]}}`,
+		`[{"a":1},{"b":2}]`,
+		`{"a":"b","C":"d"}`,
+	}
+	for _, content := range valid {
+		if err := validateUniqueJSONKeys([]byte(content)); err != nil {
+			t.Fatalf("valid JSON %s rejected: %v", content, err)
+		}
+	}
+	invalid := []string{
+		`{"a":1,"a":2}`,
+		`{"A":1,"a":2}`,
+		`{"pol\u0069cy":1,"policy":2}`,
+		`{"\u0050olicy":1,"policy":2}`,
+		`{"a":{"b":1,"B":2}}`,
+		`{"a":[{"b":1,"b":2}]}`,
+	}
+	for _, content := range invalid {
+		if err := validateUniqueJSONKeys([]byte(content)); err == nil {
+			t.Fatalf("duplicate keys accepted in %s", content)
+		}
 	}
 }
 

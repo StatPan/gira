@@ -45,11 +45,12 @@ the same immutable base commit:
 ```
 
 The gate file is the authority for the recorded allowlists. If the base config
-selects recorded mode but the file is missing, malformed, tries to disable
-itself with another policy, or has an empty allowlist, finish fails closed with
-`review_policy_invalid`. A candidate-branch copy of the gate file is never
-read. `recorded_review` in `.gira/config.yaml` is optional and never
-authoritative; the file above supplies the effective settings.
+selects recorded mode but the file is missing, malformed, contains duplicate
+keys after case folding, tries to disable itself with another policy, or has an
+empty allowlist, finish fails closed with `review_policy_invalid`. A
+candidate-branch copy of the gate file is never read. `recorded_review` in
+`.gira/config.yaml` is optional and never authoritative; the file above
+supplies the effective settings.
 
 `allowed_recorders` lists GitHub logins whose submitted PR review may carry the
 receipt. Gira trusts the authenticated GitHub `user.login` on that review and
@@ -127,9 +128,10 @@ binding.
 A reviewer run executed outside Gira's codex launcher (for example by a
 subagent) becomes complete with `gira run complete --id RUN_ID --result-file
 PATH --apply`. It stores the reviewer output as `result.md` and marks the
-manifest `completed`; it never invents a verdict. The command refuses to
-overwrite an already completed run, so each reviewer execution keeps exactly
-one result.
+manifest `completed`; it never invents a verdict. It refuses to write when the
+run already has a recorded result, when the manifest still represents a live
+launcher, or when the manifest's paths point outside the selected state root.
+Creation is exclusive, so concurrent completions cannot overwrite one another.
 
 The command reads the committed base policy and gate file and refuses when the
 repository is not in recorded-review mode, when the authenticated recorder is

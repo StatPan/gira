@@ -18,7 +18,9 @@ Changed:
   so the recording GitHub account may be the PR author and main-only
   repositories can allow `main` as the recorded base. Missing or invalid gate
   files fail closed. `gira run complete` stores a result from a reviewer
-  executed outside Gira's codex launcher and marks that run completed.
+  executed outside Gira's codex launcher and marks that run completed, refusing
+  to overwrite an existing result and using exclusive creation so concurrent
+  completions cannot race.
   `request_changes` becomes a `BLOCKED` receipt with an open blocking finding; a
   later approving run with a stable reviewer identity can resolve it with
   `--resolve`.

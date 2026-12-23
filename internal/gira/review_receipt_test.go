@@ -748,3 +748,14 @@ func mustJSON(t *testing.T, value any) []byte {
 	}
 	return data
 }
+
+func TestDecodeIndependentReviewReceiptRejectsDuplicateKeys(t *testing.T) {
+	body := IndependentReviewReceiptMarker + "\n" + `{"schema_version":"gira-independent-review/v1","verdict":"BLOCKED","Verdict":"GO"}` + "\n"
+	_, marked, err := decodeIndependentReviewReceipt(body)
+	if !marked {
+		t.Fatal("receipt marker must be recognized")
+	}
+	if err == nil || !strings.Contains(err.Error(), "duplicate JSON key") {
+		t.Fatalf("duplicate receipt keys must be rejected, got %v", err)
+	}
+}

@@ -69,12 +69,17 @@ func BuildRunCompleteReport(input RunCompleteInput) (RunCompleteReport, error) {
 	if input.Ticket > 0 && manifest.Ticket != input.Ticket {
 		return RunCompleteReport{}, fmt.Errorf("run %q belongs to ticket #%d, not #%d", runID, manifest.Ticket, input.Ticket)
 	}
-	if strings.TrimSpace(manifest.ResultPath) == "" {
-		return RunCompleteReport{}, fmt.Errorf("run %q has no result path", runID)
-	}
-	resultPath, err := filepath.Abs(manifest.ResultPath)
+	root, err := runStateRoot(input.StateRoot)
 	if err != nil {
-		return RunCompleteReport{}, fmt.Errorf("resolve run result path: %w", err)
+		return RunCompleteReport{}, err
+	}
+	runDir := filepath.Join(root, "runs", runID)
+	manifestPath := filepath.Join(runDir, "manifest.json")
+	resultPath := filepath.Join(runDir, "result.md")
+	// Manifests can be copied between state roots and carry absolute paths.
+	// Only write inside the run directory selected from this state root.
+	if filepath.Clean(manifest.ManifestPath) != manifestPath || filepath.Clean(manifest.ResultPath) != resultPath {
+		return RunCompleteReport{}, fmt.Errorf("run %q paths do not belong to the selected state root; start the run in this state root", runID)
 	}
 	if len(input.Result) == 0 || strings.TrimSpace(string(input.Result)) == "" {
 		return RunCompleteReport{}, fmt.Errorf("run result is empty; record the reviewer output before completing the run")
@@ -82,6 +87,15 @@ func BuildRunCompleteReport(input RunCompleteInput) (RunCompleteReport, error) {
 	if len(input.Result) > maxRunResultBytes {
 		return RunCompleteReport{}, fmt.Errorf("run result is larger than %d bytes", maxRunResultBytes)
 	}
+	now := input.Now
+	if now.IsZero() {
+		now = time.Now().UTC()
+	}
+	// Reconcile launcher state before accepting a new result. A run whose
+	// launcher already wrote result.md is complete even if its manifest still
+	// says running; run status uses the same rule.
+	refreshed, _ := RefreshRunManifest(manifest, now)
+	manifest = refreshed
 	statusBefore := strings.ToLower(strings.TrimSpace(manifest.Status))
 	switch statusBefore {
 	case "completed":
@@ -93,9 +107,8 @@ func BuildRunCompleteReport(input RunCompleteInput) (RunCompleteReport, error) {
 	case "dry-run":
 		return RunCompleteReport{}, fmt.Errorf("run %q was never applied; start it with --apply", runID)
 	}
-	now := input.Now
-	if now.IsZero() {
-		now = time.Now().UTC()
+	if fileHasContent(resultPath) {
+		return RunCompleteReport{}, fmt.Errorf("run %q already has a recorded result at %s; start a new run instead of overwriting it", runID, resultPath)
 	}
 	digest := sha256.Sum256(input.Result)
 	manifest.ResultPath = resultPath
@@ -120,13 +133,24 @@ func BuildRunCompleteReport(input RunCompleteInput) (RunCompleteReport, error) {
 	if input.DryRun {
 		return report, nil
 	}
-	if err := os.MkdirAll(filepath.Dir(resultPath), 0o700); err != nil {
-		return RunCompleteReport{}, fmt.Errorf("create run result directory: %w", err)
+	file, err := os.OpenFile(resultPath, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if err != nil {
+		if os.IsExist(err) {
+			return RunCompleteReport{}, fmt.Errorf("run %q already has a recorded result at %s; start a new run instead of overwriting it", runID, resultPath)
+		}
+		return RunCompleteReport{}, fmt.Errorf("create run result: %w", err)
 	}
-	if err := os.WriteFile(resultPath, input.Result, 0o600); err != nil {
+	if _, err := file.Write(input.Result); err != nil {
+		_ = file.Close()
+		_ = os.Remove(resultPath)
 		return RunCompleteReport{}, fmt.Errorf("write run result: %w", err)
 	}
+	if err := file.Close(); err != nil {
+		_ = os.Remove(resultPath)
+		return RunCompleteReport{}, fmt.Errorf("close run result: %w", err)
+	}
 	if err := WriteRunManifest(manifest); err != nil {
+		_ = os.Remove(resultPath)
 		return RunCompleteReport{}, err
 	}
 	report.Applied = true

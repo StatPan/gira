@@ -227,6 +227,9 @@ func loadRecordedReviewGateAtCommit(repo RepoRef, commitSHA string, runner Comma
 	if err != nil || !found {
 		return nil, found, err
 	}
+	if err := validateUniqueJSONKeys(content); err != nil {
+		return nil, true, fmt.Errorf("invalid %s at PR base %s: %w", RecordedReviewGatePath, commitSHA, err)
+	}
 	decoder := json.NewDecoder(bytes.NewReader(content))
 	var gate RecordedReviewGate
 	if err := decoder.Decode(&gate); err != nil {
@@ -275,6 +278,61 @@ func loadRecordedReviewGateAtCommit(repo RepoRef, commitSHA string, runner Comma
 	gate.AllowedRecorders = recorders
 	gate.AllowedBaseBranches = baseBranches
 	return &gate, true, nil
+}
+
+// validateUniqueJSONKeys rejects duplicate object keys, comparing names after
+// lowercasing so case variants cannot address the same Go field twice. The
+// standard decoder keeps the last duplicate silently, which could make Gira
+// and another consumer of the same file read different policies.
+func validateUniqueJSONKeys(content []byte) error {
+	type objectFrame struct {
+		object    bool
+		expectKey bool
+		keys      map[string]struct{}
+	}
+	decoder := json.NewDecoder(bytes.NewReader(content))
+	var stack []objectFrame
+	for {
+		token, err := decoder.Token()
+		if err == io.EOF {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		switch value := token.(type) {
+		case json.Delim:
+			switch value {
+			case '{':
+				stack = append(stack, objectFrame{object: true, expectKey: true, keys: map[string]struct{}{}})
+			case '[':
+				stack = append(stack, objectFrame{})
+			case '}', ']':
+				stack = stack[:len(stack)-1]
+				if len(stack) > 0 && stack[len(stack)-1].object {
+					stack[len(stack)-1].expectKey = true
+				}
+			}
+		case string:
+			if len(stack) > 0 && stack[len(stack)-1].object {
+				frame := &stack[len(stack)-1]
+				if frame.expectKey {
+					key := strings.ToLower(value)
+					if _, exists := frame.keys[key]; exists {
+						return fmt.Errorf("duplicate JSON key %q", value)
+					}
+					frame.keys[key] = struct{}{}
+					frame.expectKey = false
+				} else {
+					frame.expectKey = true
+				}
+			}
+		default:
+			if len(stack) > 0 && stack[len(stack)-1].object {
+				stack[len(stack)-1].expectKey = true
+			}
+		}
+	}
 }
 
 func sameFinishReviewPolicy(left, right FinishReviewPolicy) bool {
@@ -682,6 +740,9 @@ func decodeIndependentReviewReceipt(body string) (IndependentReviewReceipt, bool
 		return IndependentReviewReceipt{}, false, nil
 	}
 	raw := strings.TrimSpace(strings.TrimPrefix(trimmed, IndependentReviewReceiptMarker))
+	if err := validateUniqueJSONKeys([]byte(raw)); err != nil {
+		return IndependentReviewReceipt{}, true, fmt.Errorf("receipt JSON is malformed: %w", err)
+	}
 	decoder := json.NewDecoder(strings.NewReader(raw))
 	decoder.DisallowUnknownFields()
 	var receipt IndependentReviewReceipt

@@ -85,10 +85,13 @@ reviewed head SHA. On the allowlisted development branch, Gira checks trusted
 receipt history for unresolved malformed receipts and blocking findings before
 considering native approval.
 
-The pull request author cannot record an independent receipt. When Gira can
-read the PR author login, a marked receipt submitted by that author blocks with
-`recorded_review_author`; the receipt must come from a separate account even if
-the author is on the allowlist. Once that history is clear, either a native
+The pull request author cannot record an independent receipt. A marked receipt
+submitted by the PR author is excluded from recorded evidence. If it is the only
+recorded evidence, finish blocks with `recorded_review_author`; a later valid
+receipt from a separate allowlisted recorder, or a native approval on a
+native-only base, can still recover. If a marked receipt exists and the PR author
+login cannot be read, finish fails closed with `review_evidence_unavailable`
+rather than accepting the receipt. Once that history is clear, either a native
 approval on the exact current head or a valid current `GO` can satisfy the
 policy. Native approval does not erase an unresolved recorded blocker. On every
 other base branch, including production, recorded receipts cannot satisfy
@@ -100,19 +103,40 @@ their review.
 
 `gira run receipt` turns a completed `run start --role reviewer` result into
 this receipt format. It reads the selected run manifest and `result.md`, requires
-the run role to be `reviewer`, maps `recommended_action: approve` to `GO` and
-`request_changes` to `BLOCKED` with one open blocking finding, binds the receipt
-to the current PR head/base, and records the run ID as `reviewer.id` with
-`gira-run:RUN_ID` as its run reference. `--dry-run` prints the receipt and posts
-nothing; `--apply` posts one `COMMENTED` PR review.
+the run status to be `completed` and the role to be `reviewer`, and requires the
+run to carry the PR number, head SHA, base ref, and base SHA that the reviewer
+started against. Those values are recorded by `run start` from the linked PR and
+must still match the current PR; otherwise the command refuses and asks for a
+new reviewer run. This prevents an approval of an older head from certifying
+newer commits.
 
-The command accepts a `reviewer_notes`, `notes`, or key-value verdict in the
-result, and `--verdict` can override an ambiguous result. It requires
+The command maps `recommended_action: approve` to `GO` and `request_changes` to
+`BLOCKED` with one open blocking finding. `reviewer.id` is `--reviewer-id` when
+given and the run ID otherwise; `gira-run:RUN_ID` is always the run reference, so
+the execution stays identifiable even when a stable reviewer identity is used.
+`--dry-run` prints the receipt and posts nothing; `--apply` posts one `COMMENTED`
+PR review pinned to the reviewed head SHA and verifies the returned commit
+binding.
+
+The command reads the committed base-branch policy and refuses when the
+repository is not in recorded-review mode, when the authenticated recorder is
+not in `recorded_review.allowed_recorders`, or when the base branch is not in
+`recorded_review.allowed_base_branches`. It also refuses when the recorder is the
+PR author or when the linked PR binding is ambiguous. It requires
 `--implementer-id` and `--implementer-run-ref` so the implementer side is
-inspectable rather than inferred. It refuses to post when the authenticated
-recorder is the PR author. It still records an attestation: the run ID and
-result are inspectable, but they do not cryptographically prove that a separate
-model or person produced the result.
+inspectable rather than inferred.
+
+The result may contain a fenced JSON document, a whole-document JSON object, or a
+key-value verdict. Conflicting verdicts are rejected. `--verdict` may confirm a
+verdict when the result has none, but it cannot contradict the reviewer result.
+An open blocking finding from a later review is not cleared by a new `GO`; pass
+`--resolve FINDING_ID` on a later approving run with the same `--reviewer-id` to
+record an evidenced resolution. Without `--reviewer-id`, each run is a separate
+reviewer identity and its findings cannot be resolved this way.
+
+All of this still records an attestation: the run ID and result are inspectable,
+but they do not cryptographically prove that a separate model or person produced
+the result.
 
 This receipt is an operator-recorded attestation, not an authenticated AI
 identity or proof that a particular model ran. `independent: true`, reviewer

@@ -36,6 +36,10 @@ type RunManifest struct {
 	EventLogPath   string   `json:"event_log_path,omitempty"`
 	StderrLogPath  string   `json:"stderr_log_path,omitempty"`
 	ResultPath     string   `json:"result_path,omitempty"`
+	PullRequest    int      `json:"pull_request,omitempty"`
+	HeadSHA        string   `json:"head_sha,omitempty"`
+	BaseRef        string   `json:"base_ref,omitempty"`
+	BaseSHA        string   `json:"base_sha,omitempty"`
 	Command        []string `json:"command,omitempty"`
 	CommandSummary string   `json:"command_summary,omitempty"`
 	PID            int      `json:"pid,omitempty"`
@@ -63,6 +67,10 @@ type RunStartInput struct {
 	PID           int
 	SafeSummary   string
 	PromptSummary *RunPromptSummary
+	PullRequest   int
+	HeadSHA       string
+	BaseRef       string
+	BaseSHA       string
 }
 
 type RunStartReport struct {
@@ -174,6 +182,10 @@ func BuildRunStartReport(input RunStartInput) (RunStartReport, error) {
 		EventLogPath:   eventLogPath,
 		StderrLogPath:  stderrLogPath,
 		ResultPath:     resultPath,
+		PullRequest:    input.PullRequest,
+		HeadSHA:        strings.TrimSpace(input.HeadSHA),
+		BaseRef:        strings.TrimSpace(input.BaseRef),
+		BaseSHA:        strings.TrimSpace(input.BaseSHA),
 		Command:        command,
 		CommandSummary: shellQuote(command) + " < " + promptPath + " > " + eventLogPath + " 2> " + stderrLogPath,
 		PID:            input.PID,

@@ -2469,7 +2469,7 @@ Discovery tier: `supporting`.
 Usage:
 
 ```bash
-gira run receipt --id RUN_ID [--ticket N] [--repo OWNER/REPO] --implementer-id ID --implementer-run-ref REF --dry-run|--apply [--json]
+gira run receipt --id RUN_ID [--ticket N] [--repo OWNER/REPO] [--reviewer-id ID] --implementer-id ID --implementer-run-ref REF [--resolve FINDING_ID] --dry-run|--apply [--json]
 ```
 
 Flags:
@@ -2478,17 +2478,19 @@ Flags:
 - `--ticket`: Ticket number. Inferred from the selected run when omitted.
 - `--repo`: Target GitHub repo in OWNER/REPO format.
 - `--state-root`: Override private local Gira state root.
+- `--reviewer-id`: Stable reviewer identity used for finding continuity. Defaults to the run id.
 - `--implementer-id`: Implementer identity recorded in the receipt.
 - `--implementer-kind`: Implementer kind: ai or human. Default: ai.
 - `--implementer-run-ref`: Implementer run reference recorded in the receipt.
-- `--verdict`: Override the reviewer result with approve or request_changes.
+- `--verdict`: Confirm approve or request_changes when the reviewer result has no verdict; cannot contradict it.
 - `--evidence-ref`: Inspectable https evidence reference. Repeatable.
 - `--limitation`: Explicit review limitation. Repeatable.
+- `--resolve`: Resolve an existing open finding from the same reviewer identity. Repeatable.
 - `--dry-run`: Preview the receipt without posting it.
-- `--apply`: Post the receipt as a COMMENTED PR review.
+- `--apply`: Post the receipt as a COMMENTED PR review pinned to the reviewed head.
 - `--json`: Emit stable review-receipt-report JSON.
 
-Documented in: `docs/finish-review-policy.md`, `docs/worker-run-manifest.md`, `docs-site/command-reference.md`
+Documented in: `docs/finish-review-policy.md`, `docs/local-runtime-projection-storage.md`, `docs-site/command-reference.md`
 
 ## `run start`
 

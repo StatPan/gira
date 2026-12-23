@@ -1,6 +1,7 @@
 package gira
 
 import (
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -9,9 +10,30 @@ import (
 	"testing"
 )
 
+const reviewReceiptTestHead = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+const reviewReceiptTestBase = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+
+const reviewReceiptTestConfig = `repo: StatPan/gira
+finish_review_policy: required_or_recorded_independent
+branch_policy:
+  development_base: dev
+  production_base: main
+recorded_review:
+  allowed_recorders:
+    - review-bot
+  allowed_base_branches:
+    - dev
+profiles:
+  default:
+    labels: []
+`
+
 type reviewReceiptTestRunner struct {
-	login string
-	posts []string
+	login      string
+	posts      []string
+	postCommit string
+	reviews    []finishReview
+	config     string
 }
 
 func (r *reviewReceiptTestRunner) Run(name string, args ...string) ([]byte, error) {
@@ -19,10 +41,30 @@ func (r *reviewReceiptTestRunner) Run(name string, args ...string) ([]byte, erro
 	switch key {
 	case "gh api user --jq .login":
 		return []byte(r.login + "\n"), nil
+	case "gh api repos/StatPan/gira/contents/.gira/config.yaml --method GET -f ref=" + reviewReceiptTestBase:
+		config := r.config
+		if config == "" {
+			config = reviewReceiptTestConfig
+		}
+		content := base64.StdEncoding.EncodeToString([]byte(config))
+		return json.Marshal(map[string]string{
+			"type": "file", "path": ".gira/config.yaml", "encoding": "base64", "content": content,
+		})
+	case "gh api repos/StatPan/gira/pulls/8/reviews --paginate --slurp":
+		return json.Marshal([][]finishReview{r.reviews})
 	}
-	if name == "gh" && len(args) >= 2 && args[0] == "pr" && args[1] == "review" {
+	if name == "gh" && len(args) >= 6 && args[0] == "api" && args[1] == "--method" && args[2] == "POST" && strings.HasSuffix(args[3], "/pulls/8/reviews") {
 		r.posts = append(r.posts, key)
-		return []byte("review posted\n"), nil
+		commit := ""
+		for _, arg := range args {
+			if strings.HasPrefix(arg, "commit_id=") {
+				commit = strings.TrimPrefix(arg, "commit_id=")
+			}
+		}
+		if r.postCommit != "" {
+			commit = r.postCommit
+		}
+		return json.Marshal(map[string]any{"id": 1, "commit_id": commit, "state": "COMMENTED"})
 	}
 	return nil, fmt.Errorf("unexpected call: %s", key)
 }
@@ -47,6 +89,10 @@ func writeReviewerRunFixture(t *testing.T, stateRoot string, runID string, role 
 		Role:          role,
 		Executor:      "codex",
 		Status:        "completed",
+		PullRequest:   8,
+		HeadSHA:       reviewReceiptTestHead,
+		BaseRef:       "dev",
+		BaseSHA:       reviewReceiptTestBase,
 		ManifestPath:  manifestPath,
 		ResultPath:    resultPath,
 	}
@@ -85,8 +131,10 @@ func TestParseReviewerRunResult(t *testing.T) {
 		{name: "line request changes", text: "Recommended action: request_changes\n", want: "request_changes"},
 		{name: "verdict line", text: "Verdict = APPROVE\n", want: "approve"},
 		{name: "conflicting", text: "recommended_action: approve\nverdict: request_changes\n", wantErr: true},
+		{name: "conflicting json fields", text: `{"recommended_action":"approve","verdict":"request_changes"}`, wantErr: true},
 		{name: "unsupported action", text: "recommended_action: ask_human\n", wantErr: true},
 		{name: "missing", text: "the review finished\n", wantErr: true},
+		{name: "empty", text: "   \n", wantErr: true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -104,6 +152,169 @@ func TestParseReviewerRunResult(t *testing.T) {
 				t.Fatalf("action=%q, want %q", got.Action, tt.want)
 			}
 		})
+	}
+}
+
+func TestReviewReceiptVerdictRejectsContradictingOverride(t *testing.T) {
+	_, err := reviewReceiptVerdict("recommended_action: request_changes\n", "approve")
+	if err == nil || !strings.Contains(err.Error(), "contradicts") {
+		t.Fatalf("an override must not reverse the reviewer result, got %v", err)
+	}
+	verdict, err := reviewReceiptVerdict("notes only\n", "approve")
+	if err != nil || verdict.Action != "approve" {
+		t.Fatalf("an override may confirm a missing verdict: %+v err=%v", verdict, err)
+	}
+}
+
+func TestBuildReviewReceiptRequiresCurrentReviewedBinding(t *testing.T) {
+	stateRoot := t.TempDir()
+	writeReviewerRunFixture(t, stateRoot, "review-run-stale", "reviewer", "recommended_action: approve\n")
+	status := reviewReceiptTestStatus(strings.Repeat("c", 40), reviewReceiptTestBase)
+	runner := &reviewReceiptTestRunner{login: "review-bot"}
+	_, err := BuildReviewReceiptReport(ReviewReceiptInput{
+		Repo:              RepoRef{Owner: "StatPan", Name: "gira"},
+		Ticket:            7,
+		RunID:             "review-run-stale",
+		StateRoot:         stateRoot,
+		ImplementerID:     "implementer-run",
+		ImplementerRunRef: "worker://implementer-run",
+		DryRun:            true,
+	}, &status, runner)
+	if err == nil || !strings.Contains(err.Error(), "start a new reviewer run") {
+		t.Fatalf("a reviewer run bound to another head must be rejected, got %v", err)
+	}
+}
+
+func TestBuildReviewReceiptRequiresRecordedPolicyAndAllowlistedRecorder(t *testing.T) {
+	stateRoot := t.TempDir()
+	writeReviewerRunFixture(t, stateRoot, "review-run-policy", "reviewer", "recommended_action: approve\n")
+	status := reviewReceiptTestStatus(reviewReceiptTestHead, reviewReceiptTestBase)
+	input := ReviewReceiptInput{
+		Repo:              RepoRef{Owner: "StatPan", Name: "gira"},
+		Ticket:            7,
+		RunID:             "review-run-policy",
+		StateRoot:         stateRoot,
+		ImplementerID:     "implementer-run",
+		ImplementerRunRef: "worker://implementer-run",
+		DryRun:            true,
+	}
+
+	runner := &reviewReceiptTestRunner{login: "untrusted-recorder"}
+	_, err := BuildReviewReceiptReport(input, &status, runner)
+	if err == nil || !strings.Contains(err.Error(), "not in recorded_review.allowed_recorders") {
+		t.Fatalf("a recorder outside the committed allowlist must be rejected, got %v", err)
+	}
+
+	runner = &reviewReceiptTestRunner{login: "review-bot", config: "repo: StatPan/gira\nfinish_review_policy: none\nprofiles:\n  default:\n    labels: []\n"}
+	_, err = BuildReviewReceiptReport(input, &status, runner)
+	if err == nil || !strings.Contains(err.Error(), "finish_review_policy") {
+		t.Fatalf("a repository without recorded review must be rejected, got %v", err)
+	}
+}
+
+func TestBuildReviewReceiptRejectsReviewBoundToAnotherCommit(t *testing.T) {
+	stateRoot := t.TempDir()
+	writeReviewerRunFixture(t, stateRoot, "review-run-push", "reviewer", "recommended_action: approve\n")
+	status := reviewReceiptTestStatus(reviewReceiptTestHead, reviewReceiptTestBase)
+	runner := &reviewReceiptTestRunner{login: "review-bot", postCommit: strings.Repeat("d", 40)}
+	_, err := BuildReviewReceiptReport(ReviewReceiptInput{
+		Repo:              RepoRef{Owner: "StatPan", Name: "gira"},
+		Ticket:            7,
+		RunID:             "review-run-push",
+		StateRoot:         stateRoot,
+		ImplementerID:     "implementer-run",
+		ImplementerRunRef: "worker://implementer-run",
+		Apply:             true,
+	}, &status, runner)
+	if err == nil || !strings.Contains(err.Error(), "not reviewed head") {
+		t.Fatalf("a review bound to another commit must be rejected, got %v", err)
+	}
+}
+
+func TestBuildReviewReceiptResolvesEarlierFinding(t *testing.T) {
+	stateRoot := t.TempDir()
+	writeReviewerRunFixture(t, stateRoot, "review-blocked", "reviewer", "recommended_action: request_changes\n")
+	status := reviewReceiptTestStatus(reviewReceiptTestHead, reviewReceiptTestBase)
+	blockedRunner := &reviewReceiptTestRunner{login: "review-bot"}
+	blocked, err := BuildReviewReceiptReport(ReviewReceiptInput{
+		Repo:              RepoRef{Owner: "StatPan", Name: "gira"},
+		Ticket:            7,
+		RunID:             "review-blocked",
+		StateRoot:         stateRoot,
+		ReviewerID:        "reviewer-a",
+		ImplementerID:     "implementer-run",
+		ImplementerRunRef: "worker://implementer-run",
+		DryRun:            true,
+	}, &status, blockedRunner)
+	if err != nil {
+		t.Fatal(err)
+	}
+	prior := finishReview{ID: 21, State: "COMMENTED", CommitID: reviewReceiptTestHead, SubmittedAt: "2026-12-23T10:00:00Z", Body: blocked.Body}
+	prior.User.Login = "review-bot"
+
+	writeReviewerRunFixture(t, stateRoot, "review-approved", "reviewer", "recommended_action: approve\n")
+	runner := &reviewReceiptTestRunner{login: "review-bot", reviews: []finishReview{prior}}
+	report, err := BuildReviewReceiptReport(ReviewReceiptInput{
+		Repo:              RepoRef{Owner: "StatPan", Name: "gira"},
+		Ticket:            7,
+		RunID:             "review-approved",
+		StateRoot:         stateRoot,
+		ReviewerID:        "reviewer-a",
+		ImplementerID:     "implementer-run",
+		ImplementerRunRef: "worker://implementer-run",
+		ResolveFindingIDs: []string{"review-result"},
+		DryRun:            true,
+	}, &status, runner)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if report.Verdict != "GO" || report.Receipt == nil || len(report.Receipt.Findings) != 1 {
+		t.Fatalf("approving run must resolve the earlier finding: %+v", report.Receipt)
+	}
+	if finding := report.Receipt.Findings[0]; finding.Status != "resolved" || finding.ID != "review-result" {
+		t.Fatalf("unexpected resolution finding: %+v", finding)
+	}
+	policy := FinishReviewPolicy{
+		Value: FinishReviewPolicyRecordedIndependent,
+		RecordedReview: &RecordedReviewConfig{
+			AllowedRecorders:    []string{"review-bot"},
+			AllowedBaseBranches: []string{"dev"},
+		},
+	}
+	resolution := finishReview{ID: 22, State: "COMMENTED", CommitID: reviewReceiptTestHead, SubmittedAt: "2026-12-23T10:05:00Z", Body: report.Body}
+	resolution.User.Login = "review-bot"
+	evaluation, _, _, _, _ := evaluateIndependentReviewReceipts(RepoRef{Owner: "StatPan", Name: "gira"}, status, policy, []finishReview{prior, resolution})
+	if evaluation.Status != "independent_recorded" {
+		t.Fatalf("resolved finding must unblock the recorded lane: %+v", evaluation)
+	}
+}
+
+func TestBuildReviewReceiptNextStepPreservesInputs(t *testing.T) {
+	stateRoot := t.TempDir()
+	writeReviewerRunFixture(t, stateRoot, "review-run-next", "reviewer", "recommended_action: approve\n")
+	status := reviewReceiptTestStatus(reviewReceiptTestHead, reviewReceiptTestBase)
+	runner := &reviewReceiptTestRunner{login: "review-bot"}
+	report, err := BuildReviewReceiptReport(ReviewReceiptInput{
+		Repo:              RepoRef{Owner: "StatPan", Name: "gira"},
+		Ticket:            7,
+		RunID:             "review-run-next",
+		StateRoot:         stateRoot,
+		ReviewerID:        "reviewer-a",
+		ImplementerID:     "implementer-run",
+		ImplementerKind:   "human",
+		ImplementerRunRef: "worker://implementer-run",
+		VerdictOverride:   "approve",
+		EvidenceRefs:      []string{"https://example.test/evidence"},
+		Limitations:       []string{"fixture limitation"},
+		DryRun:            true,
+	}, &status, runner)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"--reviewer-id reviewer-a", "--implementer-kind human", "--verdict approve", "--evidence-ref https://example.test/evidence", "--limitation", "fixture limitation", "--apply"} {
+		if !strings.Contains(report.NextStep, want) {
+			t.Fatalf("next step %q missing %q", report.NextStep, want)
+		}
 	}
 }
 
@@ -146,13 +357,19 @@ func TestBuildReviewReceiptApprovePostsAndSatisfiesVerifier(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !applied.Applied || len(runner.posts) != 1 || !strings.Contains(runner.posts[0], "gh pr review 8") {
-		t.Fatalf("apply must post exactly one review: %+v posts=%v", applied, runner.posts)
+	if !applied.Applied || len(runner.posts) != 1 || !strings.Contains(runner.posts[0], "/pulls/8/reviews") || !strings.Contains(runner.posts[0], "commit_id="+headSHA) {
+		t.Fatalf("apply must post exactly one review pinned to the reviewed head: %+v posts=%v", applied, runner.posts)
 	}
 
 	review := finishReview{ID: 11, State: "COMMENTED", CommitID: headSHA, SubmittedAt: "2026-12-23T10:00:00Z", Body: applied.Body}
 	review.User.Login = "review-bot"
-	policy := reviewReceiptValidationPolicy("review-bot", "dev")
+	policy := FinishReviewPolicy{
+		Value: FinishReviewPolicyRecordedIndependent,
+		RecordedReview: &RecordedReviewConfig{
+			AllowedRecorders:    []string{"review-bot"},
+			AllowedBaseBranches: []string{"dev"},
+		},
+	}
 	resolved, _, _, _, _ := evaluateIndependentReviewReceipts(RepoRef{Owner: "StatPan", Name: "gira"}, status, policy, []finishReview{review})
 	if resolved.Status != "independent_recorded" {
 		t.Fatalf("generated receipt must satisfy the verifier: %+v", resolved)
@@ -272,6 +489,153 @@ func TestRecordedReviewRejectsAuthorReceipt(t *testing.T) {
 	got := recordedIndependentReviewEvidence(repo, status, policy, runner, evidence)
 	if got.Blocker != "recorded_review_author" {
 		t.Fatalf("author receipt blocker=%q, want recorded_review_author (%+v)", got.Blocker, got)
+	}
+}
+
+func TestRecordedReviewRequiresAuthorMetadata(t *testing.T) {
+	const (
+		headSHA = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+		baseSHA = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+	)
+	repo := RepoRef{Owner: "StatPan", Name: "gira"}
+	status := reviewReceiptTestStatus(headSHA, baseSHA)
+	status.Author = ""
+	policy := FinishReviewPolicy{
+		Value: FinishReviewPolicyRecordedIndependent,
+		RecordedReview: &RecordedReviewConfig{
+			AllowedRecorders:    []string{"review-bot"},
+			AllowedBaseBranches: []string{"dev"},
+		},
+	}
+	receipt := IndependentReviewReceipt{
+		SchemaVersion: IndependentReviewReceiptSchema,
+		Repository:    repo.FullName(),
+		PullRequest:   8,
+		HeadSHA:       headSHA,
+		BaseRef:       "dev",
+		BaseSHA:       baseSHA,
+		Verdict:       "GO",
+		Reviewer:      IndependentReviewIdentity{ID: "reviewer-a", Kind: "ai", RunRef: "gira-run:reviewer-a"},
+		Implementer:   IndependentReviewIdentity{ID: "implementer-run", Kind: "ai", RunRef: "worker://implementer-run"},
+		Recorder:      "review-bot",
+		Independent:   true,
+		EvidenceRefs:  []string{"https://github.com/StatPan/gira/pull/8"},
+		Findings:      []IndependentReviewFinding{},
+		Limitations:   []string{"test only"},
+	}
+	review := finishReview{ID: 9, State: "COMMENTED", CommitID: headSHA, SubmittedAt: "2026-12-23T10:00:00Z", Body: IndependentReviewReceiptMarker + "\n" + string(mustJSON(t, receipt)) + "\n"}
+	review.User.Login = "review-bot"
+	reviewsKey := "gh api repos/StatPan/gira/pulls/8/reviews --paginate --slurp"
+
+	evidence := FinishReviewEvidence{HeadSHA: headSHA, BaseSHA: baseSHA, Decision: "COMMENTED"}
+	runner := &finishPolicyTestRunner{outputs: map[string][]byte{reviewsKey: mustJSON(t, [][]finishReview{{review}})}}
+	if got := recordedIndependentReviewEvidence(repo, status, policy, runner, evidence); got.Blocker != "review_evidence_unavailable" {
+		t.Fatalf("unreadable author metadata must fail closed, got %+v", got)
+	}
+
+	runner = &finishPolicyTestRunner{outputs: map[string][]byte{
+		reviewsKey: mustJSON(t, [][]finishReview{{review}}),
+		"gh pr view 8 --repo StatPan/gira --json author --jq .author.login": []byte("review-bot\n"),
+	}}
+	if got := recordedIndependentReviewEvidence(repo, status, policy, runner, evidence); got.Blocker != "recorded_review_author" {
+		t.Fatalf("a fetched author receipt must be rejected, got %+v", got)
+	}
+}
+
+func TestBuildReviewReceiptRequiresCompletedRunAndTrustedBinding(t *testing.T) {
+	stateRoot := t.TempDir()
+	manifest := writeReviewerRunFixture(t, stateRoot, "review-run-state", "reviewer", "recommended_action: approve\n")
+	status := reviewReceiptTestStatus(reviewReceiptTestHead, reviewReceiptTestBase)
+	input := ReviewReceiptInput{
+		Repo:              RepoRef{Owner: "StatPan", Name: "gira"},
+		Ticket:            7,
+		RunID:             "review-run-state",
+		StateRoot:         stateRoot,
+		ImplementerID:     "implementer-run",
+		ImplementerRunRef: "worker://implementer-run",
+		DryRun:            true,
+	}
+
+	prepared := manifest
+	prepared.Status = "prepared"
+	data, err := json.Marshal(prepared)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(manifest.ManifestPath, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	runner := &reviewReceiptTestRunner{login: "review-bot"}
+	if _, err := BuildReviewReceiptReport(input, &status, runner); err == nil || !strings.Contains(err.Error(), "completed reviewer run") {
+		t.Fatalf("an incomplete reviewer run must be rejected, got %v", err)
+	}
+
+	if err := os.WriteFile(manifest.ManifestPath, mustJSON(t, manifest), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	untrusted := status
+	untrusted.Binding.Trusted = false
+	if _, err := BuildReviewReceiptReport(input, &untrusted, runner); err == nil || !strings.Contains(err.Error(), "ambiguous or untrusted") {
+		t.Fatalf("an untrusted PR binding must be rejected, got %v", err)
+	}
+}
+
+func TestRecordedReviewRecoversFromAuthorReceipt(t *testing.T) {
+	const (
+		headSHA = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+		baseSHA = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+	)
+	repo := RepoRef{Owner: "StatPan", Name: "gira"}
+	status := reviewReceiptTestStatus(headSHA, baseSHA)
+	status.Author = "implementer"
+	policy := FinishReviewPolicy{
+		Value: FinishReviewPolicyRecordedIndependent,
+		RecordedReview: &RecordedReviewConfig{
+			AllowedRecorders:    []string{"review-bot"},
+			AllowedBaseBranches: []string{"dev"},
+		},
+	}
+	makeReceipt := func(recorder string, reviewerID string) string {
+		receipt := IndependentReviewReceipt{
+			SchemaVersion: IndependentReviewReceiptSchema,
+			Repository:    repo.FullName(),
+			PullRequest:   8,
+			HeadSHA:       headSHA,
+			BaseRef:       "dev",
+			BaseSHA:       baseSHA,
+			Verdict:       "GO",
+			Reviewer:      IndependentReviewIdentity{ID: reviewerID, Kind: "ai", RunRef: "gira-run:" + reviewerID},
+			Implementer:   IndependentReviewIdentity{ID: "implementer-run", Kind: "ai", RunRef: "worker://implementer-run"},
+			Recorder:      recorder,
+			Independent:   true,
+			EvidenceRefs:  []string{"https://github.com/StatPan/gira/pull/8"},
+			Findings:      []IndependentReviewFinding{},
+			Limitations:   []string{"test only"},
+		}
+		return IndependentReviewReceiptMarker + "\n" + string(mustJSON(t, receipt)) + "\n"
+	}
+	authorReview := finishReview{ID: 5, State: "COMMENTED", CommitID: headSHA, SubmittedAt: "2026-12-23T10:00:00Z", Body: makeReceipt("implementer", "author-run")}
+	authorReview.User.Login = "implementer"
+	validReview := finishReview{ID: 6, State: "COMMENTED", CommitID: headSHA, SubmittedAt: "2026-12-23T10:05:00Z", Body: makeReceipt("review-bot", "reviewer-a")}
+	validReview.User.Login = "review-bot"
+	nativeReview := finishReview{ID: 7, State: "APPROVED", CommitID: headSHA, SubmittedAt: "2026-12-23T10:06:00Z"}
+	nativeReview.User.Login = "maintainer"
+	runner := &finishPolicyTestRunner{outputs: map[string][]byte{
+		"gh api repos/StatPan/gira/pulls/8/reviews --paginate --slurp": mustJSON(t, [][]finishReview{{authorReview, validReview, nativeReview}}),
+	}}
+
+	evidence := FinishReviewEvidence{HeadSHA: headSHA, BaseSHA: baseSHA, Decision: "COMMENTED"}
+	got := recordedIndependentReviewEvidence(repo, status, policy, runner, evidence)
+	if got.Status != "independent_recorded" || got.Blocker != "" {
+		t.Fatalf("a later valid receipt must recover from an author receipt: %+v", got)
+	}
+
+	mainOnly := status
+	mainOnly.Binding.BaseRef = "main"
+	nativeEvidence := FinishReviewEvidence{HeadSHA: headSHA, BaseSHA: baseSHA, Decision: "APPROVED"}
+	got = recordedIndependentReviewEvidence(repo, mainOnly, policy, runner, nativeEvidence)
+	if got.Status != "approved" || got.Source != "github_approval" || got.Blocker != "" {
+		t.Fatalf("an author receipt must not veto a native current-head approval: %+v", got)
 	}
 }
 

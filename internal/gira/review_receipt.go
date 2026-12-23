@@ -24,12 +24,14 @@ type ReviewReceiptInput struct {
 	Ticket            int
 	RunID             string
 	StateRoot         string
+	ReviewerID        string
 	ImplementerID     string
 	ImplementerKind   string
 	ImplementerRunRef string
 	VerdictOverride   string
 	EvidenceRefs      []string
 	Limitations       []string
+	ResolveFindingIDs []string
 	DryRun            bool
 	Apply             bool
 }
@@ -90,6 +92,14 @@ func BuildReviewReceiptReport(input ReviewReceiptInput, status *DevPRStatusResul
 	if implementerKind != "ai" && implementerKind != "human" {
 		return ReviewReceiptReport{}, fmt.Errorf("implementer kind must be ai or human")
 	}
+	reviewerID := strings.TrimSpace(input.ReviewerID)
+	if reviewerID == "" {
+		reviewerID = runID
+	}
+	resolveFindingIDs := uniqueNonEmptyStrings(input.ResolveFindingIDs)
+	if len(resolveFindingIDs) > 0 && strings.TrimSpace(input.ReviewerID) == "" {
+		return ReviewReceiptReport{}, fmt.Errorf("--reviewer-id is required when --resolve is used so findings stay bound to the same reviewer identity")
+	}
 
 	manifest, _, err := selectRunManifest(RunSelectInput{Repo: input.Repo, Ticket: input.Ticket, RunID: runID, StateRoot: input.StateRoot})
 	if err != nil {
@@ -112,6 +122,12 @@ func BuildReviewReceiptReport(input ReviewReceiptInput, status *DevPRStatusResul
 	}
 	if !strings.EqualFold(strings.TrimSpace(manifest.Role), "reviewer") {
 		return ReviewReceiptReport{}, fmt.Errorf("run %q role is %q; a reviewer run is required", runID, manifest.Role)
+	}
+	if !strings.EqualFold(strings.TrimSpace(manifest.Status), "completed") {
+		return ReviewReceiptReport{}, fmt.Errorf("run %q status is %q; a completed reviewer run is required", runID, manifest.Status)
+	}
+	if manifest.PullRequest <= 0 || !isFullCommitSHA(manifest.HeadSHA) || !isFullCommitSHA(manifest.BaseSHA) || strings.TrimSpace(manifest.BaseRef) == "" {
+		return ReviewReceiptReport{}, fmt.Errorf("run %q has no reviewed pull request binding; start a new reviewer run so the reviewed head and base are recorded", runID)
 	}
 	resultPath := strings.TrimSpace(manifest.ResultPath)
 	if resultPath == "" {
@@ -136,8 +152,22 @@ func BuildReviewReceiptReport(input ReviewReceiptInput, status *DevPRStatusResul
 	if status.PRNumber <= 0 {
 		return ReviewReceiptReport{}, fmt.Errorf("ticket #%d has no linked pull request", ticket)
 	}
+	if strings.TrimSpace(status.State) != "" && !strings.EqualFold(strings.TrimSpace(status.State), "OPEN") {
+		return ReviewReceiptReport{}, fmt.Errorf("linked pull request #%d state is %q; a review can be posted only to an open pull request", status.PRNumber, status.State)
+	}
+	if !status.Binding.Trusted || strings.HasPrefix(strings.TrimSpace(status.Binding.Source), "ambiguous_") {
+		return ReviewReceiptReport{}, fmt.Errorf("linked pull request #%d binding is ambiguous or untrusted; resolve the linked pull request before posting a receipt", status.PRNumber)
+	}
 	if !isFullCommitSHA(status.HeadSHA) || !isFullCommitSHA(status.BaseSHA) || strings.TrimSpace(status.Binding.BaseRef) == "" {
 		return ReviewReceiptReport{}, fmt.Errorf("linked pull request head, base, or base ref is unavailable")
+	}
+	if manifest.PullRequest != status.PRNumber ||
+		!strings.EqualFold(strings.TrimSpace(manifest.HeadSHA), strings.TrimSpace(status.HeadSHA)) ||
+		strings.TrimSpace(manifest.BaseRef) != strings.TrimSpace(status.Binding.BaseRef) ||
+		!strings.EqualFold(strings.TrimSpace(manifest.BaseSHA), strings.TrimSpace(status.BaseSHA)) {
+		return ReviewReceiptReport{}, fmt.Errorf("reviewer run %q reviewed PR #%d at head %s (base %s %s), but the linked pull request is now #%d at head %s (base %s %s); start a new reviewer run for the current head and base",
+			runID, manifest.PullRequest, valueOrUnknown(manifest.HeadSHA), valueOrUnknown(manifest.BaseRef), valueOrUnknown(manifest.BaseSHA),
+			status.PRNumber, valueOrUnknown(status.HeadSHA), valueOrUnknown(status.Binding.BaseRef), valueOrUnknown(status.BaseSHA))
 	}
 
 	recorder, err := reviewReceiptRecorder(runner)
@@ -157,6 +187,19 @@ func BuildReviewReceiptReport(input ReviewReceiptInput, status *DevPRStatusResul
 	if strings.EqualFold(author, recorder) {
 		return ReviewReceiptReport{}, fmt.Errorf("recorder %q is the pull request author; post the receipt from a separate reviewer account", recorder)
 	}
+	policy := resolveFinishReviewPolicy(input.Repo, *status, runner)
+	if policy.ValidationError != "" {
+		return ReviewReceiptReport{}, fmt.Errorf("repository finish-review policy is invalid: %s", policy.ValidationError)
+	}
+	if policy.Value != FinishReviewPolicyRecordedIndependent || policy.RecordedReview == nil {
+		return ReviewReceiptReport{}, fmt.Errorf("repository finish_review_policy is %q; a recorded receipt is only accepted when the base-branch policy is %s", policy.Value, FinishReviewPolicyRecordedIndependent)
+	}
+	if !containsFold(policy.RecordedReview.AllowedRecorders, recorder) {
+		return ReviewReceiptReport{}, fmt.Errorf("recorder %q is not in recorded_review.allowed_recorders; finish would ignore this receipt", recorder)
+	}
+	if !containsExactTrimmed(policy.RecordedReview.AllowedBaseBranches, status.Binding.BaseRef) {
+		return ReviewReceiptReport{}, fmt.Errorf("base branch %q is not in recorded_review.allowed_base_branches; finish would ignore this receipt", status.Binding.BaseRef)
+	}
 
 	evidenceRefs := append([]string(nil), input.EvidenceRefs...)
 	pullURL := strings.TrimSpace(status.PRURL)
@@ -164,6 +207,13 @@ func BuildReviewReceiptReport(input ReviewReceiptInput, status *DevPRStatusResul
 		pullURL = fmt.Sprintf("https://github.com/%s/pull/%d", input.Repo.FullName(), status.PRNumber)
 	}
 	evidenceRefs = append([]string{pullURL}, evidenceRefs...)
+	resolutionFindings := []IndependentReviewFinding{}
+	if len(resolveFindingIDs) > 0 {
+		resolutionFindings, err = reviewReceiptResolutionFindings(input.Repo, *status, policy, recorder, reviewerID, runID, pullURL, evidenceRefs, resolveFindingIDs, runner)
+		if err != nil {
+			return ReviewReceiptReport{}, err
+		}
+	}
 	limitations := append([]string(nil), input.Limitations...)
 	if verdict.Action == "request_changes" && len(verdict.TestGaps) > 0 {
 		limitations = append(limitations, verdict.TestGaps...)
@@ -181,7 +231,7 @@ func BuildReviewReceiptReport(input ReviewReceiptInput, status *DevPRStatusResul
 		BaseSHA:       status.BaseSHA,
 		Verdict:       "GO",
 		Reviewer: IndependentReviewIdentity{
-			ID:     runID,
+			ID:     reviewerID,
 			Kind:   "ai",
 			RunRef: "gira-run:" + runID,
 		},
@@ -193,7 +243,7 @@ func BuildReviewReceiptReport(input ReviewReceiptInput, status *DevPRStatusResul
 		Recorder:     recorder,
 		Independent:  true,
 		EvidenceRefs: evidenceRefs,
-		Findings:     []IndependentReviewFinding{},
+		Findings:     resolutionFindings,
 		Limitations:  limitations,
 	}
 	switch verdict.Action {
@@ -214,7 +264,7 @@ func BuildReviewReceiptReport(input ReviewReceiptInput, status *DevPRStatusResul
 	default:
 		return ReviewReceiptReport{}, fmt.Errorf("unsupported reviewer action %q", verdict.Action)
 	}
-	if err := validateIndependentReviewReceipt(input.Repo, *status, reviewReceiptValidationPolicy(recorder, status.Binding.BaseRef), recorder, receipt); err != nil {
+	if err := validateIndependentReviewReceipt(input.Repo, *status, policy, recorder, receipt); err != nil {
 		return ReviewReceiptReport{}, fmt.Errorf("generated receipt does not satisfy the verifier: %w", err)
 	}
 	encoded, err := json.MarshalIndent(receipt, "", "  ")
@@ -236,33 +286,152 @@ func BuildReviewReceiptReport(input ReviewReceiptInput, status *DevPRStatusResul
 		Body:          body,
 	}
 	if input.DryRun {
-		report.NextStep = fmt.Sprintf("gira run receipt --id %s --repo %s --ticket %d --implementer-id %s --implementer-run-ref %s --apply", QuoteShellArg(runID), QuoteShellArg(input.Repo.FullName()), ticket, QuoteShellArg(implementerID), QuoteShellArg(implementerRunRef))
+		report.NextStep = reviewReceiptApplyCommand(input, runID, reviewerID, implementerKind, ticket, resolveFindingIDs)
 		return report, nil
 	}
-	if _, err := runner.Run("gh", "pr", "review", strconv.Itoa(status.PRNumber), "--repo", input.Repo.FullName(), "--comment", "--body", body); err != nil {
-		return report, fmt.Errorf("post review receipt: %w", err)
+	if err := postReviewReceipt(input.Repo, *status, body, runner); err != nil {
+		return report, err
 	}
 	report.Applied = true
 	report.NextStep = fmt.Sprintf("gira ticket finish %d --dry-run", ticket)
 	return report, nil
 }
 
+func reviewReceiptApplyCommand(input ReviewReceiptInput, runID string, reviewerID string, implementerKind string, ticket int, resolveFindingIDs []string) string {
+	parts := []string{
+		"gira", "run", "receipt",
+		"--id", QuoteShellArg(runID),
+		"--repo", QuoteShellArg(input.Repo.FullName()),
+		"--ticket", strconv.Itoa(ticket),
+		"--reviewer-id", QuoteShellArg(reviewerID),
+		"--implementer-id", QuoteShellArg(strings.TrimSpace(input.ImplementerID)),
+		"--implementer-run-ref", QuoteShellArg(strings.TrimSpace(input.ImplementerRunRef)),
+	}
+	if implementerKind != "ai" {
+		parts = append(parts, "--implementer-kind", QuoteShellArg(implementerKind))
+	}
+	if strings.TrimSpace(input.StateRoot) != "" {
+		parts = append(parts, "--state-root", QuoteShellArg(strings.TrimSpace(input.StateRoot)))
+	}
+	if strings.TrimSpace(input.VerdictOverride) != "" {
+		parts = append(parts, "--verdict", QuoteShellArg(strings.TrimSpace(input.VerdictOverride)))
+	}
+	for _, ref := range input.EvidenceRefs {
+		parts = append(parts, "--evidence-ref", QuoteShellArg(strings.TrimSpace(ref)))
+	}
+	for _, limitation := range input.Limitations {
+		parts = append(parts, "--limitation", QuoteShellArg(strings.TrimSpace(limitation)))
+	}
+	for _, id := range resolveFindingIDs {
+		parts = append(parts, "--resolve", QuoteShellArg(id))
+	}
+	parts = append(parts, "--apply")
+	return strings.Join(parts, " ")
+}
+
+func postReviewReceipt(repo RepoRef, status DevPRStatusResult, body string, runner CommandRunner) error {
+	out, err := runner.Run("gh", "api", "--method", "POST",
+		fmt.Sprintf("repos/%s/pulls/%d/reviews", repo.FullName(), status.PRNumber),
+		"-f", "commit_id="+status.HeadSHA,
+		"-f", "event=COMMENT",
+		"-f", "body="+body,
+	)
+	if err != nil {
+		return fmt.Errorf("post review receipt: %w", err)
+	}
+	var posted struct {
+		ID       int64  `json:"id"`
+		CommitID string `json:"commit_id"`
+		State    string `json:"state"`
+	}
+	if err := json.Unmarshal(out, &posted); err != nil {
+		return fmt.Errorf("decode posted review: %w", err)
+	}
+	if posted.ID <= 0 {
+		return fmt.Errorf("posted review did not return a review id")
+	}
+	if !strings.EqualFold(strings.TrimSpace(posted.CommitID), strings.TrimSpace(status.HeadSHA)) {
+		return fmt.Errorf("posted review is bound to commit %q, not reviewed head %q", posted.CommitID, status.HeadSHA)
+	}
+	if !strings.EqualFold(strings.TrimSpace(posted.State), "COMMENTED") {
+		return fmt.Errorf("posted review state is %q, want COMMENTED", posted.State)
+	}
+	return nil
+}
+
+func reviewReceiptResolutionFindings(repo RepoRef, status DevPRStatusResult, policy FinishReviewPolicy, recorder string, reviewerID string, runID string, pullURL string, evidenceRefs []string, findingIDs []string, runner CommandRunner) ([]IndependentReviewFinding, error) {
+	reviews, err := fetchFinishReviews(repo, status.PRNumber, runner)
+	if err != nil {
+		return nil, fmt.Errorf("read recorded reviews to resolve findings: %w", err)
+	}
+	open := map[string]struct{}{}
+	for _, review := range reviews {
+		receipt, marked, err := decodeIndependentReviewReceipt(review.Body)
+		if !marked || err != nil {
+			continue
+		}
+		if !strings.EqualFold(strings.TrimSpace(review.User.Login), recorder) ||
+			!strings.EqualFold(strings.TrimSpace(receipt.Reviewer.ID), reviewerID) {
+			continue
+		}
+		if validateIndependentReviewReceiptHistory(repo, status.PRNumber, policy, recorder, receipt) != nil {
+			continue
+		}
+		for _, finding := range receipt.Findings {
+			if finding.Severity != "blocking" {
+				continue
+			}
+			if finding.Status == "open" {
+				open[finding.ID] = struct{}{}
+			} else {
+				delete(open, finding.ID)
+			}
+		}
+	}
+	findings := make([]IndependentReviewFinding, 0, len(findingIDs))
+	for _, id := range findingIDs {
+		if _, exists := open[id]; !exists {
+			return nil, fmt.Errorf("no open blocking finding %q from reviewer %q recorded by %s", id, reviewerID, recorder)
+		}
+		findings = append(findings, IndependentReviewFinding{
+			ID:           id,
+			Severity:     "blocking",
+			Status:       "resolved",
+			Summary:      fmt.Sprintf("Resolved by reviewer run %s.", runID),
+			EvidenceRefs: append([]string(nil), evidenceRefs...),
+		})
+	}
+	return findings, nil
+}
+
 func reviewReceiptVerdict(text string, override string) (ReviewerRunVerdict, error) {
+	text = strings.TrimSpace(text)
+	if text == "" {
+		return ReviewerRunVerdict{}, fmt.Errorf("reviewer result is empty")
+	}
+	overrideAction := ""
 	if value := strings.TrimSpace(override); value != "" {
-		action := normalizeReviewerAction(value)
-		if action != "approve" && action != "request_changes" {
+		overrideAction = normalizeReviewerAction(value)
+		if overrideAction != "approve" && overrideAction != "request_changes" {
 			return ReviewerRunVerdict{}, fmt.Errorf("verdict must be approve or request_changes")
 		}
-		return ReviewerRunVerdict{Action: action}, nil
 	}
 	verdicts := []ReviewerRunVerdict{}
 	for _, match := range reviewerResultFencePattern.FindAllStringSubmatch(text, -1) {
-		if parsed, ok := parseReviewerResultJSON(match[1]); ok {
+		parsed, ok, err := parseReviewerResultJSON(match[1])
+		if err != nil {
+			return ReviewerRunVerdict{}, err
+		}
+		if ok {
 			verdicts = append(verdicts, parsed)
 		}
 	}
-	if strings.HasPrefix(strings.TrimSpace(text), "{") {
-		if parsed, ok := parseReviewerResultJSON(text); ok {
+	if strings.HasPrefix(text, "{") {
+		parsed, ok, err := parseReviewerResultJSON(text)
+		if err != nil {
+			return ReviewerRunVerdict{}, err
+		}
+		if ok {
 			verdicts = append(verdicts, parsed)
 		}
 	}
@@ -274,6 +443,9 @@ func reviewReceiptVerdict(text string, override string) (ReviewerRunVerdict, err
 		verdicts = append(verdicts, ReviewerRunVerdict{Action: action})
 	}
 	if len(verdicts) == 0 {
+		if overrideAction != "" {
+			return ReviewerRunVerdict{Action: overrideAction}, nil
+		}
 		return ReviewerRunVerdict{}, fmt.Errorf("reviewer result has no approve or request_changes verdict")
 	}
 	first := verdicts[0]
@@ -291,27 +463,34 @@ func reviewReceiptVerdict(text string, override string) (ReviewerRunVerdict, err
 	if first.Action != "approve" && first.Action != "request_changes" {
 		return ReviewerRunVerdict{}, fmt.Errorf("reviewer action %q cannot be recorded as a receipt", first.Action)
 	}
+	if overrideAction != "" && overrideAction != first.Action {
+		return ReviewerRunVerdict{}, fmt.Errorf("--verdict %s contradicts the reviewer result verdict %s; reconcile the reviewer result instead of overriding it", overrideAction, first.Action)
+	}
 	return first, nil
 }
 
-func parseReviewerResultJSON(text string) (ReviewerRunVerdict, bool) {
+func parseReviewerResultJSON(text string) (ReviewerRunVerdict, bool, error) {
 	var document reviewerResultDocument
 	if err := json.Unmarshal([]byte(text), &document); err != nil {
-		return ReviewerRunVerdict{}, false
+		return ReviewerRunVerdict{}, false, nil
 	}
-	action := document.RecommendedAction
-	if strings.TrimSpace(action) == "" {
-		action = document.Verdict
+	recommended := normalizeReviewerAction(document.RecommendedAction)
+	verdict := normalizeReviewerAction(document.Verdict)
+	if recommended != "" && verdict != "" && recommended != verdict {
+		return ReviewerRunVerdict{}, false, fmt.Errorf("reviewer result has conflicting verdicts: %s and %s", recommended, verdict)
 	}
-	action = normalizeReviewerAction(action)
+	action := recommended
 	if action == "" {
-		return ReviewerRunVerdict{}, false
+		action = verdict
+	}
+	if action == "" {
+		return ReviewerRunVerdict{}, false, nil
 	}
 	notes := strings.TrimSpace(document.ReviewerNotes)
 	if notes == "" {
 		notes = strings.TrimSpace(document.Notes)
 	}
-	return ReviewerRunVerdict{Action: action, Notes: notes, TestGaps: append([]string(nil), document.TestGaps...)}, true
+	return ReviewerRunVerdict{Action: action, Notes: notes, TestGaps: append([]string(nil), document.TestGaps...)}, true, nil
 }
 
 func normalizeReviewerAction(value string) string {
@@ -348,15 +527,21 @@ func reviewReceiptAuthor(repo RepoRef, pullRequest int, runner CommandRunner) (s
 	return strings.TrimSpace(string(out)), nil
 }
 
-func reviewReceiptValidationPolicy(recorder string, baseRef string) FinishReviewPolicy {
-	return FinishReviewPolicy{
-		Value:  FinishReviewPolicyRecordedIndependent,
-		Source: "run_receipt",
-		RecordedReview: &RecordedReviewConfig{
-			AllowedRecorders:    []string{recorder},
-			AllowedBaseBranches: []string{baseRef},
-		},
+func uniqueNonEmptyStrings(values []string) []string {
+	seen := map[string]struct{}{}
+	out := make([]string, 0, len(values))
+	for _, value := range values {
+		value = strings.TrimSpace(value)
+		if value == "" {
+			continue
+		}
+		if _, exists := seen[value]; exists {
+			continue
+		}
+		seen[value] = struct{}{}
+		out = append(out, value)
 	}
+	return out
 }
 
 func FormatReviewReceiptReport(report ReviewReceiptReport) string {

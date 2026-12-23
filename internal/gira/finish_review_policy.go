@@ -264,14 +264,26 @@ func recordedIndependentReviewEvidence(repo RepoRef, status DevPRStatusResult, p
 	if hasActiveChangesRequestedReview(reviews) {
 		return blockedFinishReview(evidence, "review_changes_requested", "Resolve every active CHANGES_REQUESTED review before finish.")
 	}
-	if author := strings.TrimSpace(status.Author); author != "" {
+	author := strings.TrimSpace(status.Author)
+	if author == "" && hasMarkedReviewReceipt(reviews) {
+		fetched, err := reviewReceiptAuthor(repo, status.PRNumber, runner)
+		if err != nil || strings.TrimSpace(fetched) == "" {
+			return blockedFinishReview(evidence, "review_evidence_unavailable", "The pull request author login is unavailable; restore author metadata before accepting recorded review evidence.")
+		}
+		author = strings.TrimSpace(fetched)
+	}
+	evaluationReviews := reviews
+	authorReceipts := 0
+	if author != "" {
+		evaluationReviews = make([]finishReview, 0, len(reviews))
 		for _, review := range reviews {
-			if !strings.EqualFold(strings.TrimSpace(review.User.Login), author) {
-				continue
+			if strings.EqualFold(strings.TrimSpace(review.User.Login), author) {
+				if _, marked, _ := decodeIndependentReviewReceipt(review.Body); marked {
+					authorReceipts++
+					continue
+				}
 			}
-			if _, marked, _ := decodeIndependentReviewReceipt(review.Body); marked {
-				return blockedFinishReview(evidence, "recorded_review_author", "The pull request author cannot record an independent review; post the receipt from a separate reviewer account.")
-			}
+			evaluationReviews = append(evaluationReviews, review)
 		}
 	}
 	baseRef := strings.TrimSpace(status.Binding.BaseRef)
@@ -290,7 +302,7 @@ func recordedIndependentReviewEvidence(repo RepoRef, status DevPRStatusResult, p
 		}
 		return blockedFinishReview(evidence, "review_approval_stale", "Request a native approving review after the current PR head change.")
 	}
-	resolved, stale, reviewID, recorder, reviewerID := evaluateIndependentReviewReceipts(repo, status, policy, reviews)
+	resolved, stale, reviewID, recorder, reviewerID := evaluateIndependentReviewReceipts(repo, status, policy, evaluationReviews)
 	if resolved.Blocker != "" {
 		return blockedFinishReview(evidence, resolved.Blocker, resolved.Remediation)
 	}
@@ -316,7 +328,19 @@ func recordedIndependentReviewEvidence(repo RepoRef, status DevPRStatusResult, p
 		evidence.Recorder = recorder
 		evidence.ReviewerID = reviewerID
 	}
+	if authorReceipts > 0 {
+		return blockedFinishReview(evidence, "recorded_review_author", "The pull request author cannot record an independent review; post the receipt from a separate reviewer account.")
+	}
 	return blockedFinishReview(evidence, "review_required_but_absent", "Record a versioned independent review on the current PR head using an allowlisted GitHub recorder.")
+}
+
+func hasMarkedReviewReceipt(reviews []finishReview) bool {
+	for _, review := range reviews {
+		if _, marked, _ := decodeIndependentReviewReceipt(review.Body); marked {
+			return true
+		}
+	}
+	return false
 }
 
 func hasCurrentHeadApproval(reviews []finishReview, headSHA string) bool {

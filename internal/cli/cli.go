@@ -1045,7 +1045,7 @@ Usage:
   gira run start [TICKET] --dry-run|--apply [--repo OWNER/REPO] [--role implementer] [--profile default] [--context TEXT|--context-file PATH|-] [--name NAME] [--state-root PATH] [--workdir PATH] [--exec] [--json]
   gira run status --latest|--id RUN_ID [--ticket N] [--repo OWNER/REPO] [--state-root PATH] [--json]
   gira run collect --latest|--id RUN_ID [--ticket N] [--repo OWNER/REPO] [--state-root PATH] [--json]
-  gira run receipt --id RUN_ID [--ticket N] [--repo OWNER/REPO] --implementer-id ID --implementer-run-ref REF --dry-run|--apply [--json]
+  gira run receipt --id RUN_ID [--ticket N] [--repo OWNER/REPO] [--reviewer-id ID] --implementer-id ID --implementer-run-ref REF [--resolve FINDING_ID] --dry-run|--apply [--json]
 
 Commands:
   start    Store a ticket handoff prompt and prepared Codex command in private local state
@@ -1069,12 +1069,14 @@ Flags:
   --exec             Start Codex in the background after writing the manifest
   --dry-run          Preview without writing local run files, or preview a receipt without posting it
   --apply            Write private local run files, or post the receipt review
+  --reviewer-id string Stable reviewer identity; defaults to the run id
   --implementer-id string  Implementer identity for the independent-review receipt
   --implementer-kind string Implementer kind: ai or human. Default: ai
   --implementer-run-ref string Implementer run reference for the receipt
-  --verdict string   Override the reviewer result verdict with approve or request_changes
+  --verdict string   Confirm a verdict when the reviewer result has none; cannot contradict it
   --evidence-ref string Inspectable https evidence reference; repeatable
   --limitation string Explicit review limitation; repeatable
+  --resolve string   Resolve an existing open finding from the same reviewer identity; repeatable
   --json             Emit stable JSON output
   -h, --help         Show help
 `
@@ -4722,7 +4724,7 @@ func runRunStart(args []string, stdout io.Writer, stderr io.Writer) int {
 	}
 	prompt = append(prompt, '\n')
 	promptSummary := gira.SummarizeTicketHandoffPrompt(handoff)
-	report, err := gira.BuildRunStartReport(gira.RunStartInput{
+	runInput := gira.RunStartInput{
 		Repo:          repo,
 		Ticket:        *ticket,
 		Role:          *role,
@@ -4736,7 +4738,14 @@ func runRunStart(args []string, stdout io.Writer, stderr io.Writer) int {
 		Apply:         *apply,
 		SafeSummary:   fmt.Sprintf("local Codex run for %s#%d role=%s", repo.FullName(), *ticket, strings.TrimSpace(*role)),
 		PromptSummary: &promptSummary,
-	})
+	}
+	if handoff.LinkedPR != nil && handoff.LinkedPR.Available {
+		runInput.PullRequest = handoff.LinkedPR.Number
+		runInput.HeadSHA = handoff.LinkedPR.HeadSHA
+		runInput.BaseRef = handoff.LinkedPR.BaseRef
+		runInput.BaseSHA = handoff.LinkedPR.BaseSHA
+	}
+	report, err := gira.BuildRunStartReport(runInput)
 	if err != nil {
 		fmt.Fprintf(stderr, "%v\n", err)
 		return 1
@@ -4837,6 +4846,7 @@ func runRunReceipt(args []string, stdout io.Writer, stderr io.Writer) int {
 	ticket := fs.Int("ticket", 0, "Ticket number; inferred from the selected run when omitted")
 	runID := fs.String("id", "", "Local reviewer run id")
 	stateRoot := fs.String("state-root", "", "Override private local Gira state root")
+	reviewerID := fs.String("reviewer-id", "", "Stable reviewer identity; defaults to the run id")
 	implementerID := fs.String("implementer-id", "", "Implementer identity for the receipt")
 	implementerKind := fs.String("implementer-kind", "ai", "Implementer kind: ai or human")
 	implementerRunRef := fs.String("implementer-run-ref", "", "Implementer run reference for the receipt")
@@ -4850,6 +4860,8 @@ func runRunReceipt(args []string, stdout io.Writer, stderr io.Writer) int {
 	fs.Var(&evidenceRefs, "evidence-ref", "Inspectable https evidence reference. Repeatable.")
 	var limitations repeatedStringFlag
 	fs.Var(&limitations, "limitation", "Explicit review limitation. Repeatable.")
+	var resolveIDs repeatedStringFlag
+	fs.Var(&resolveIDs, "resolve", "Open finding from the same reviewer identity to resolve. Repeatable.")
 	if err := fs.Parse(args); err != nil {
 		fmt.Fprintf(stderr, "%v\n\n", err)
 		_, _ = io.WriteString(stderr, runHelp)
@@ -4874,12 +4886,14 @@ func runRunReceipt(args []string, stdout io.Writer, stderr io.Writer) int {
 		Ticket:            *ticket,
 		RunID:             *runID,
 		StateRoot:         *stateRoot,
+		ReviewerID:        *reviewerID,
 		ImplementerID:     *implementerID,
 		ImplementerKind:   *implementerKind,
 		ImplementerRunRef: *implementerRunRef,
 		VerdictOverride:   *verdict,
 		EvidenceRefs:      append([]string(nil), evidenceRefs...),
 		Limitations:       append([]string(nil), limitations...),
+		ResolveFindingIDs: append([]string(nil), resolveIDs...),
 		DryRun:            *dryRun,
 		Apply:             *apply,
 	}, nil, devCommandRunner)

@@ -9,8 +9,8 @@ Preview every mutation first. The short aliases `gira new` and `gira t n` keep
 the same behavior as `gira ticket new`.
 
 ```bash
-gira new "TITLE" --goal "GOAL" --acceptance "a;b;c" --start --dry-run
-gira new "TITLE" --goal "GOAL" --acceptance "a;b;c" --start --apply
+gira new "TITLE" --goal "GOAL" --scope "BOUNDED SCOPE" --acceptance "a;b;c" --start --dry-run
+gira new "TITLE" --goal "GOAL" --scope "BOUNDED SCOPE" --acceptance "a;b;c" --start --apply
 
 gira ticket pr --dry-run
 gira ticket pr --apply

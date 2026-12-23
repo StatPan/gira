@@ -106,17 +106,27 @@ Choose the smallest path that matches the work:
 1. Authenticate GitHub.
    gh auth status
 
-2. Confirm repo state.
+2. Prepare the repository contract once, before any ticket.
    gira init --repo OWNER/REPO --path . --dry-run
    gira adopt repo --repo OWNER/REPO --path . --dry-run
-   gira status
+   gira adopt repo --repo OWNER/REPO --path . --strategy merge --apply
+   # edit .gira/config.yaml and set finish_review_policy: none or required
+   git add .gira AGENTS.md .gitignore
+   git commit -m "chore: adopt Gira repo contract"
+   git push
+   gira ops sync --repo OWNER/REPO --dry-run
+   gira ops sync --repo OWNER/REPO
 
-3. Create a ticket, then let the automatic branch policy choose safely.
-   gira new "TITLE" --goal "GOAL" --acceptance "item 1;item 2" --apply
-   gira ticket start TICKET --apply
+   Ticket branches start from the remote base, and finish reads
+   finish_review_policy from the PR base commit, so land this contract first.
+   On a protected base branch, land the adopted files through a pull request.
 
-4. Implement the bounded scope and verify locally.
-   go test ./...
+3. Create and start a ticket with an explicit scope.
+   gira new "TITLE" --goal "GOAL" --scope "BOUNDED SCOPE" --acceptance "item 1;item 2" --start --dry-run
+   gira new "TITLE" --goal "GOAL" --scope "BOUNDED SCOPE" --acceptance "item 1;item 2" --start --apply
+
+4. Implement the bounded scope and verify with the repository's own checks.
+   # run the repo test command, for example: go test ./...
 
 5. Open or reuse the linked PR.
    gira ticket pr --apply --draft
@@ -941,7 +951,7 @@ Usage:
 const ticketHelp = `Jira-style ticket lifecycle commands.
 
 Usage:
-  gira ticket new "Title" --dry-run|--apply [--parent N] [--body TEXT|--body-file PATH|-] [--release-impact user-facing|internal|exempt] [--start] [--branch auto|new|current|NAME] [--json]
+  gira ticket new "Title" --dry-run|--apply [--goal TEXT] [--scope TEXT] [--acceptance ITEM;ITEM] [--notes TEXT] [--type TYPE] [--priority P] [--parent N] [--body TEXT|--body-file PATH|-] [--release-impact user-facing|internal|exempt] [--start] [--branch auto|new|current|NAME] [--json]
   gira ticket parent TICKET [--set PARENT|--clear] [--dry-run|--apply] [--repo OWNER/REPO] [--json]
   gira ticket list [--repo OWNER/REPO] [--state open|closed|all] [--label LABEL] [--assignee LOGIN] [--milestone TITLE] [--limit N] [--json]
   gira ticket view|show [TICKET|JIRA-KEY] [--repo OWNER/REPO] [--json]
@@ -985,7 +995,13 @@ Flags:
   --state string   Ticket list state filter: open, closed, or all. Default: open
   --label string   Ticket list filter, or existing repo label for ticket new. Repeatable or comma-separated
   --body string    Full issue body for ticket new. Overrides structured goal/scope fields
-  --body-file string Read full issue body from file, or "-" for stdin
+  --body-file string Read full issue body for ticket new from a file, or "-" for stdin
+  --goal string    One-line goal for ticket new; rendered as "## Goal"
+  --scope string   Bounded scope for ticket new; rendered as "## Scope". Readiness reports needs-refinement without it
+  --acceptance string Semicolon-separated acceptance items for ticket new
+  --notes string   Extra operator notes for ticket new; rendered as "## Notes"
+  --type string    Ticket type for ticket new: epic, story, task, bug, spike, or chore. Default: task
+  --priority string Ticket priority for ticket new: p0, p1, p2, or p3
   --parent int     Native GitHub parent issue for ticket new
   --set int        Set native parent issue for ticket parent
   --clear          Clear native parent issue for ticket parent

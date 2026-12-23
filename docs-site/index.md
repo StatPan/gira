@@ -56,10 +56,13 @@ features:
 ```bash
 gh auth status
 gira init --repo OWNER/REPO --path . --dry-run
-gira adopt repo --repo OWNER/REPO --path . --strategy merge --dry-run
 gira adopt repo --repo OWNER/REPO --path . --strategy merge --apply
-gira new "TITLE" --goal "GOAL" --acceptance "done criteria" --start --dry-run
-gira new "TITLE" --goal "GOAL" --acceptance "done criteria" --start --apply
+# set finish_review_policy: none or required in .gira/config.yaml,
+# then commit and push .gira, AGENTS.md, and .gitignore
+gira ops sync --repo OWNER/REPO --dry-run
+gira ops sync --repo OWNER/REPO
+gira new "TITLE" --goal "GOAL" --scope "SCOPE" --acceptance "done criteria" --start --dry-run
+gira new "TITLE" --goal "GOAL" --scope "SCOPE" --acceptance "done criteria" --start --apply
 gira ticket pr --dry-run
 gira ticket pr --apply
 gira ticket checks

@@ -48,6 +48,11 @@ func TestBuildInitReportReady(t *testing.T) {
 	if !strings.HasSuffix(text, "next step: "+report.NextStep+"\n") {
 		t.Fatalf("init text missing final next step:\n%s", text)
 	}
+	for _, want := range []string{"onboarding:", "commit the adopted files and push them to the base branch", "finish_review_policy", "gira ops sync --repo StatPan/gira"} {
+		if !strings.Contains(text, want) {
+			t.Fatalf("init text missing %q:\n%s", want, text)
+		}
+	}
 }
 
 func TestBuildInitReportFailsWithRemediation(t *testing.T) {

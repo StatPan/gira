@@ -998,7 +998,7 @@ func TestGuideQuickstartDefault(t *testing.T) {
 	if code != 0 {
 		t.Fatalf("exit code = %d, want 0; stderr: %s", code, stderr.String())
 	}
-	for _, want := range []string{"Gira quickstart", "gira new", "gira ticket checks", "gira ticket finish --apply", "gira ticket handoff TICKET", "gira dispatch goal GOAL"} {
+	for _, want := range []string{"Gira quickstart", "gira new", "gira ticket checks", "gira ticket finish --apply", "gira ticket handoff TICKET", "gira dispatch goal GOAL", "--scope \"BOUNDED SCOPE\"", "gira adopt repo --repo OWNER/REPO --path . --strategy merge --apply", "finish_review_policy", "gira ops sync --repo OWNER/REPO"} {
 		if !strings.Contains(stdout.String(), want) {
 			t.Fatalf("guide output missing %q:\n%s", want, stdout.String())
 		}
@@ -4049,6 +4049,19 @@ func TestTicketHelpIncludesListFilters(t *testing.T) {
 		t.Fatalf("exit code = %d, want 0; stderr: %s", code, stderr.String())
 	}
 	for _, want := range []string{"gira ticket list", "gira ticket view|show", "Alias: show", "--state open|closed|all", "--label LABEL", "--assignee LOGIN", "--milestone TITLE"} {
+		if !strings.Contains(stdout.String(), want) {
+			t.Fatalf("ticket help missing %q:\n%s", want, stdout.String())
+		}
+	}
+}
+
+func TestTicketHelpListsStructuredTicketFlags(t *testing.T) {
+	var stdout, stderr bytes.Buffer
+	code := Run([]string{"ticket", "--help"}, &stdout, &stderr)
+	if code != 0 {
+		t.Fatalf("exit code = %d, want 0; stderr: %s", code, stderr.String())
+	}
+	for _, want := range []string{"[--goal TEXT] [--scope TEXT] [--acceptance ITEM;ITEM]", "--goal string", "--scope string", "--acceptance string", "--notes string", "Readiness reports needs-refinement without it"} {
 		if !strings.Contains(stdout.String(), want) {
 			t.Fatalf("ticket help missing %q:\n%s", want, stdout.String())
 		}

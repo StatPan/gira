@@ -43,6 +43,7 @@ type AdoptRepoReport struct {
 	GitHub         AdoptRepoGitHubState `json:"github"`
 	Actions        []AdoptRepoAction    `json:"actions,omitempty"`
 	Warnings       []string             `json:"warnings,omitempty"`
+	Onboarding     []string             `json:"onboarding,omitempty"`
 	NextStep       string               `json:"next_step"`
 	WorkspaceStep  string               `json:"workspace_step,omitempty"`
 	Approval       *ApprovalEvidence    `json:"approval,omitempty"`
@@ -182,6 +183,7 @@ func BuildAdoptRepoReport(input AdoptRepoInput, runner CommandRunner) (AdoptRepo
 		}
 	}
 	report.NextStep = adoptRepoNextStep(report)
+	report.Onboarding = adoptRepoOnboardingNotes(report)
 	report.WorkspaceStep = adoptRepoWorkspaceStep(report)
 	if input.DryRun {
 		report.Approval = AdoptRepoApprovalEvidence(report)
@@ -288,6 +290,12 @@ func planAdoptRepoActions(report AdoptRepoReport, strategy AdoptRepoStrategy) []
 	} else {
 		actions = append(actions, AdoptRepoAction{Action: "pr-template:recommend", Target: ".github/PULL_REQUEST_TEMPLATE.md", Status: "planned", Reason: "optional; use full bootstrap only for fresh repos"})
 	}
+	gitignorePath := filepath.Join(report.Path, ".gitignore")
+	if gitignoreCoversGiraAudit(gitignorePath) {
+		actions = append(actions, AdoptRepoAction{Action: "gitignore:skip", Target: gitignorePath, Status: "skipped", Reason: "Gira local audit state is already ignored"})
+	} else {
+		actions = append(actions, AdoptRepoAction{Action: "gitignore:update", Target: gitignorePath, Status: "planned", Reason: "ignore .gira/audit/ local audit state so ticket start sees a clean worktree"})
+	}
 	if report.Local.IssueTemplateDirExists {
 		actions = append(actions, AdoptRepoAction{Action: "issue-templates:preserve", Target: ".github/ISSUE_TEMPLATE", Status: "skipped", Reason: "existing issue templates are user-owned"})
 	}
@@ -315,6 +323,12 @@ func applyAdoptRepoActions(path string, report *AdoptRepoReport) error {
 			report.Counts.AppliedActions++
 		case "agents:managed-block:insert", "agents:create":
 			if err := upsertAgentsManagedBlock(filepath.Join(path, "AGENTS.md")); err != nil {
+				return err
+			}
+			action.Status = "applied"
+			report.Counts.AppliedActions++
+		case "gitignore:update":
+			if err := ensureGitignoreEntry(filepath.Join(path, ".gitignore"), ".gira/audit/"); err != nil {
 				return err
 			}
 			action.Status = "applied"
@@ -394,6 +408,40 @@ func adoptRepoNextStep(report AdoptRepoReport) string {
 	return fmt.Sprintf("gira ops sync --repo %s --dry-run", QuoteShellArg(report.Repo))
 }
 
+func gitignoreCoversGiraAudit(path string) bool {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return false
+	}
+	for _, line := range strings.Split(string(data), "\n") {
+		switch strings.TrimSpace(line) {
+		case ".gira/audit/", ".gira/audit", "/.gira/audit/", "/.gira/audit":
+			return true
+		}
+	}
+	return false
+}
+
+func ensureGitignoreEntry(path string, entry string) error {
+	data, err := os.ReadFile(path)
+	if err != nil && !os.IsNotExist(err) {
+		return err
+	}
+	prefix := ""
+	if len(data) > 0 && !strings.HasSuffix(string(data), "\n") {
+		prefix = "\n"
+	}
+	return appendSafeLocalFile(path, []byte(prefix+entry+"\n"), 0o644)
+}
+
+func adoptRepoOnboardingNotes(report AdoptRepoReport) []string {
+	return []string{
+		"commit the adopted files and push them to the base branch before creating tickets: ticket branches start from the remote base",
+		"set finish_review_policy: none or required in .gira/config.yaml before the first PR: finish reads it from the PR base commit",
+		fmt.Sprintf("run `gira ops sync --repo %s --dry-run`, then apply it, so tickets have their labels and milestones", QuoteShellArg(report.Repo)),
+	}
+}
+
 func adoptRepoWorkspaceStep(report AdoptRepoReport) string {
 	owner := "OWNER"
 	if repo, err := ParseRepoRef(report.Repo); err == nil {
@@ -430,6 +478,12 @@ func FormatAdoptRepoReport(report AdoptRepoReport) string {
 	}
 	if report.NextStep != "" {
 		fmt.Fprintf(&b, "next step: %s\n", report.NextStep)
+	}
+	if len(report.Onboarding) > 0 {
+		b.WriteString("onboarding:\n")
+		for _, note := range report.Onboarding {
+			fmt.Fprintf(&b, "  - %s\n", note)
+		}
 	}
 	if report.WorkspaceStep != "" && !report.WorkspaceReady {
 		fmt.Fprintf(&b, "workspace next step: %s\n", report.WorkspaceStep)

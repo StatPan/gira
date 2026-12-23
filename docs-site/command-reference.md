@@ -2174,7 +2174,7 @@ Documented in: `docs-site/ticket-workflow.md`, `docs-site/command-reference.md`,
 
 ## `ticket new`
 
-Create a repo-bound executable GitHub issue with structured or full Markdown body input.
+Create a repo-bound executable GitHub issue.
 
 Discovery tier: `managed_delivery`.
 
@@ -2183,7 +2183,7 @@ Compatibility aliases: `gira new`, `gira t new`, `gira t n`.
 Usage:
 
 ```bash
-gira ticket new "Title" --dry-run|--apply [--parent N] [--body TEXT|--body-file PATH|-] [--release-impact MODE] [--start] [--branch auto|new|current|NAME]
+gira ticket new "Title" --dry-run|--apply [--goal TEXT] [--scope TEXT] [--acceptance ITEMS] [--notes TEXT] [--body[-file] PATH] [--release-impact MODE] [--start] [--branch MODE]
 ```
 
 Since: `v1.0.0`
@@ -2191,7 +2191,9 @@ Since: `v1.0.0`
 Flags:
 
 - `--goal`: Structured issue goal.
+- `--scope`: Bounded issue scope; readiness reports needs-refinement without it.
 - `--acceptance`: Semicolon-separated acceptance criteria.
+- `--notes`: Additional operator notes.
 - `--type`: Ticket type: epic, story, task, bug, spike, or chore.
 - `--priority`: Priority: p0, p1, p2, or p3.
 - `--parent`: Native GitHub parent issue for the created ticket.
@@ -2208,7 +2210,7 @@ Examples:
 - Preview structured ticket
 
 ```bash
-gira ticket new "TITLE" --goal "GOAL" --acceptance "a;b;c" --dry-run
+gira ticket new "TITLE" --goal "GOAL" --scope "SCOPE" --acceptance "a;b;c" --dry-run
 ```
 
 - Preview full Markdown packet

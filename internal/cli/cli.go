@@ -4903,13 +4903,13 @@ func runRunComplete(args []string, stdout io.Writer, stderr io.Writer) int {
 		return 2
 	}
 	report, err := gira.BuildRunCompleteReport(gira.RunCompleteInput{
-		Repo:       repo,
-		Ticket:     *ticket,
-		RunID:      *runID,
-		StateRoot:  *stateRoot,
-		Result:     result,
-		DryRun:     *dryRun,
-		Apply:      *apply,
+		Repo:      repo,
+		Ticket:    *ticket,
+		RunID:     *runID,
+		StateRoot: *stateRoot,
+		Result:    result,
+		DryRun:    *dryRun,
+		Apply:     *apply,
 	})
 	if err != nil {
 		fmt.Fprintf(stderr, "%v\n", err)

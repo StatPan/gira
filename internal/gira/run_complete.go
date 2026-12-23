@@ -15,14 +15,14 @@ const RunCompleteReportSchemaVersion = "gira-run-complete-report/v1"
 const maxRunResultBytes = 1 << 20
 
 type RunCompleteInput struct {
-	Repo       RepoRef
-	Ticket     int
-	RunID      string
-	StateRoot  string
-	Result     []byte
-	DryRun     bool
-	Apply      bool
-	Now        time.Time
+	Repo      RepoRef
+	Ticket    int
+	RunID     string
+	StateRoot string
+	Result    []byte
+	DryRun    bool
+	Apply     bool
+	Now       time.Time
 }
 
 type RunCompleteReport struct {

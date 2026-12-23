@@ -520,6 +520,30 @@ func TestRecordedReviewRejectsAuthorReceipt(t *testing.T) {
 	}
 }
 
+func TestRecordedReviewBlocksWithoutAnyReceipt(t *testing.T) {
+	const (
+		headSHA = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+		baseSHA = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+	)
+	repo := RepoRef{Owner: "StatPan", Name: "gira"}
+	status := reviewReceiptTestStatus(headSHA, baseSHA)
+	policy := FinishReviewPolicy{
+		Value: FinishReviewPolicyRecordedIndependent,
+		RecordedReview: &RecordedReviewConfig{
+			AllowedRecorders:    []string{"review-bot"},
+			AllowedBaseBranches: []string{"dev"},
+		},
+	}
+	runner := &finishPolicyTestRunner{outputs: map[string][]byte{
+		"gh api repos/StatPan/gira/pulls/8/reviews --paginate --slurp": mustJSON(t, [][]finishReview{{}}),
+	}}
+	evidence := FinishReviewEvidence{HeadSHA: headSHA, BaseSHA: baseSHA, Decision: "REVIEW_REQUIRED"}
+	got := recordedIndependentReviewEvidence(repo, status, policy, runner, evidence)
+	if got.Blocker != "review_required_but_absent" {
+		t.Fatalf("recorded mode without a receipt must block finish, got %+v", got)
+	}
+}
+
 func TestRecordedReviewRequiresAuthorMetadata(t *testing.T) {
 	const (
 		headSHA = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"

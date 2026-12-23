@@ -175,8 +175,8 @@ func BuildReviewReceiptReport(input ReviewReceiptInput, status *DevPRStatusResul
 	if policy.ValidationError != "" {
 		return ReviewReceiptReport{}, fmt.Errorf("repository finish-review policy is invalid: %s", policy.ValidationError)
 	}
-	if policy.Value != FinishReviewPolicyRecordedIndependent || policy.RecordedReview == nil {
-		return ReviewReceiptReport{}, fmt.Errorf("repository finish_review_policy is %q; a recorded receipt is only accepted when the base-branch policy is %s", policy.Value, FinishReviewPolicyRecordedIndependent)
+	if !isRecordedReviewPolicy(policy.Value) || policy.RecordedReview == nil {
+		return ReviewReceiptReport{}, fmt.Errorf("repository finish_review_policy is %q; a recorded receipt is only accepted when the base-branch policy is %s or %s", policy.Value, FinishReviewPolicyRecordedIndependent, FinishReviewPolicyRecordedOnly)
 	}
 	if !containsFold(policy.RecordedReview.AllowedRecorders, recorder) {
 		return ReviewReceiptReport{}, fmt.Errorf("recorder %q is not in recorded_review.allowed_recorders; finish would ignore this receipt", recorder)

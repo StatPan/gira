@@ -172,12 +172,12 @@ func parseInitConfigContent(path string, content []byte) (InitConfig, error) {
 
 func validateFinishReviewPolicyConfig(path string, cfg InitConfig) error {
 	value := strings.ToLower(strings.TrimSpace(cfg.FinishReviewPolicy))
-	if value != "" && value != FinishReviewPolicyRequired && value != FinishReviewPolicyNone && value != FinishReviewPolicyRecordedIndependent {
-		return fmt.Errorf("invalid init config %q: finish_review_policy must be %q, %q, or %q", path, FinishReviewPolicyRequired, FinishReviewPolicyNone, FinishReviewPolicyRecordedIndependent)
+	if value != "" && value != FinishReviewPolicyRequired && value != FinishReviewPolicyNone && !isRecordedReviewPolicy(value) {
+		return fmt.Errorf("invalid init config %q: finish_review_policy must be %q, %q, %q, or %q", path, FinishReviewPolicyRequired, FinishReviewPolicyNone, FinishReviewPolicyRecordedIndependent, FinishReviewPolicyRecordedOnly)
 	}
-	if value != FinishReviewPolicyRecordedIndependent {
+	if !isRecordedReviewPolicy(value) {
 		if cfg.RecordedReview != nil {
-			return fmt.Errorf("invalid init config %q: recorded_review requires finish_review_policy: %s", path, FinishReviewPolicyRecordedIndependent)
+			return fmt.Errorf("invalid init config %q: recorded_review requires finish_review_policy: %s or %s", path, FinishReviewPolicyRecordedIndependent, FinishReviewPolicyRecordedOnly)
 		}
 		return nil
 	}

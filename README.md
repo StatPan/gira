@@ -148,8 +148,8 @@ Read before writing. For repository setup, run init from a clean checkout so Gir
 gira init --repo OWNER/REPO --path . --dry-run
 gira adopt repo --repo OWNER/REPO --path . --dry-run
 gira adopt repo --repo OWNER/REPO --path . --strategy merge --apply
-# set finish_review_policy: none or required in .gira/config.yaml,
-# then commit and push .gira, AGENTS.md, and .gitignore
+# set finish_review_policy: none, required, required_or_recorded_independent,
+# or recorded_only in .gira/config.yaml, then commit and push .gira, AGENTS.md, and .gitignore
 gira ops sync --repo OWNER/REPO --dry-run
 gira ops sync --repo OWNER/REPO
 gira status --repo OWNER/REPO

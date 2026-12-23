@@ -8,6 +8,14 @@ Gira uses SemVer tags. The bump rule is in `docs/release-distribution.md` ("Vers
 
 Changed:
 
+- `finish_review_policy: recorded_only` requires a current-head recorded GO
+  receipt on an allowlisted base branch. A native GitHub approval, even on the
+  exact head, no longer satisfies finish in this mode; the existing
+  `required_or_recorded_independent` behavior is unchanged. The base gate's
+  `policy` must match the configured mode or finish fails closed. This tightens
+  only merges that go through `gira ticket finish`; direct web merges never call
+  finish and are not closed by this mode.
+
 - `gira doctor` now reports the finish review policy read at the default branch
   head. A recorded policy whose head lacks
   `config/independent-review-gate.v1.json` fails with the gate path and head; a

@@ -34,7 +34,7 @@ pass through repository scripts, so those scripts stay as defense in depth and
 are not removed.
 
 ```yaml
-finish_review_policy: required # or: none
+finish_review_policy: required # or: none, required_or_recorded_independent, recorded_only
 ```
 
 `required` accepts only a native GitHub approving review on the exact current
@@ -51,8 +51,13 @@ approval is not available for its PRs. The opt-in must itself already exist at
 the PR base. It is not limited to a development branch: any base branch listed
 in the gate policy can accept receipts, so a main-only repository keeps `main`.
 
+A repository that wants the recorded receipt to be the only acceptable review
+evidence uses `recorded_only` instead. Both recorded modes read the same gate
+file, but `required_or_recorded_independent` still accepts a current-head native
+approval when no receipt exists, while `recorded_only` never does:
+
 ```yaml
-finish_review_policy: required_or_recorded_independent
+finish_review_policy: required_or_recorded_independent # or: recorded_only
 branch_policy:
   mode: github-flow
 ```
@@ -69,6 +74,11 @@ the same immutable base commit:
 }
 ```
 
+The gate's `policy` must match the mode selected by the base config. A gate that
+declares the other recorded mode, another policy, or no policy fails closed with
+`review_policy_invalid`; the gate can narrow where receipts apply but cannot
+change which mode the repository selected.
+
 The gate file is the authority for the recorded allowlists. If the base config
 selects recorded mode but the file is missing, malformed, contains duplicate
 keys after case folding, tries to disable itself with another policy, or has an
@@ -76,6 +86,14 @@ empty allowlist, finish fails closed with `review_policy_invalid`. A
 candidate-branch copy of the gate file is never read. `recorded_review` in
 `.gira/config.yaml` is optional and never authoritative; the file above
 supplies the effective settings.
+
+`recorded_only` accepts only a current-head GO receipt on a base branch listed
+in the gate's `allowed_base_branches`. A native approval, even on the exact
+head, does not satisfy it; a base branch outside the allowlist reports
+`recorded_review_target_not_allowed`. This mode tightens merges that go through
+`gira ticket finish` only. Merging directly on GitHub never invokes finish, so
+the web-merge path stays open unless the repository enforces a required status
+check or runs its own pre-check script in CI.
 
 `allowed_recorders` lists GitHub logins whose submitted PR review may carry the
 receipt. Gira trusts the authenticated GitHub `user.login` on that review and

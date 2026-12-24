@@ -3,8 +3,10 @@
 package cli
 
 import (
+	"fmt"
 	"os/exec"
 	"sync"
+	"syscall"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
@@ -15,33 +17,81 @@ var (
 	runProcessJobs   = map[*exec.Cmd]windows.Handle{}
 )
 
-func configureRunProcess(cmd *exec.Cmd) {
+// configureRunProcess creates the job that owns the executor and marks the
+// child suspended so job assignment completes before executor code can run.
+func configureRunProcess(cmd *exec.Cmd) error {
 	if cmd == nil {
-		return
+		return fmt.Errorf("run command is missing")
 	}
 	job, err := windows.CreateJobObject(nil, nil)
 	if err != nil {
-		return
+		return fmt.Errorf("create run job object: %w", err)
 	}
+	if cmd.SysProcAttr == nil {
+		cmd.SysProcAttr = &syscall.SysProcAttr{}
+	}
+	cmd.SysProcAttr.CreationFlags |= windows.CREATE_SUSPENDED
 	runProcessJobsMu.Lock()
 	runProcessJobs[cmd] = job
 	runProcessJobsMu.Unlock()
+	return nil
 }
 
-func trackRunProcessTree(cmd *exec.Cmd) {
+// trackRunProcessTree assigns the suspended child to its job and only resumes
+// it after ownership is established. Any failure leaves the child suspended
+// for the caller's rollback kill.
+func trackRunProcessTree(cmd *exec.Cmd) error {
 	if cmd == nil || cmd.Process == nil {
-		return
+		return fmt.Errorf("run process is missing")
 	}
 	job := runProcessJob(cmd)
 	if job == 0 {
-		return
+		return fmt.Errorf("run job object is missing")
 	}
 	process, err := windows.OpenProcess(windows.PROCESS_SET_QUOTA|windows.PROCESS_TERMINATE|windows.PROCESS_QUERY_LIMITED_INFORMATION, false, uint32(cmd.Process.Pid))
 	if err != nil {
-		return
+		return fmt.Errorf("open suspended run process: %w", err)
 	}
-	defer windows.CloseHandle(process)
-	_ = windows.AssignProcessToJobObject(job, process)
+	assignErr := windows.AssignProcessToJobObject(job, process)
+	_ = windows.CloseHandle(process)
+	if assignErr != nil {
+		return fmt.Errorf("assign run process to job object: %w", assignErr)
+	}
+	if err := resumeSuspendedWindowsProcess(uint32(cmd.Process.Pid)); err != nil {
+		return err
+	}
+	return nil
+}
+
+func resumeSuspendedWindowsProcess(pid uint32) error {
+	snapshot, err := windows.CreateToolhelp32Snapshot(windows.TH32CS_SNAPTHREAD, 0)
+	if err != nil {
+		return fmt.Errorf("snapshot run process threads: %w", err)
+	}
+	defer windows.CloseHandle(snapshot)
+	var entry windows.ThreadEntry32
+	entry.Size = uint32(unsafe.Sizeof(entry))
+	resumed := 0
+	err = windows.Thread32First(snapshot, &entry)
+	for err == nil {
+		if entry.OwnerProcessID == pid {
+			thread, openErr := windows.OpenThread(windows.THREAD_SUSPEND_RESUME, false, entry.ThreadID)
+			if openErr != nil {
+				return fmt.Errorf("open run process thread: %w", openErr)
+			}
+			_, resumeErr := windows.ResumeThread(thread)
+			_ = windows.CloseHandle(thread)
+			if resumeErr != nil {
+				return fmt.Errorf("resume run process: %w", resumeErr)
+			}
+			resumed++
+		}
+		err = windows.Thread32Next(snapshot, &entry)
+	}
+	if resumed == 0 {
+		return fmt.Errorf("suspended run process has no resumable thread")
+	}
+	return nil
 }
 
 func releaseRunProcessTree(cmd *exec.Cmd) {
@@ -55,12 +105,10 @@ func killRunProcessTree(cmd *exec.Cmd) {
 		releaseRunProcessTree(cmd)
 		return
 	}
-	pid := uint32(cmd.Process.Pid)
 	if job := takeRunProcessJob(cmd); job != 0 {
 		_ = windows.TerminateJobObject(job, 1)
 		_ = windows.CloseHandle(job)
 	}
-	terminateWindowsProcessTree(pid)
 	_ = cmd.Process.Kill()
 }
 
@@ -82,57 +130,4 @@ func takeRunProcessJob(cmd *exec.Cmd) windows.Handle {
 	job := runProcessJobs[cmd]
 	delete(runProcessJobs, cmd)
 	return job
-}
-
-func terminateWindowsProcessTree(root uint32) {
-	if root == 0 {
-		return
-	}
-	children := map[uint32][]uint32{}
-	snapshot, err := windows.CreateToolhelp32Snapshot(windows.TH32CS_SNAPPROCESS, 0)
-	if err == nil {
-		defer windows.CloseHandle(snapshot)
-		var entry windows.ProcessEntry32
-		entry.Size = uint32(unsafe.Sizeof(entry))
-		if err := windows.Process32First(snapshot, &entry); err == nil {
-			for {
-				if entry.ProcessID != 0 && entry.ProcessID != entry.ParentProcessID {
-					children[entry.ParentProcessID] = append(children[entry.ParentProcessID], entry.ProcessID)
-				}
-				if err := windows.Process32Next(snapshot, &entry); err != nil {
-					break
-				}
-			}
-		}
-	}
-	var descendants []uint32
-	seen := map[uint32]bool{root: true}
-	queue := []uint32{root}
-	for len(queue) > 0 {
-		current := queue[0]
-		queue = queue[1:]
-		for _, child := range children[current] {
-			if !seen[child] {
-				seen[child] = true
-				descendants = append(descendants, child)
-				queue = append(queue, child)
-			}
-		}
-	}
-	for i := len(descendants) - 1; i >= 0; i-- {
-		terminateWindowsProcess(descendants[i])
-	}
-	terminateWindowsProcess(root)
-}
-
-func terminateWindowsProcess(pid uint32) {
-	if pid == 0 {
-		return
-	}
-	process, err := windows.OpenProcess(windows.PROCESS_TERMINATE, false, pid)
-	if err != nil {
-		return
-	}
-	defer windows.CloseHandle(process)
-	_ = windows.TerminateProcess(process, 1)
 }

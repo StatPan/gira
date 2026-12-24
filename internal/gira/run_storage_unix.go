@@ -369,7 +369,7 @@ func (d *anchoredDir) resultHasContent(name string) (bool, error) {
 	return info.Size() > 0, nil
 }
 
-func cleanupVerifiedResultDescriptors(resultFile, dirFile *os.File) error {
+func cleanupVerifiedResultDescriptors(resultFile, dirFile *os.File, exitCode int) error {
 	var cleanupErr error
 	if resultFile != nil && dirFile != nil {
 		info, statErr := resultFile.Stat()
@@ -382,7 +382,7 @@ func cleanupVerifiedResultDescriptors(resultFile, dirFile *os.File) error {
 			dirFile = nil
 		} else {
 			dir := &anchoredDir{file: dirFile}
-			cleanupErr = writeVerifiedResultSeal(dir, resultFile, info)
+			cleanupErr = writeVerifiedResultSeal(dir, resultFile, info, exitCode)
 		}
 	}
 	if dirFile != nil {
@@ -394,7 +394,7 @@ func cleanupVerifiedResultDescriptors(resultFile, dirFile *os.File) error {
 	return cleanupErr
 }
 
-func writeVerifiedResultSeal(dir *anchoredDir, resultFile *os.File, resultInfo os.FileInfo) error {
+func writeVerifiedResultSeal(dir *anchoredDir, resultFile *os.File, resultInfo os.FileInfo, exitCode int) error {
 	entry, err := dir.openRead("result.md")
 	if err != nil {
 		return fmt.Errorf("open result for supervisor seal: %w", err)
@@ -433,6 +433,7 @@ func writeVerifiedResultSeal(dir *anchoredDir, resultFile *os.File, resultInfo o
 		Identity:      identity,
 		Size:          resultInfo.Size(),
 		SHA256:        hex.EncodeToString(h.Sum(nil)),
+		ExitCode:      exitCode,
 	}
 	data, err := json.MarshalIndent(seal, "", "  ")
 	if err != nil {

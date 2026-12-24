@@ -961,8 +961,60 @@ func TestInspectRunResultRejectsUnsealedWriteAfterStat(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if _, _, _, _, err := inspectRunResultInDir(manifest, runDir, true); err == nil || !strings.Contains(err.Error(), "changed during inspection") {
+	if _, _, _, _, _, err := inspectRunResultInDir(manifest, runDir, true, true); err == nil || !strings.Contains(err.Error(), "changed during inspection") {
 		t.Fatalf("post-stat write inspection error = %v, want changed during inspection", err)
+	}
+}
+
+func TestRefreshLiveExecutorOutputGrowthStaysRunning(t *testing.T) {
+	stateRoot := t.TempDir()
+	start, err := BuildRunStartReport(RunStartInput{
+		Repo:      RepoRef{Owner: "StatPan", Name: "gira"},
+		Ticket:    1071,
+		RunID:     "live-growth-run",
+		StateRoot: stateRoot,
+		WorkDir:   t.TempDir(),
+		Apply:     true,
+		Exec:      true,
+		PID:       424242,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(start.Manifest.ResultPath, []byte("first line\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	manifest := start.Manifest
+	manifest.PIDIdentity = "live-identity"
+	oldRunning := runProcessRunning
+	oldFileStat := afterRunResultFileStat
+	t.Cleanup(func() {
+		runProcessRunning = oldRunning
+		afterRunResultFileStat = oldFileStat
+	})
+	runProcessRunning = func(pid int, identity string) bool {
+		return pid == 424242 && identity == "live-identity"
+	}
+	afterRunResultFileStat = func() {
+		afterRunResultFileStat = func() {}
+		file, err := os.OpenFile(manifest.ResultPath, os.O_WRONLY|os.O_APPEND, 0o600)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := file.WriteString("second line\n"); err != nil {
+			_ = file.Close()
+			t.Fatal(err)
+		}
+		if err := file.Close(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	refreshed, _, err := RefreshRunManifest(manifest, time.Now().UTC())
+	if err != nil {
+		t.Fatalf("live executor output growth refresh failed: %v", err)
+	}
+	if refreshed.Status != "running" || refreshed.ResultSHA256 != "" {
+		t.Fatalf("live output growth refresh = %+v, want running without digest", refreshed)
 	}
 }
 
@@ -1026,5 +1078,52 @@ func TestStatusRefreshRejectsReplacedSelectedDirectoryAfterLock(t *testing.T) {
 	}
 	if refreshed, err := refreshAndPersistSelectedRunManifest(*selected, time.Now().UTC()); err == nil {
 		t.Fatalf("status refresh returned detached manifest after path replacement: %+v", refreshed)
+	}
+}
+
+func TestWriteRunManifestReplacesAtomicallyWithoutTruncatingHardlink(t *testing.T) {
+	stateRoot := t.TempDir()
+	start, err := BuildRunStartReport(RunStartInput{
+		Repo:      RepoRef{Owner: "StatPan", Name: "gira"},
+		Ticket:    1071,
+		RunID:     "atomic-manifest-run",
+		StateRoot: stateRoot,
+		WorkDir:   t.TempDir(),
+		Apply:     true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	original, err := os.ReadFile(start.Manifest.ManifestPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	hardlink := filepath.Join(t.TempDir(), "manifest-hardlink.json")
+	if err := os.Link(start.Manifest.ManifestPath, hardlink); err != nil {
+		t.Skipf("hardlink unavailable: %v", err)
+	}
+	updated := start.Manifest
+	updated.Status = "running"
+	updated.PID = 4242
+	if err := WriteRunManifest(updated); err != nil {
+		t.Fatalf("WriteRunManifest updated: %v", err)
+	}
+	linked, err := os.ReadFile(hardlink)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(linked) != string(original) {
+		t.Fatalf("manifest update truncated hard-linked inode: got %q want %q", linked, original)
+	}
+	persistedData, err := os.ReadFile(start.Manifest.ManifestPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var persisted RunManifest
+	if err := json.Unmarshal(persistedData, &persisted); err != nil {
+		t.Fatal(err)
+	}
+	if persisted.Status != "running" || persisted.PID != 4242 {
+		t.Fatalf("updated manifest = %+v, want running pid 4242", persisted)
 	}
 }

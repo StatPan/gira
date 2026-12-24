@@ -55,6 +55,7 @@ type RunManifest struct {
 	ResultIdentity     string   `json:"result_identity,omitempty"`
 	ResultSHA256       string   `json:"result_sha256,omitempty"`
 	ResultSealRequired bool     `json:"result_seal_required,omitempty"`
+	ExitCode           int      `json:"exit_code,omitempty"`
 	storage            *runStorageAnchor
 	runDirInfo         os.FileInfo
 	runDir             *anchoredDir
@@ -401,13 +402,39 @@ func WriteRunManifest(manifest RunManifest) error {
 	if manifest.storage != nil {
 		return manifest.storage.writeManifest(manifest.ManifestPath, data)
 	}
-	if err := os.MkdirAll(filepath.Dir(manifest.ManifestPath), 0o700); err != nil {
-		return fmt.Errorf("create run manifest directory: %w", err)
-	}
-	if err := os.WriteFile(manifest.ManifestPath, data, 0o600); err != nil {
+	if err := writeRunManifestFileAtomic(manifest.ManifestPath, data); err != nil {
 		return fmt.Errorf("write run manifest: %w", err)
 	}
 	return nil
+}
+
+func writeRunManifestFileAtomic(path string, data []byte) error {
+	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return fmt.Errorf("create run manifest directory: %w", err)
+	}
+	temp, err := os.CreateTemp(dir, ".manifest.json.tmp-*")
+	if err != nil {
+		return err
+	}
+	tempPath := temp.Name()
+	defer func() { _ = os.Remove(tempPath) }()
+	if err := temp.Chmod(0o600); err != nil {
+		_ = temp.Close()
+		return err
+	}
+	if _, err := temp.Write(data); err != nil {
+		_ = temp.Close()
+		return err
+	}
+	if err := temp.Sync(); err != nil {
+		_ = temp.Close()
+		return err
+	}
+	if err := temp.Close(); err != nil {
+		return err
+	}
+	return os.Rename(tempPath, path)
 }
 
 // LockRunManifest locks the run directory for a manifest state transition.
@@ -604,18 +631,21 @@ func RefreshRunManifest(manifest RunManifest, now time.Time) (RunManifest, bool,
 	return refreshRunManifest(manifest, now, inspectRunResult)
 }
 
-func refreshRunManifest(manifest RunManifest, now time.Time, inspect func(RunManifest, bool) (bool, bool, string, string, error)) (RunManifest, bool, error) {
+func refreshRunManifest(manifest RunManifest, now time.Time, inspect func(RunManifest, bool, bool) (bool, bool, string, string, int, error)) (RunManifest, bool, error) {
 	if now.IsZero() {
 		now = time.Now().UTC()
 	}
 	if manifest.Status != "running" {
 		if manifest.Status == "completed" {
-			exists, hasContent, digest, identity, err := inspect(manifest, manifest.ResultSealRequired)
+			exists, hasContent, digest, identity, exitCode, err := inspect(manifest, manifest.ResultSealRequired, true)
 			if err != nil {
 				return manifest, false, fmt.Errorf("verify completed run result: %w", err)
 			}
 			if !exists || !hasContent {
 				return manifest, false, fmt.Errorf("completed run result is missing or empty")
+			}
+			if exitCode != 0 {
+				return manifest, false, fmt.Errorf("completed run result came from an unsuccessful executor (exit code %d)", exitCode)
 			}
 			if manifest.ResultSHA256 != "" && digest != manifest.ResultSHA256 {
 				return manifest, false, fmt.Errorf("completed run result changed after completion")
@@ -636,12 +666,13 @@ func refreshRunManifest(manifest RunManifest, now time.Time, inspect func(RunMan
 	refreshed := manifest
 	refreshed.LastObservedAt = now.Format(time.RFC3339)
 	processAlive := manifest.PID > 0 && runProcessRunning(manifest.PID, manifest.PIDIdentity)
-	exists, hasContent, digest, identity, err := inspect(manifest, manifest.ResultSealRequired && !processAlive)
+	finalized := !processAlive
+	exists, hasContent, digest, identity, exitCode, err := inspect(manifest, manifest.ResultSealRequired && finalized, finalized)
 	afterRunResultInspect()
 	if err != nil {
 		return manifest, false, fmt.Errorf("verify running run result: %w", err)
 	}
-	if exists && hasContent && !processAlive {
+	if exists && hasContent && finalized && exitCode == 0 {
 		refreshed.Status = "completed"
 		refreshed.ResultSHA256 = digest
 		if identity != "" && refreshed.ResultIdentity == "" {
@@ -652,6 +683,8 @@ func refreshRunManifest(manifest RunManifest, now time.Time, inspect func(RunMan
 	}
 	if manifest.PID > 0 && !processAlive {
 		refreshed.Status = "exited"
+		refreshed.ExitCode = exitCode
+		refreshed.ResultSHA256 = ""
 		refreshed.FinishedAt = refreshed.LastObservedAt
 		return refreshed, true, nil
 	}
@@ -896,6 +929,9 @@ func readRunResultBytes(manifest RunManifest) ([]byte, error) {
 		if err := verifyRunResultSeal(seal, identity, info.Size(), sha256HexBytes(readData)); err != nil {
 			return err
 		}
+		if seal != nil && seal.ExitCode != 0 {
+			return fmt.Errorf("verified executor result came from an unsuccessful executor (exit code %d)", seal.ExitCode)
+		}
 		data = readData
 		return nil
 	})
@@ -908,29 +944,29 @@ func readRunResultBytes(manifest RunManifest) ([]byte, error) {
 	return data, nil
 }
 
-func inspectRunResultInDir(manifest RunManifest, runDir *anchoredDir, requireSeal bool) (bool, bool, string, string, error) {
+func inspectRunResultInDir(manifest RunManifest, runDir *anchoredDir, requireSeal bool, finalized bool) (bool, bool, string, string, int, error) {
 	seal, sealErr := readRunResultSeal(runDir)
 	if sealErr != nil {
-		return false, false, "", "", fmt.Errorf("read run result seal: %w", sealErr)
+		return false, false, "", "", 0, fmt.Errorf("read run result seal: %w", sealErr)
 	}
 	file, err := runDir.openRead("result.md")
 	if err != nil {
 		if os.IsNotExist(err) {
 			if seal != nil {
-				return false, false, "", "", fmt.Errorf("sealed run result is missing")
+				return false, false, "", "", 0, fmt.Errorf("sealed run result is missing")
 			}
-			return false, false, "", "", nil
+			return false, false, "", "", 0, nil
 		}
-		return false, false, "", "", err
+		return false, false, "", "", 0, err
 	}
 	info, statErr := file.Stat()
 	if statErr != nil {
 		_ = file.Close()
-		return false, false, "", "", statErr
+		return false, false, "", "", 0, statErr
 	}
 	if err := checkResultIdentity(manifest, file, info); err != nil {
 		_ = file.Close()
-		return false, false, "", "", err
+		return false, false, "", "", 0, err
 	}
 	identity := fileSystemIdentity(file, info)
 	afterRunResultFileStat()
@@ -938,39 +974,48 @@ func inspectRunResultInDir(manifest RunManifest, runDir *anchoredDir, requireSea
 	afterInfo, afterStatErr := file.Stat()
 	closeErr := file.Close()
 	if readErr != nil {
-		return false, false, "", "", readErr
+		return false, false, "", "", 0, readErr
 	}
 	if afterStatErr != nil {
-		return false, false, "", "", afterStatErr
+		return false, false, "", "", 0, afterStatErr
 	}
 	if closeErr != nil {
-		return false, false, "", "", closeErr
-	}
-	if afterInfo.Size() != info.Size() || int64(len(data)) != info.Size() {
-		return false, false, "", "", fmt.Errorf("run result changed during inspection")
+		return false, false, "", "", 0, closeErr
 	}
 	digest := sha256HexBytes(data)
+	hasContent := len(strings.TrimSpace(string(data))) > 0
+	exitCode := 0
+	if seal != nil {
+		exitCode = seal.ExitCode
+	}
+	if !finalized {
+		return true, hasContent, digest, identity, exitCode, nil
+	}
+	if afterInfo.Size() != info.Size() || int64(len(data)) != info.Size() {
+		return false, false, "", "", 0, fmt.Errorf("run result changed during inspection")
+	}
 	if seal == nil && requireSeal && len(data) > 0 {
-		return false, false, "", "", fmt.Errorf("verified executor result is missing supervisor seal")
+		return false, false, "", "", 0, fmt.Errorf("verified executor result is missing supervisor seal")
 	}
 	if err := verifyRunResultSeal(seal, identity, info.Size(), digest); err != nil {
-		return false, false, "", "", err
+		return false, false, "", "", 0, err
 	}
-	return true, len(strings.TrimSpace(string(data))) > 0, digest, identity, nil
+	return true, hasContent, digest, identity, exitCode, nil
 }
 
-func inspectRunResult(manifest RunManifest, requireSeal bool) (bool, bool, string, string, error) {
+func inspectRunResult(manifest RunManifest, requireSeal bool, finalized bool) (bool, bool, string, string, int, error) {
 	var exists, hasContent bool
 	var digest, identity string
+	var exitCode int
 	err := withRunDir(manifest, func(runDir *anchoredDir) error {
 		var inspectErr error
-		exists, hasContent, digest, identity, inspectErr = inspectRunResultInDir(manifest, runDir, requireSeal)
+		exists, hasContent, digest, identity, exitCode, inspectErr = inspectRunResultInDir(manifest, runDir, requireSeal, finalized)
 		return inspectErr
 	})
 	if err != nil {
-		return false, false, "", "", err
+		return false, false, "", "", 0, err
 	}
-	return exists, hasContent, digest, identity, nil
+	return exists, hasContent, digest, identity, exitCode, nil
 }
 
 func ReadRunResult(manifest RunManifest) (string, error) {

@@ -120,9 +120,16 @@ Added:
   `run complete` refuses a seal-required verified run instead of publishing a
   manifest its readers reject, running manifests record a platform
   process-instance identity so zombie processes or reused PIDs count as exited
-  instead of blocking finalized results, and Windows failed-launch rollback
-  terminates the whole executor process tree with a job object and descendant
-  fallback.
+  instead of blocking finalized results, and Windows launchers create a job
+  object, assign the suspended executor before resuming it, fail launch if job
+  ownership cannot be established, and terminate that job on rollback. Verified
+  supervisor seals record the executor exit code so failed execution with
+  partial output is never promoted to completed or consumed by collection and
+  receipts; live status tolerates output growth until exit while finalized
+  output keeps strict size and seal checks; manual completion rejects stale or
+  malformed seals before writing and again before publication; collection
+  requires completed status; and ordinary manifests are replaced atomically
+  instead of truncated.
 
 Changed:
 

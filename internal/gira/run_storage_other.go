@@ -393,7 +393,7 @@ func (d *anchoredDir) openAppend(name string) (*os.File, error) {
 	return file, nil
 }
 
-func cleanupVerifiedResultDescriptors(resultFile, dirFile *os.File) error {
+func cleanupVerifiedResultDescriptors(resultFile, dirFile *os.File, _ int) error {
 	if dirFile != nil {
 		_ = dirFile.Close()
 	}

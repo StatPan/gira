@@ -209,8 +209,8 @@ func BuildRunCompleteReport(input RunCompleteInput) (RunCompleteReport, error) {
 	// Reconcile launcher state before accepting a new result. A run whose
 	// launcher already wrote result.md is complete even if its manifest still
 	// says running; run status uses the same rule.
-	refreshed, _, err := refreshRunManifest(manifest, now, func(m RunManifest, requireSeal bool) (bool, bool, string, string, error) {
-		return inspectRunResultInDir(m, runDirHandle, requireSeal)
+	refreshed, _, err := refreshRunManifest(manifest, now, func(m RunManifest, requireSeal, finalized bool) (bool, bool, string, string, int, error) {
+		return inspectRunResultInDir(m, runDirHandle, requireSeal, finalized)
 	})
 	if err != nil {
 		return RunCompleteReport{}, err
@@ -229,6 +229,19 @@ func BuildRunCompleteReport(input RunCompleteInput) (RunCompleteReport, error) {
 	}
 	if manifest.ResultSealRequired {
 		return RunCompleteReport{}, fmt.Errorf("run %q was launched with verified result storage; run complete cannot record an external result for it", runID)
+	}
+	verifyNoSupervisorSeal := func() error {
+		seal, err := readRunResultSeal(runDirHandle)
+		if err != nil {
+			return fmt.Errorf("verify run result seal before completion: %w", err)
+		}
+		if seal != nil {
+			return fmt.Errorf("run %q has an existing supervisor result seal; start a new run instead of completing over it", runID)
+		}
+		return nil
+	}
+	if err := verifyNoSupervisorSeal(); err != nil {
+		return RunCompleteReport{}, err
 	}
 	resultExists, _, err := runDirHandle.resultEntryState("result.md")
 	if err != nil {
@@ -383,7 +396,10 @@ func BuildRunCompleteReport(input RunCompleteInput) (RunCompleteReport, error) {
 		return RunCompleteReport{}, rollback(err, guard)
 	}
 	if err := runDirHandle.writeFileAtomicChecked("manifest.json", updatedManifestData, func() error {
-		return verifyResultEntry(guard)
+		if err := verifyResultEntry(guard); err != nil {
+			return err
+		}
+		return verifyNoSupervisorSeal()
 	}); err != nil {
 		return RunCompleteReport{}, rollback(fmt.Errorf("write run manifest: %w", err), guard)
 	}

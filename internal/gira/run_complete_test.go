@@ -224,6 +224,142 @@ func TestRunCompleteRejectsVerifiedExecutorResult(t *testing.T) {
 	}
 }
 
+func writeRunResultSealForTest(t *testing.T, runDirPath string, exitCode int, valid bool) {
+	t.Helper()
+	var data []byte
+	var err error
+	if valid {
+		seal := runResultSeal{
+			SchemaVersion: runResultSealSchemaVersion,
+			Identity:      "stale-identity",
+			Size:          1,
+			SHA256:        strings.Repeat("a", 64),
+			ExitCode:      exitCode,
+		}
+		data, err = json.MarshalIndent(seal, "", "  ")
+		if err != nil {
+			t.Fatal(err)
+		}
+		data = append(data, '\n')
+	} else {
+		data = []byte("{}\n")
+	}
+	if err := os.WriteFile(filepath.Join(runDirPath, runResultSealName), data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestRunCompleteRejectsExistingSupervisorSeal(t *testing.T) {
+	repo := RepoRef{Owner: "StatPan", Name: "gira"}
+	for _, tc := range []struct {
+		name  string
+		valid bool
+	}{
+		{name: "valid stale seal", valid: true},
+		{name: "malformed seal", valid: false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			stateRoot := t.TempDir()
+			runID := "complete-stale-seal-" + strings.ReplaceAll(tc.name, " ", "-")
+			start, err := BuildRunStartReport(RunStartInput{
+				Repo:      repo,
+				Ticket:    1071,
+				Role:      "reviewer",
+				RunID:     runID,
+				StateRoot: stateRoot,
+				WorkDir:   t.TempDir(),
+				Apply:     true,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			runDirPath := filepath.Dir(start.Manifest.ManifestPath)
+			writeRunResultSealForTest(t, runDirPath, 0, tc.valid)
+			manifestBefore, err := os.ReadFile(start.Manifest.ManifestPath)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, dryRun := range []bool{true, false} {
+				_, err := BuildRunCompleteReport(RunCompleteInput{
+					Repo:      repo,
+					Ticket:    1071,
+					RunID:     runID,
+					StateRoot: stateRoot,
+					Result:    []byte("external result\n"),
+					DryRun:    dryRun,
+					Apply:     !dryRun,
+				})
+				wantFragment := "existing supervisor result seal"
+				if !tc.valid {
+					wantFragment = "supervisor result seal"
+				}
+				if err == nil || !strings.Contains(err.Error(), wantFragment) {
+					t.Fatalf("dry-run=%v completion error = %v, want %q refusal", dryRun, err, wantFragment)
+				}
+				if _, statErr := os.Stat(start.Manifest.ResultPath); !os.IsNotExist(statErr) {
+					t.Fatalf("dry-run=%v completion wrote result despite stale seal: %v", dryRun, statErr)
+				}
+				manifestAfter, readErr := os.ReadFile(start.Manifest.ManifestPath)
+				if readErr != nil {
+					t.Fatal(readErr)
+				}
+				if string(manifestAfter) != string(manifestBefore) {
+					t.Fatalf("dry-run=%v completion changed manifest despite stale seal", dryRun)
+				}
+			}
+		})
+	}
+}
+
+func TestRunCompleteRejectsSealAppearingBeforePublication(t *testing.T) {
+	repo := RepoRef{Owner: "StatPan", Name: "gira"}
+	stateRoot := t.TempDir()
+	runID := "complete-seal-race"
+	start, err := BuildRunStartReport(RunStartInput{
+		Repo:      repo,
+		Ticket:    1071,
+		Role:      "reviewer",
+		RunID:     runID,
+		StateRoot: stateRoot,
+		WorkDir:   t.TempDir(),
+		Apply:     true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	runDirPath := filepath.Dir(start.Manifest.ManifestPath)
+	oldHook := afterRunCompleteResultSync
+	t.Cleanup(func() { afterRunCompleteResultSync = oldHook })
+	afterRunCompleteResultSync = func() {
+		afterRunCompleteResultSync = func() {}
+		writeRunResultSealForTest(t, runDirPath, 0, true)
+	}
+	if _, err := BuildRunCompleteReport(RunCompleteInput{
+		Repo:      repo,
+		Ticket:    1071,
+		RunID:     runID,
+		StateRoot: stateRoot,
+		Result:    []byte("external result\n"),
+		Apply:     true,
+	}); err == nil || !strings.Contains(err.Error(), "existing supervisor result seal") {
+		t.Fatalf("completion with seal appearing before publication error = %v, want seal refusal", err)
+	}
+	if _, statErr := os.Stat(start.Manifest.ResultPath); !os.IsNotExist(statErr) {
+		t.Fatalf("seal race left result behind: %v", statErr)
+	}
+	manifestBytes, err := os.ReadFile(start.Manifest.ManifestPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var persisted RunManifest
+	if err := json.Unmarshal(manifestBytes, &persisted); err != nil {
+		t.Fatal(err)
+	}
+	if persisted.Status != "prepared" || persisted.ResultSHA256 != "" {
+		t.Fatalf("seal race changed persisted manifest: %+v", persisted)
+	}
+}
+
 func TestRunCompleteConcurrentCallsHaveOneWinner(t *testing.T) {
 	repo := RepoRef{Owner: "StatPan", Name: "gira"}
 	stateRoot := t.TempDir()

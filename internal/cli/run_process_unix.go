@@ -7,11 +7,14 @@ import (
 	"syscall"
 )
 
-func configureRunProcess(cmd *exec.Cmd) {
+func configureRunProcess(cmd *exec.Cmd) error {
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+	return nil
 }
 
-func trackRunProcessTree(*exec.Cmd) {}
+func trackRunProcessTree(*exec.Cmd) error {
+	return nil
+}
 
 func releaseRunProcessTree(*exec.Cmd) {}
 

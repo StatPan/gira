@@ -231,14 +231,23 @@ the run directory. Verified executor manifests mark the running manifest as requ
 supervisor seal; status refresh, collection, receipts, and completion verify
 that seal before accepting a nonempty result once the executor has exited, and
 a missing seal fails closed rather than accepting an unsealed same-inode
-rewrite. Result inspection requires the seal based on the bytes actually read
-and refuses any size change between the pre-read and post-read stat, so a
-same-inode write into an empty reservation after the initial stat cannot pass
-as unsealed output. A same-inode rewrite after supervisor exit and before the
-first refresh is therefore rejected instead of becoming the authoritative
-verdict, and `run complete` refuses to record an external result for a
-seal-required verified run instead of publishing a manifest its readers would
-reject. Verified prompt intake reads and checks the prompt digest once, then
+rewrite. The seal records the executor's exit code, and a nonempty result from
+an unsuccessful executor remains sealed for integrity but is never promoted to
+completed: refresh records the failed exit and status, and result reads refuse
+it rather than consuming a partial verdict. For finalized output, result
+inspection requires the seal based on the bytes actually read and refuses any
+size change between the pre-read and post-read stat, so a same-inode write into
+an empty reservation after the initial stat cannot pass as unsealed output;
+while the recorded process is still live, status tolerates output growth and
+defers final content inspection until exit. A same-inode rewrite after
+supervisor exit and before the first refresh is therefore rejected instead of
+becoming the authoritative verdict, and `run complete` refuses to record an
+external result for a seal-required verified run instead of publishing a
+manifest its readers would reject. Manual completion also rejects a malformed
+or leftover supervisor seal before writing and rechecks that condition
+immediately before manifest publication, so a stale seal cannot make the
+published completion unreadable. Result collection requires completed status,
+so partial output from a still-running ordinary executor is not returned. Verified prompt intake reads and checks the prompt digest once, then
 serves the executor from a private unlinked snapshot descriptor so rewriting
 the prompt inode after verification cannot change stdin. Verified event and
 stderr logs are created exclusively and retained as descriptors so pre-existing
@@ -287,8 +296,14 @@ transition verifies the allocated run-directory pathname against its held
 handle, holds that lock across manifest reload, local-binding recapture,
 process start, and running-manifest publication, refuses to start a run already
 marked completed, and publishes the running PID and recorded result identity
-before releasing executor ownership; publication failure kills the process
-group and aborts an empty reservation. An existing result entry, including an empty reservation, is
+before releasing executor ownership; ordinary manifest updates replace the
+file atomically instead of truncating it, so a failed publication leaves the
+prepared manifest readable; publication failure kills the process group and
+aborts an empty reservation. On Windows the launcher starts the executor
+suspended, assigns it to a job object, and only resumes it after ownership is
+established; job creation, assignment, or resume failure aborts the launch
+before executor code can run, and rollback terminates the job and immediate
+process rather than scanning potentially unrelated descendant PIDs. An existing result entry, including an empty reservation, is
 reported consistently by completion dry-run and apply so concurrent completion
 cannot displace an active executor's reservation. Verified executor manifests
 record the reserved result file's filesystem identity via handle-based identity

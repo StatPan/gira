@@ -17,7 +17,7 @@ import (
 
 const (
 	runResultSealName          = ".gira-result-seal.json"
-	runResultSealSchemaVersion = "gira-run-result-seal/v1"
+	runResultSealSchemaVersion = "gira-run-result-seal/v2"
 )
 
 type runResultSeal struct {
@@ -25,6 +25,7 @@ type runResultSeal struct {
 	Identity      string `json:"identity"`
 	Size          int64  `json:"size"`
 	SHA256        string `json:"sha256"`
+	ExitCode      int    `json:"exit_code"`
 }
 
 func readRunResultSeal(dir *anchoredDir) (*runResultSeal, error) {
@@ -50,7 +51,7 @@ func readRunResultSeal(dir *anchoredDir) (*runResultSeal, error) {
 	if err := json.Unmarshal(data, &seal); err != nil {
 		return nil, fmt.Errorf("decode supervisor result seal: %w", err)
 	}
-	if seal.SchemaVersion != runResultSealSchemaVersion || seal.Identity == "" || seal.Size < 0 || len(seal.SHA256) != 64 {
+	if seal.SchemaVersion != runResultSealSchemaVersion || seal.Identity == "" || seal.Size < 0 || len(seal.SHA256) != 64 || seal.ExitCode < 0 {
 		return nil, fmt.Errorf("supervisor result seal is invalid")
 	}
 	return &seal, nil
@@ -558,25 +559,33 @@ func RunVerifiedExecutorSupervisor(args []string) int {
 	}
 	_ = ack.Close()
 	waitErr := cmd.Wait()
-	if err := cleanupEmptyResult(); err != nil {
+	exitCode := supervisorResultExitCode(waitErr)
+	if err := cleanupVerifiedResultDescriptors(
+		os.NewFile(3, "gira-verified-result"),
+		os.NewFile(5, "gira-verified-run-dir"),
+		exitCode,
+	); err != nil {
 		_, _ = fmt.Fprintf(os.Stderr, "gira verified result cleanup: %v\n", err)
 	}
+	if exitCode == 0 {
+		return 0
+	}
+	if exitCode < 0 || exitCode > 255 {
+		return 1
+	}
+	return exitCode
+}
+
+func supervisorResultExitCode(waitErr error) int {
 	if waitErr == nil {
 		return 0
 	}
 	if exitErr, ok := waitErr.(*exec.ExitError); ok {
-		if code := exitErr.ExitCode(); code >= 0 {
+		if code := exitErr.ExitCode(); code > 0 {
 			return code
 		}
 	}
 	return 1
-}
-
-func cleanupEmptyResult() error {
-	return cleanupVerifiedResultDescriptors(
-		os.NewFile(3, "gira-verified-result"),
-		os.NewFile(5, "gira-verified-run-dir"),
-	)
 }
 
 // HasVerifiedRunStorage reports whether the manifest is backed by an

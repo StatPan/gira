@@ -4979,6 +4979,10 @@ func runRunCollect(args []string, stdout io.Writer, stderr io.Writer) int {
 		return 1
 	}
 	defer func() { _ = report.status.Manifest.CloseSelectedRun() }()
+	if status := strings.ToLower(strings.TrimSpace(report.status.Manifest.Status)); status != "completed" {
+		fmt.Fprintf(stderr, "run %s status is %s; only a completed run result can be collected\n", report.status.Manifest.RunID, status)
+		return 1
+	}
 	result, err := gira.ReadRunResult(*report.status.Manifest)
 	if err != nil {
 		fmt.Fprintf(stderr, "%v\n", err)
@@ -5274,7 +5278,12 @@ func startRunProcessImpl(manifest gira.RunManifest, publish runProcessPublisher)
 	} else if strings.TrimSpace(manifest.WorkDir) != "" {
 		cmd.Dir = filepath.Clean(manifest.WorkDir)
 	}
-	configureRunProcess(cmd)
+	if err := configureRunProcess(cmd); err != nil {
+		if abortErr := launch.Abort(); abortErr != nil {
+			return 0, fmt.Errorf("%v; release verified result: %w", err, abortErr)
+		}
+		return 0, err
+	}
 	if err := cmd.Start(); err != nil {
 		releaseRunProcessTree(cmd)
 		if abortErr := launch.Abort(); abortErr != nil {
@@ -5283,7 +5292,15 @@ func startRunProcessImpl(manifest gira.RunManifest, publish runProcessPublisher)
 		return 0, err
 	}
 	manifest.PIDIdentity = gira.RunProcessIdentity(cmd.Process.Pid)
-	trackRunProcessTree(cmd)
+	if err := trackRunProcessTree(cmd); err != nil {
+		killRunProcessTree(cmd)
+		_ = cmd.Wait()
+		abortErr := launch.Abort()
+		if abortErr != nil {
+			return 0, fmt.Errorf("start run process ownership: %v; abort run result: %w", err, abortErr)
+		}
+		return 0, fmt.Errorf("start run process ownership: %w", err)
+	}
 	launch.CloseParent()
 	if err := launch.WaitStarted(); err != nil {
 		abortErr := launch.Abort()

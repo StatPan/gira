@@ -825,6 +825,71 @@ func TestVerifiedSupervisorSealsResultAgainstPostExitRewrite(t *testing.T) {
 	}
 }
 
+func TestVerifiedSupervisorFailedExecutorDoesNotComplete(t *testing.T) {
+	if !VerifiedExecutorSupported() {
+		t.Skip("verified executor requires /proc fd path support")
+	}
+	if _, err := exec.LookPath("sh"); err != nil {
+		t.Skipf("sh unavailable: %v", err)
+	}
+	stateRoot := t.TempDir()
+	runsDir := filepath.Join(stateRoot, "runs")
+	runID := "failed-supervisor-result-run"
+	runDirPath := filepath.Join(runsDir, runID)
+	if err := os.MkdirAll(runDirPath, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	runDirHandle, err := openVerifiedExistingDirPath(runDirPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer runDirHandle.close()
+	resultPath := filepath.Join(runDirPath, "result.md")
+	manifestPath := filepath.Join(runDirPath, "manifest.json")
+	anchor := &runStorageAnchor{dir: runDirHandle, path: runDirPath}
+	manifest := RunManifest{
+		SchemaVersion:      RunManifestSchemaVersion,
+		RunID:              runID,
+		Repo:               "StatPan/gira",
+		Ticket:             1071,
+		Role:               "reviewer",
+		Status:             "running",
+		PID:                999999,
+		ManifestPath:       manifestPath,
+		ResultPath:         resultPath,
+		ResultSealRequired: true,
+		PrivateStorage:     true,
+		storage:            anchor,
+	}
+	cmd, _ := startPrepared(t, manifest, []string{"sh", "-c", `printf 'partial verdict\n' > "$1"; exit 7`, "sh", resultPath})
+	waitErr := cmd.Wait()
+	exitErr, ok := waitErr.(*exec.ExitError)
+	if !ok || exitErr.ExitCode() != 7 {
+		t.Fatalf("supervisor wait error = %v, want exit code 7", waitErr)
+	}
+	manifest.ResultIdentity = anchor.resultIdentity
+	if manifest.ResultIdentity == "" {
+		t.Fatal("supervisor did not record result identity")
+	}
+	seal, err := readRunResultSeal(runDirHandle)
+	if err != nil {
+		t.Fatalf("read supervisor seal: %v", err)
+	}
+	if seal == nil || seal.ExitCode != 7 {
+		t.Fatalf("supervisor seal = %+v, want persisted exit code 7", seal)
+	}
+	refreshed, changed, err := RefreshRunManifest(manifest, time.Now().UTC())
+	if err != nil {
+		t.Fatalf("refresh failed executor result: %v", err)
+	}
+	if !changed || refreshed.Status != "exited" || refreshed.ExitCode != 7 || refreshed.ResultSHA256 != "" {
+		t.Fatalf("failed executor refresh = %+v changed=%v, want exited with exit code 7 and no digest", refreshed, changed)
+	}
+	if result, err := ReadRunResult(refreshed); err == nil || !strings.Contains(err.Error(), "unsuccessful executor") {
+		t.Fatalf("failed executor result read = %q err %v, want refusal", result, err)
+	}
+}
+
 func TestRefreshRunManifestRecordsIdentityAndRejectsSameBytesReplacement(t *testing.T) {
 	stateRoot := t.TempDir()
 	start, err := BuildRunStartReport(RunStartInput{

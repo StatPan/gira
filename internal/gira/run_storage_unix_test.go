@@ -4,6 +4,7 @@ package gira
 
 import (
 	"encoding/json"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -60,7 +61,7 @@ func TestPrepareRunExecutorCommandSurvivesLauncherAndSymlinkSwap(t *testing.T) {
 	if err != nil {
 		t.Fatalf("PrepareRunExecutorCommand: %v", err)
 	}
-	if abort == nil || len(extras) != 1 {
+	if abort == nil || len(extras) != 2 {
 		t.Fatalf("prepare returned extras=%d abort=%v", len(extras), abort != nil)
 	}
 	cmd := exec.Command(executable, args...)
@@ -68,7 +69,9 @@ func TestPrepareRunExecutorCommandSurvivesLauncherAndSymlinkSwap(t *testing.T) {
 	if output, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("anchored executor command: %v\n%s", err, output)
 	}
-	_ = extras[0].Close()
+	for _, extra := range extras {
+		_ = extra.Close()
+	}
 	written, err := os.ReadFile(filepath.Join(movedRuns, runID, "result.md"))
 	if err != nil {
 		t.Fatalf("executor result not written through verified inode: %v", err)
@@ -123,7 +126,9 @@ func TestPrepareRunExecutorCommandBindsResultInodeAgainstSymlink(t *testing.T) {
 	if info.Size() != int64(len("inode-data\n")) {
 		t.Fatalf("anchored result inode size = %d, want %d", info.Size(), len("inode-data\n"))
 	}
-	_ = extras[0].Close()
+	for _, extra := range extras {
+		_ = extra.Close()
+	}
 }
 
 func TestPrepareRunExecutorCommandAbortRemovesEmptyResult(t *testing.T) {
@@ -132,13 +137,108 @@ func TestPrepareRunExecutorCommandAbortRemovesEmptyResult(t *testing.T) {
 	anchor := &runStorageAnchor{dir: runDir, path: anchorPath}
 	resultPath := filepath.Join(anchorPath, "result.md")
 	manifest := RunManifest{ResultPath: resultPath, storage: anchor}
-	_, _, _, abort, err := PrepareRunExecutorCommand(manifest, []string{"codex", "-o", resultPath})
+	_, _, extras, abort, err := PrepareRunExecutorCommand(manifest, []string{"sh", "-c", "exit 0", "sh", resultPath})
 	if err != nil {
 		t.Fatal(err)
 	}
+	_ = extras[0].Close()
+	_ = extras[1].Close()
 	abort()
 	if _, err := os.Stat(filepath.Join(movedRuns, runID, "result.md")); !os.IsNotExist(err) {
 		t.Fatalf("abort left result file: %v", err)
+	}
+}
+
+func TestPrepareRunExecutorCommandCleansEmptyReservationOnFailure(t *testing.T) {
+	if _, err := exec.LookPath("sh"); err != nil {
+		t.Skipf("sh unavailable: %v", err)
+	}
+	_, _, _, _, movedRuns, runID, anchorPath, runDir := newAnchoredTestRun(t)
+	defer runDir.close()
+	anchor := &runStorageAnchor{dir: runDir, path: anchorPath}
+	resultPath := filepath.Join(anchorPath, "result.md")
+	manifest := RunManifest{ResultPath: resultPath, storage: anchor}
+	executable, args, extras, abort, err := PrepareRunExecutorCommand(manifest, []string{"sh", "-c", "exit 7", "sh", resultPath})
+	if err != nil {
+		t.Fatalf("PrepareRunExecutorCommand: %v", err)
+	}
+	defer abort()
+	cmd := exec.Command(executable, args...)
+	cmd.ExtraFiles = extras
+	if err := cmd.Run(); err == nil {
+		t.Fatal("expected failing executor command")
+	}
+	for _, extra := range extras {
+		_ = extra.Close()
+	}
+	if _, err := os.Stat(filepath.Join(movedRuns, runID, "result.md")); !os.IsNotExist(err) {
+		t.Fatalf("empty result reservation was not cleaned up: %v", err)
+	}
+}
+
+func TestPrepareRunExecutorCommandRejectsMissingExecutableBeforeResultCreation(t *testing.T) {
+	_, _, _, _, movedRuns, runID, anchorPath, runDir := newAnchoredTestRun(t)
+	defer runDir.close()
+	anchor := &runStorageAnchor{dir: runDir, path: anchorPath}
+	resultPath := filepath.Join(anchorPath, "result.md")
+	manifest := RunManifest{ResultPath: resultPath, storage: anchor}
+	if _, _, _, _, err := PrepareRunExecutorCommand(manifest, []string{"gira-missing-codex-executable", "-o", resultPath}); err == nil || !strings.Contains(err.Error(), "resolve executor executable") {
+		t.Fatalf("missing executable error = %v, want resolve refusal", err)
+	}
+	if _, err := os.Stat(filepath.Join(movedRuns, runID, "result.md")); !os.IsNotExist(err) {
+		t.Fatalf("missing executable created result file: %v", err)
+	}
+}
+
+func TestOpenRunPromptFileRejectsReplacementAfterCapture(t *testing.T) {
+	_, _, _, _, movedRuns, runID, anchorPath, runDir := newAnchoredTestRun(t)
+	defer runDir.close()
+	anchor := &runStorageAnchor{dir: runDir, path: anchorPath}
+	prompt := []byte("approved prompt\n")
+	if err := anchor.writeFileExclusive("prompt.json", prompt); err != nil {
+		t.Fatal(err)
+	}
+	anchor.promptSHA256 = sha256HexBytes(prompt)
+	manifest := RunManifest{PromptPath: filepath.Join(anchorPath, "prompt.json"), storage: anchor}
+	file, err := OpenRunPromptFile(manifest)
+	if err != nil {
+		t.Fatalf("OpenRunPromptFile approved prompt: %v", err)
+	}
+	data, err := io.ReadAll(file)
+	_ = file.Close()
+	if err != nil || string(data) != string(prompt) {
+		t.Fatalf("approved prompt read = %q, err=%v", data, err)
+	}
+	if err := os.WriteFile(filepath.Join(movedRuns, runID, "prompt.json"), []byte("replacement prompt\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := OpenRunPromptFile(manifest); err == nil || !strings.Contains(err.Error(), "changed after capture") {
+		t.Fatalf("replacement prompt error = %v, want digest refusal", err)
+	}
+}
+
+func TestOpenRunEventLogFileExclusiveRejectsPlantedHardlink(t *testing.T) {
+	_, _, _, _, movedRuns, runID, anchorPath, runDir := newAnchoredTestRun(t)
+	defer runDir.close()
+	anchor := &runStorageAnchor{dir: runDir, path: anchorPath}
+	foreign := filepath.Join(t.TempDir(), "foreign.log")
+	if err := os.WriteFile(foreign, []byte("foreign\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	logPath := filepath.Join(movedRuns, runID, "events.jsonl")
+	if err := os.Link(foreign, logPath); err != nil {
+		t.Skipf("hard link unavailable: %v", err)
+	}
+	manifest := RunManifest{EventLogPath: filepath.Join(anchorPath, "events.jsonl"), storage: anchor}
+	if _, err := OpenRunEventLogFile(manifest); err == nil || !os.IsExist(err) {
+		t.Fatalf("planted event log error = %v, want exclusive-create refusal", err)
+	}
+	after, err := os.ReadFile(foreign)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(after) != "foreign\n" {
+		t.Fatalf("foreign log modified: %q", after)
 	}
 }
 

@@ -36,13 +36,16 @@ Added:
   directory, manifest, prompt, or process is created; local HEAD, file,
   prompt, or storage path changes (including symlink retargeting) fail closed
   with `run start local binding mismatch` and make no writes or exec. Capture
-  reads regular instruction files before git/storage snapshots and revalidates
-  them before and after final runtime checks, binds worktree and staged index
-  diffs against the captured commit with submodule ignoring disabled and dirty
+  opens regular instruction files nonblocking before git/storage snapshots and
+  revalidates runtime and instruction snapshots through final consistency
+  passes, binds worktree and staged index diffs against the captured commit
+  with submodule ignoring disabled, short submodule output, and dirty
   submodules rejected, pins HEAD with a final recheck, and performs verified
-  allocation/writes, manifest/log openings, and the child result write through
-  no-follow directory handles and a shell-maintained result file descriptor.
-  Verified executors drop inherited `GIT_*` variables and unsupported platforms
+  allocation/writes, manifest/log openings, prompt digest verification, and
+  the child result write through no-follow directory handles and a
+  shell-maintained result file descriptor. Verified executors resolve their
+  executable absolutely, drop inherited `GIT_*` variables, remove an empty
+  result reservation on failed output, and unsupported executor prerequisites
   fail verified `--exec` before writes. Run completion rejects `.`/`..` run
   IDs, requires manifest directory and content agreement, opens regular files
   nonblocking through no-follow handles, atomically replaces the manifest

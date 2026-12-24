@@ -155,20 +155,21 @@ including after `~` expansion, so symlink retargeting, a missing component
 before `..`, and a state-root or runs retarget are rejected. Existing
 components of a resolved target must be directories, so a file component
 before `..` cannot be traversed. Instruction files must be regular files; each
-is read and checked for stable identity and content, and the instruction
-snapshot is read before the git and storage snapshots and verified again
-before the binding is returned. A HEAD, tracked-file, instruction-file, or
+is opened nonblocking on Unix, checked for stable identity and content, and
+the instruction snapshot is read before the git and storage snapshots and
+verified again before the binding is returned. A HEAD, tracked-file, instruction-file, or
 storage change made during capture therefore fails instead of being hidden.
 The tracked diff is computed against the captured HEAD commit and binds both
 worktree changes and staged index changes, so restoring working-tree bytes
 after staging does not hide an index change. It explicitly disables submodule
-ignoring and fails closed on dirty submodule working trees whose different
-contents would otherwise share the same dirty marker. HEAD is re-read before
-returning so a commit made during other git queries is detected. After the
-final instruction-file recheck, the tracked diff and the original state-root
-and runs expressions are captured and validated again, and the instruction
-snapshot is rechecked after those final runtime operations, so changes during
-either phase cannot leave a stale binding. Allocation and manifest paths use
+ignoring, forces short submodule output regardless of `diff.submodule`, and
+fails closed on dirty submodule working trees whose different contents would
+otherwise share the same dirty marker. HEAD is re-read before returning so a
+commit made during other git queries is detected. The tracked diff, HEAD, and
+original state-root and runs expressions are revalidated both after the
+instruction recheck and again after the instruction recheck that follows, so
+changes made in either runtime or instruction phases cannot leave a stale
+binding. Allocation and manifest paths use
 the verified physical runs directory rather than re-resolving the symlink;
 storage directories are created and opened component by component without
 following symlinks, using search-only directory handles where supported, and
@@ -178,11 +179,18 @@ file is created exclusively through the verified handle and the executor
 command receives a shell-maintained descriptor path to that result inode, so
 a launcher that does not forward extra descriptors still writes to the
 verified file and replacing the result pathname with a symlink cannot redirect
-the write. Verified executor processes also drop inherited `GIT_*`
-repository-selection variables. Platforms that cannot bind the child result
-path fail verified `--exec` closed before any write. The non-Unix storage
-fallback uses `os.Root` handle-relative operations and rejects symlinked
-components. Replacing a verified storage pathname with a symlink after capture
+the write. The shell removes an empty result reservation when the executor
+exits without writing. Verified prompt intake rechecks the prompt digest
+against the verified write, verified event and stderr logs are created
+exclusively and retained as descriptors so pre-existing or hard-linked log
+destinations fail closed, and the executor executable is
+resolved through `exec.LookPath` to an absolute regular path before the shell
+wrapper is constructed. Verified executor processes also drop inherited
+`GIT_*` repository-selection variables. Platforms whose executor prerequisites
+are unavailable fail verified `--exec` preflight closed before any write. The
+non-Unix storage fallback uses `os.Root` handle-relative operations, checks
+opened directory identity against the inspected component, and rejects
+symlinked components. Replacing a verified storage pathname with a symlink after capture
 therefore cannot redirect private writes. An unchanged existing runs symlink
 is valid because the binding records its physical target, and a verified run
 started through that symlink can be completed through the same state root.

@@ -14,6 +14,8 @@ func withCaptureHooks(t *testing.T, instructionHook, headHook func()) {
 	afterHeadResolved = func() {}
 	duringInstructionRecheck = func() {}
 	afterRuntimeRecheck = func() {}
+	beforeFinalRuntimeRecheck = func() {}
+	afterFinalRuntimeRecheck = func() {}
 	if instructionHook != nil {
 		afterInstructionSnapshot = instructionHook
 	}
@@ -25,6 +27,8 @@ func withCaptureHooks(t *testing.T, instructionHook, headHook func()) {
 		afterHeadResolved = func() {}
 		duringInstructionRecheck = func() {}
 		afterRuntimeRecheck = func() {}
+		beforeFinalRuntimeRecheck = func() {}
+		afterFinalRuntimeRecheck = func() {}
 	})
 }
 
@@ -341,6 +345,7 @@ func TestCaptureBindsSubmoduleChangesAndRejectsDirtySubmodules(t *testing.T) {
 	}
 	runTestGit(t, repo, "commit", "-m", "add submodule")
 	runTestGit(t, repo, "config", "diff.ignoreSubmodules", "all")
+	runTestGit(t, repo, "config", "diff.submodule", "log")
 	stateRoot := filepath.Join(t.TempDir(), "state")
 	expected, err := Capture(Options{WorkDir: repo, Cwd: cwd, StateRoot: stateRoot, Prompt: []byte("prompt")})
 	if err != nil {
@@ -379,4 +384,60 @@ func runTestGitAllowFail(dir string, args ...string) (string, error) {
 	)
 	output, err := cmd.CombinedOutput()
 	return string(output), err
+}
+
+func TestCaptureDetectsChangesAroundFinalRuntimeRecheck(t *testing.T) {
+	t.Run("tracked edit before final runtime recheck", func(t *testing.T) {
+		repo, cwd := newBindingRepo(t)
+		stateRoot := filepath.Join(t.TempDir(), "state")
+		old := beforeFinalRuntimeRecheck
+		beforeFinalRuntimeRecheck = func() {
+			if err := os.WriteFile(filepath.Join(repo, "tracked.txt"), []byte("late edit\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		t.Cleanup(func() { beforeFinalRuntimeRecheck = old })
+		if _, err := Capture(Options{WorkDir: repo, Cwd: cwd, StateRoot: stateRoot, Prompt: []byte("prompt")}); err == nil || !strings.Contains(err.Error(), "tracked changes changed during capture") {
+			t.Fatalf("late tracked edit error = %v, want tracked-change refusal", err)
+		}
+	})
+
+	t.Run("state retarget before final runtime recheck", func(t *testing.T) {
+		repo, cwd := newBindingRepo(t)
+		base := t.TempDir()
+		stateLink := filepath.Join(base, "state-link")
+		targetA := t.TempDir()
+		targetB := t.TempDir()
+		if err := os.Symlink(targetA, stateLink); err != nil {
+			t.Skipf("symlink unavailable: %v", err)
+		}
+		old := beforeFinalRuntimeRecheck
+		beforeFinalRuntimeRecheck = func() {
+			if err := os.Remove(stateLink); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink(targetB, stateLink); err != nil {
+				t.Fatal(err)
+			}
+		}
+		t.Cleanup(func() { beforeFinalRuntimeRecheck = old })
+		if _, err := Capture(Options{WorkDir: repo, Cwd: cwd, StateRoot: stateLink, Prompt: []byte("prompt")}); err == nil || !strings.Contains(err.Error(), "state root changed") {
+			t.Fatalf("late state retarget error = %v, want state-root refusal", err)
+		}
+	})
+
+	t.Run("instruction edit before final instruction recheck", func(t *testing.T) {
+		repo, cwd := newBindingRepo(t)
+		stateRoot := filepath.Join(t.TempDir(), "state")
+		old := afterFinalRuntimeRecheck
+		afterFinalRuntimeRecheck = func() {
+			if err := os.WriteFile(filepath.Join(repo, "AGENTS.md"), []byte("# late instruction edit\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		t.Cleanup(func() { afterFinalRuntimeRecheck = old })
+		if _, err := Capture(Options{WorkDir: repo, Cwd: cwd, StateRoot: stateRoot, Prompt: []byte("prompt")}); err == nil || !strings.Contains(err.Error(), "instruction files changed during capture") {
+			t.Fatalf("late instruction edit error = %v, want instruction-change refusal", err)
+		}
+	})
 }

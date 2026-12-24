@@ -298,6 +298,7 @@ func BuildRunStartReport(input RunStartInput) (RunStartReport, error) {
 				_ = manifest.storage.Close()
 				return RunStartReport{}, fmt.Errorf("write run prompt: %w", err)
 			}
+			manifest.storage.promptSHA256 = sha256HexBytes(input.Prompt)
 		}
 		if err := WriteRunManifest(manifest); err != nil {
 			_ = manifest.storage.Close()

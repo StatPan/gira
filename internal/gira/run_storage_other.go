@@ -73,6 +73,15 @@ func walkVerifiedDirPath(path string, create bool) (*anchoredDir, error) {
 			_ = current.Close()
 			return nil, fmt.Errorf("open verified state directory %q component %q: %w", path, part, openErr)
 		}
+		openedInfo, statErr := next.Stat(".")
+		if statErr != nil || !os.SameFile(info, openedInfo) {
+			_ = next.Close()
+			_ = current.Close()
+			if statErr != nil {
+				return nil, fmt.Errorf("inspect opened state directory %q component %q: %w", path, part, statErr)
+			}
+			return nil, fmt.Errorf("verified state path %q component %q changed during verification", path, part)
+		}
 		_ = current.Close()
 		current = next
 	}
@@ -133,6 +142,14 @@ func (d *anchoredDir) openSubdir(name string) (*anchoredDir, error) {
 	child, err := d.root.OpenRoot(name)
 	if err != nil {
 		return nil, err
+	}
+	openedInfo, err := child.Stat(".")
+	if err != nil || !os.SameFile(info, openedInfo) {
+		_ = child.Close()
+		if err != nil {
+			return nil, err
+		}
+		return nil, fmt.Errorf("verified run directory %q changed during verification", filepath.Join(d.path, name))
 	}
 	return &anchoredDir{root: child, path: filepath.Join(d.path, name)}, nil
 }
@@ -281,4 +298,8 @@ func (d *anchoredDir) openAppend(name string) (*os.File, error) {
 
 func (d *anchoredDir) executorShellResultPathTemplate() (string, error) {
 	return "", fmt.Errorf("verified run execution is not supported on this platform because the executor result destination cannot be bound to the verified directory handle")
+}
+
+func (d *anchoredDir) cloneHandle() (*os.File, error) {
+	return nil, fmt.Errorf("verified directory handle duplication is not supported on this platform")
 }

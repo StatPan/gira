@@ -1,8 +1,12 @@
 package gira
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
+	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"time"
@@ -13,8 +17,9 @@ import (
 // component-relative and do not follow symlinks, so replacing the runs or run
 // directory pathname after verification cannot redirect private writes.
 type runStorageAnchor struct {
-	dir  *anchoredDir
-	path string
+	dir          *anchoredDir
+	path         string
+	promptSHA256 string
 }
 
 func (a *runStorageAnchor) Close() error {
@@ -121,6 +126,24 @@ func PrepareRunExecutorCommand(manifest RunManifest, command []string) (string, 
 	if !referencesResult {
 		return "", nil, nil, nil, fmt.Errorf("verified run command does not reference result path %q", manifest.ResultPath)
 	}
+	resolvedExecutable, err := exec.LookPath(command[0])
+	if err != nil {
+		return "", nil, nil, nil, fmt.Errorf("resolve executor executable %q: %w", command[0], err)
+	}
+	if !filepath.IsAbs(resolvedExecutable) {
+		absolute, absErr := filepath.Abs(resolvedExecutable)
+		if absErr != nil {
+			return "", nil, nil, nil, fmt.Errorf("resolve executor executable %q: %w", command[0], absErr)
+		}
+		resolvedExecutable = absolute
+	}
+	if info, statErr := os.Stat(resolvedExecutable); statErr != nil {
+		return "", nil, nil, nil, fmt.Errorf("inspect executor executable %q: %w", resolvedExecutable, statErr)
+	} else if !info.Mode().IsRegular() {
+		return "", nil, nil, nil, fmt.Errorf("executor executable %q is not a regular file", resolvedExecutable)
+	}
+	resolvedCommand := append([]string(nil), command...)
+	resolvedCommand[0] = resolvedExecutable
 	template, err := manifest.storage.dir.executorShellResultPathTemplate()
 	if err != nil {
 		return "", nil, nil, nil, err
@@ -129,20 +152,28 @@ func PrepareRunExecutorCommand(manifest RunManifest, command []string) (string, 
 	if err != nil {
 		return "", nil, nil, nil, fmt.Errorf("create anchored run result: %w", err)
 	}
-	parts := make([]string, len(command))
-	for i, arg := range command {
+	dirClone, err := manifest.storage.dir.cloneHandle()
+	if err != nil {
+		_ = resultFile.Close()
+		_ = manifest.storage.dir.remove("result.md")
+		return "", nil, nil, nil, fmt.Errorf("clone verified directory handle: %w", err)
+	}
+	parts := make([]string, len(resolvedCommand))
+	for i, arg := range resolvedCommand {
 		if arg == manifest.ResultPath {
 			parts[i] = `"$result_path"`
 		} else {
 			parts[i] = shellSingleQuote(arg)
 		}
 	}
-	script := "result_path=\"" + template + "\"\n" + strings.Join(parts, " ") + "\nstatus=$?\nexit $status\n"
+	script := "result_path=\"" + template + "\"\n" + strings.Join(parts, " ") +
+		"\nstatus=$?\nif [ ! -s /proc/$$/fd/3 ]; then rm -f /proc/$$/fd/4/result.md 2>/dev/null || true; fi\nexit $status\n"
 	abort := func() {
 		_ = resultFile.Close()
+		_ = dirClone.Close()
 		_ = manifest.storage.dir.remove("result.md")
 	}
-	return "/bin/sh", []string{"-c", script}, []*os.File{resultFile}, abort, nil
+	return "/bin/sh", []string{"-c", script}, []*os.File{resultFile, dirClone}, abort, nil
 }
 
 func shellSingleQuote(value string) string {
@@ -176,16 +207,40 @@ func VerifiedExecutorEnvironment() []string {
 // started without local binding verification.
 func OpenRunPromptFile(manifest RunManifest) (*os.File, error) {
 	if manifest.storage != nil {
-		return manifest.storage.dir.openRead("prompt.json")
+		file, err := manifest.storage.dir.openRead("prompt.json")
+		if err != nil {
+			return nil, err
+		}
+		if manifest.storage.promptSHA256 != "" {
+			data, readErr := io.ReadAll(file)
+			if readErr != nil {
+				_ = file.Close()
+				return nil, readErr
+			}
+			if sha256HexBytes(data) != manifest.storage.promptSHA256 {
+				_ = file.Close()
+				return nil, fmt.Errorf("verified prompt file changed after capture")
+			}
+			if _, seekErr := file.Seek(0, io.SeekStart); seekErr != nil {
+				_ = file.Close()
+				return nil, seekErr
+			}
+		}
+		return file, nil
 	}
 	return os.Open(manifest.PromptPath)
+}
+
+func sha256HexBytes(data []byte) string {
+	sum := sha256.Sum256(data)
+	return hex.EncodeToString(sum[:])
 }
 
 // OpenRunEventLogFile opens the event log through the verified run-directory
 // handle when present.
 func OpenRunEventLogFile(manifest RunManifest) (*os.File, error) {
 	if manifest.storage != nil {
-		return manifest.storage.dir.openAppend("events.jsonl")
+		return manifest.storage.dir.createExclusive("events.jsonl")
 	}
 	return os.OpenFile(manifest.EventLogPath, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
 }
@@ -194,7 +249,7 @@ func OpenRunEventLogFile(manifest RunManifest) (*os.File, error) {
 // handle when present.
 func OpenRunStderrLogFile(manifest RunManifest) (*os.File, error) {
 	if manifest.storage != nil {
-		return manifest.storage.dir.openAppend("stderr.log")
+		return manifest.storage.dir.createExclusive("stderr.log")
 	}
 	return os.OpenFile(manifest.StderrLogPath, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
 }

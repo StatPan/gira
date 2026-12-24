@@ -35,10 +35,12 @@ const SchemaVersion = "gira-run-local-binding/v1"
 // Test hooks used by package tests to simulate filesystem or git mutations at
 // precise points. They are no-ops in production.
 var (
-	afterInstructionSnapshot = func() {}
-	afterHeadResolved        = func() {}
-	duringInstructionRecheck = func() {}
-	afterRuntimeRecheck      = func() {}
+	afterInstructionSnapshot  = func() {}
+	afterHeadResolved         = func() {}
+	duringInstructionRecheck  = func() {}
+	afterRuntimeRecheck       = func() {}
+	beforeFinalRuntimeRecheck = func() {}
+	afterFinalRuntimeRecheck  = func() {}
 )
 
 // FileBinding records one instruction file resolved upward from a source root.
@@ -185,56 +187,62 @@ func Capture(opts Options) (Binding, error) {
 	// The instruction recheck can be slow (for example when an instruction file
 	// is large), so re-read and revalidate the tracked diff, original storage
 	// expressions, and HEAD after it completes.
-	finalHead, err := gitOutput(workDir, "rev-parse", "--verify", "HEAD")
-	if err != nil {
-		return Binding{}, fmt.Errorf("recheck workdir git HEAD: %w", err)
+	checkRuntimeConsistency := func() error {
+		finalHead, err := gitOutput(workDir, "rev-parse", "--verify", "HEAD")
+		if err != nil {
+			return fmt.Errorf("recheck workdir git HEAD: %w", err)
+		}
+		finalHeadSHA := strings.ToLower(trimGitOutputLine(finalHead))
+		if finalHeadSHA != headSHA {
+			return fmt.Errorf("workdir git HEAD changed from %s to %s during capture; retry", headSHA, finalHeadSHA)
+		}
+		recheckTopLevel, err := gitOutput(workDir, "rev-parse", "--show-toplevel")
+		if err != nil {
+			return fmt.Errorf("recheck workdir git top level: %w", err)
+		}
+		recheckTopLevelPath, err := ResolveExistingDir(trimGitOutputLine(recheckTopLevel))
+		if err != nil {
+			return fmt.Errorf("recheck workdir git top level: %w", err)
+		}
+		if recheckTopLevelPath != topLevelPath {
+			return fmt.Errorf("workdir git top level changed from %q to %q during capture; retry", topLevelPath, recheckTopLevelPath)
+		}
+		if err := rejectHiddenIndexFlags(recheckTopLevelPath); err != nil {
+			return err
+		}
+		recheckDiffDigest, err := captureTrackedDiffDigest(recheckTopLevelPath, headSHA)
+		if err != nil {
+			return fmt.Errorf("recheck workdir tracked diff: %w", err)
+		}
+		if recheckDiffDigest != diffDigest {
+			return fmt.Errorf("workdir tracked changes changed during capture; retry")
+		}
+		recheckStateRoot, err := ResolveTargetPath(opts.StateRoot)
+		if err != nil {
+			return fmt.Errorf("recheck state root: %w", err)
+		}
+		if recheckStateRoot != stateRoot {
+			return fmt.Errorf("state root changed from %q to %q during capture; retry", stateRoot, recheckStateRoot)
+		}
+		recheckRunsDir, err := ResolveTargetPath(filepath.Join(recheckStateRoot, "runs"))
+		if err != nil {
+			return fmt.Errorf("recheck runs directory: %w", err)
+		}
+		if recheckRunsDir != runsDir {
+			return fmt.Errorf("runs directory changed from %q to %q during capture; retry", runsDir, recheckRunsDir)
+		}
+		lastHead, err := gitOutput(workDir, "rev-parse", "--verify", "HEAD")
+		if err != nil {
+			return fmt.Errorf("recheck workdir git HEAD: %w", err)
+		}
+		lastHeadSHA := strings.ToLower(trimGitOutputLine(lastHead))
+		if lastHeadSHA != headSHA {
+			return fmt.Errorf("workdir git HEAD changed from %s to %s during capture; retry", headSHA, lastHeadSHA)
+		}
+		return nil
 	}
-	finalHeadSHA := strings.ToLower(trimGitOutputLine(finalHead))
-	if finalHeadSHA != headSHA {
-		return Binding{}, fmt.Errorf("workdir git HEAD changed from %s to %s during capture; retry", headSHA, finalHeadSHA)
-	}
-	recheckTopLevel, err := gitOutput(workDir, "rev-parse", "--show-toplevel")
-	if err != nil {
-		return Binding{}, fmt.Errorf("recheck workdir git top level: %w", err)
-	}
-	recheckTopLevelPath, err := ResolveExistingDir(trimGitOutputLine(recheckTopLevel))
-	if err != nil {
-		return Binding{}, fmt.Errorf("recheck workdir git top level: %w", err)
-	}
-	if recheckTopLevelPath != topLevelPath {
-		return Binding{}, fmt.Errorf("workdir git top level changed from %q to %q during capture; retry", topLevelPath, recheckTopLevelPath)
-	}
-	if err := rejectHiddenIndexFlags(recheckTopLevelPath); err != nil {
+	if err := checkRuntimeConsistency(); err != nil {
 		return Binding{}, err
-	}
-	recheckDiffDigest, err := captureTrackedDiffDigest(recheckTopLevelPath, headSHA)
-	if err != nil {
-		return Binding{}, fmt.Errorf("recheck workdir tracked diff: %w", err)
-	}
-	if recheckDiffDigest != diffDigest {
-		return Binding{}, fmt.Errorf("workdir tracked changes changed during capture; retry")
-	}
-	recheckStateRoot, err := ResolveTargetPath(opts.StateRoot)
-	if err != nil {
-		return Binding{}, fmt.Errorf("recheck state root: %w", err)
-	}
-	if recheckStateRoot != stateRoot {
-		return Binding{}, fmt.Errorf("state root changed from %q to %q during capture; retry", stateRoot, recheckStateRoot)
-	}
-	recheckRunsDir, err := ResolveTargetPath(filepath.Join(recheckStateRoot, "runs"))
-	if err != nil {
-		return Binding{}, fmt.Errorf("recheck runs directory: %w", err)
-	}
-	if recheckRunsDir != runsDir {
-		return Binding{}, fmt.Errorf("runs directory changed from %q to %q during capture; retry", runsDir, recheckRunsDir)
-	}
-	lastHead, err := gitOutput(workDir, "rev-parse", "--verify", "HEAD")
-	if err != nil {
-		return Binding{}, fmt.Errorf("recheck workdir git HEAD: %w", err)
-	}
-	lastHeadSHA := strings.ToLower(trimGitOutputLine(lastHead))
-	if lastHeadSHA != headSHA {
-		return Binding{}, fmt.Errorf("workdir git HEAD changed from %s to %s during capture; retry", headSHA, lastHeadSHA)
 	}
 	afterRuntimeRecheck()
 	// Revalidate the instruction snapshot after the final git and storage
@@ -248,6 +256,19 @@ func Capture(opts Options) (Binding, error) {
 		return Binding{}, fmt.Errorf("instruction files changed during capture; retry")
 	}
 	files = lastFiles
+	beforeFinalRuntimeRecheck()
+	if err := checkRuntimeConsistency(); err != nil {
+		return Binding{}, err
+	}
+	afterFinalRuntimeRecheck()
+	finalInstructionFiles, err := readInstructions()
+	if err != nil {
+		return Binding{}, err
+	}
+	if !sameInstructionBindings(files, finalInstructionFiles) {
+		return Binding{}, fmt.Errorf("instruction files changed during capture; retry")
+	}
+	files = finalInstructionFiles
 	binding := Binding{
 		SchemaVersion:     SchemaVersion,
 		WorkDir:           workDir,
@@ -272,6 +293,7 @@ func captureTrackedDiffDigest(topLevelPath, headSHA string) (string, error) {
 		"--no-renames",
 		"--binary",
 		"--ignore-submodules=none",
+		"--submodule=short",
 	}
 	worktree, err := gitOutput(topLevelPath, append(append([]string(nil), baseArgs...), headSHA)...)
 	if err != nil {
@@ -385,7 +407,7 @@ func readRegularInstructionFile(path string) (instructionSnapshot, error) {
 	if !pre.Mode().IsRegular() {
 		return instructionSnapshot{}, fmt.Errorf("not a regular file (%s)", pre.Mode())
 	}
-	file, err := os.Open(path)
+	file, err := openInstructionFileNonblocking(path)
 	if err != nil {
 		return instructionSnapshot{}, err
 	}

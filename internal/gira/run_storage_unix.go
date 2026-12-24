@@ -31,7 +31,28 @@ func openVerifiedExistingDirPath(path string) (*anchoredDir, error) {
 	return walkVerifiedDirPath(path, false)
 }
 
-func verifiedExecutorBindingSupported() bool { return true }
+func verifiedExecutorBindingSupported() bool {
+	_, err := executorShellResultPrerequisites()
+	return err == nil
+}
+
+func executorShellResultPrerequisites() (string, error) {
+	info, err := os.Stat("/proc/self/fd")
+	if err != nil || !info.IsDir() {
+		if err == nil {
+			err = fmt.Errorf("not a directory")
+		}
+		return "", fmt.Errorf("verified run execution requires /proc fd path support: %w", err)
+	}
+	shellInfo, err := os.Stat("/bin/sh")
+	if err != nil || shellInfo.IsDir() || shellInfo.Mode()&0o111 == 0 {
+		if err == nil {
+			err = fmt.Errorf("not an executable regular file")
+		}
+		return "", fmt.Errorf("verified run execution requires /bin/sh: %w", err)
+	}
+	return "/proc/$$/fd/3", nil
+}
 
 func walkVerifiedDirPath(path string, create bool) (*anchoredDir, error) {
 	if !filepath.IsAbs(path) {
@@ -235,21 +256,20 @@ func (d *anchoredDir) resultHasContent(name string) (bool, error) {
 }
 
 func (d *anchoredDir) executorShellResultPathTemplate() (string, error) {
-	info, err := os.Stat("/proc/self/fd")
-	if err != nil || !info.IsDir() {
-		if err == nil {
-			err = fmt.Errorf("not a directory")
-		}
-		return "", fmt.Errorf("verified run execution requires /proc fd path support: %w", err)
+	return executorShellResultPrerequisites()
+}
+
+func (d *anchoredDir) cloneHandle() (*os.File, error) {
+	fd, err := d.dirFD()
+	if err != nil {
+		return nil, err
 	}
-	shellInfo, err := os.Stat("/bin/sh")
-	if err != nil || shellInfo.IsDir() {
-		if err == nil {
-			err = fmt.Errorf("is a directory")
-		}
-		return "", fmt.Errorf("verified run execution requires /bin/sh: %w", err)
+	dupFD, err := unix.Dup(fd)
+	if err != nil {
+		return nil, err
 	}
-	return "/proc/$$/fd/3", nil
+	unix.CloseOnExec(dupFD)
+	return os.NewFile(uintptr(dupFD), d.path), nil
 }
 
 func (d *anchoredDir) openRead(name string) (*os.File, error) {

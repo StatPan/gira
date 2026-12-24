@@ -5,8 +5,10 @@
 // prompt, or state-storage changes cannot silently reuse the preview.
 //
 // Capture reads the tracked diff from the repository top level with
-// config-independent options and strips inherited GIT_* variables so the
-// caller environment cannot redirect the binding to another checkout.
+// config-independent options, pins it to the captured commit with a final HEAD
+// recheck, strips inherited GIT_* variables, and revalidates regular
+// instruction files before returning, so the caller environment or a file
+// mutation during capture cannot redirect or stale the binding.
 //
 // The package has no Gira-internal dependencies. External tools such as Health
 // can import it directly to reuse the same copy checks, or read the JSON
@@ -19,6 +21,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -28,6 +31,13 @@ import (
 
 // SchemaVersion is the JSON schema emitted for a Binding.
 const SchemaVersion = "gira-run-local-binding/v1"
+
+// Test hooks used by package tests to simulate filesystem or git mutations at
+// precise points. They are no-ops in production.
+var (
+	afterInstructionSnapshot = func() {}
+	afterHeadResolved        = func() {}
+)
 
 // FileBinding records one instruction file resolved upward from a source root.
 type FileBinding struct {
@@ -96,22 +106,31 @@ func Capture(opts Options) (Binding, error) {
 	if len(names) == 0 {
 		names = []string{"AGENTS.md"}
 	}
-	files := make([]FileBinding, 0, len(names)*2)
-	for _, source := range []struct {
+	sources := []struct {
 		name string
 		dir  string
 	}{
 		{name: "cwd", dir: cwd},
 		{name: "workdir", dir: workDir},
-	} {
-		for _, fileName := range names {
-			file, err := captureInstructionFile(source.name, source.dir, fileName)
-			if err != nil {
-				return Binding{}, err
-			}
-			files = append(files, file)
-		}
 	}
+	readInstructions := func() ([]FileBinding, error) {
+		files := make([]FileBinding, 0, len(names)*len(sources))
+		for _, source := range sources {
+			for _, fileName := range names {
+				file, err := captureInstructionFile(source.name, source.dir, fileName)
+				if err != nil {
+					return nil, err
+				}
+				files = append(files, file)
+			}
+		}
+		return files, nil
+	}
+	files, err := readInstructions()
+	if err != nil {
+		return Binding{}, err
+	}
+	afterInstructionSnapshot()
 	head, err := gitOutput(workDir, "rev-parse", "--verify", "HEAD")
 	if err != nil {
 		return Binding{}, fmt.Errorf("resolve workdir git HEAD: %w", err)
@@ -120,6 +139,7 @@ func Capture(opts Options) (Binding, error) {
 	if !isGitSHA(headSHA) {
 		return Binding{}, fmt.Errorf("workdir git HEAD %q is not a full commit SHA", headSHA)
 	}
+	afterHeadResolved()
 	topLevel, err := gitOutput(workDir, "rev-parse", "--show-toplevel")
 	if err != nil {
 		return Binding{}, fmt.Errorf("resolve workdir git top level: %w", err)
@@ -131,7 +151,10 @@ func Capture(opts Options) (Binding, error) {
 	if err := rejectHiddenIndexFlags(topLevelPath); err != nil {
 		return Binding{}, err
 	}
-	diff, err := gitOutput(topLevelPath, "diff", "--no-ext-diff", "--no-textconv", "--no-relative", "--no-color", "--no-renames", "--binary", "HEAD")
+	// Diff against the captured commit rather than the symbolic name HEAD so a
+	// commit made by another process during the git subprocess sequence cannot
+	// keep the old HEAD with an empty diff.
+	diff, err := gitOutput(topLevelPath, "diff", "--no-ext-diff", "--no-textconv", "--no-relative", "--no-color", "--no-renames", "--binary", headSHA)
 	if err != nil {
 		return Binding{}, fmt.Errorf("resolve workdir tracked diff: %w", err)
 	}
@@ -142,6 +165,25 @@ func Capture(opts Options) (Binding, error) {
 	runsDir, err := ResolveTargetPath(filepath.Join(stateRoot, "runs"))
 	if err != nil {
 		return Binding{}, fmt.Errorf("resolve runs directory: %w", err)
+	}
+	// Instruction files must still match the snapshot taken at the start; a
+	// file replaced between its read and the end of capture must not be
+	// accepted with the earlier content digest.
+	finalFiles, err := readInstructions()
+	if err != nil {
+		return Binding{}, err
+	}
+	if !sameInstructionBindings(files, finalFiles) {
+		return Binding{}, fmt.Errorf("instruction files changed during capture; retry")
+	}
+	files = finalFiles
+	finalHead, err := gitOutput(workDir, "rev-parse", "--verify", "HEAD")
+	if err != nil {
+		return Binding{}, fmt.Errorf("recheck workdir git HEAD: %w", err)
+	}
+	finalHeadSHA := strings.ToLower(trimGitOutputLine(finalHead))
+	if finalHeadSHA != headSHA {
+		return Binding{}, fmt.Errorf("workdir git HEAD changed from %s to %s during capture; retry", headSHA, finalHeadSHA)
 	}
 	binding := Binding{
 		SchemaVersion:     SchemaVersion,
@@ -157,6 +199,18 @@ func Capture(opts Options) (Binding, error) {
 	return binding, nil
 }
 
+func sameInstructionBindings(a, b []FileBinding) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i] != b[i] {
+			return false
+		}
+	}
+	return true
+}
+
 func captureInstructionFile(source, dir, name string) (FileBinding, error) {
 	if strings.TrimSpace(name) == "" {
 		return FileBinding{}, fmt.Errorf("instruction file name is empty")
@@ -169,23 +223,37 @@ func captureInstructionFile(source, dir, name string) (FileBinding, error) {
 			if err != nil {
 				return FileBinding{}, fmt.Errorf("resolve %s instruction file %q: %w", source, candidate, err)
 			}
-			info, err := os.Stat(resolved)
-			if err != nil {
-				return FileBinding{}, fmt.Errorf("inspect %s instruction file %q: %w", source, resolved, err)
-			}
-			if info.IsDir() {
-				return FileBinding{}, fmt.Errorf("%s instruction file %q is a directory", source, resolved)
-			}
-			content, err := os.ReadFile(resolved)
+			first, err := readRegularInstructionFile(resolved)
 			if err != nil {
 				return FileBinding{}, fmt.Errorf("read %s instruction file %q: %w", source, resolved, err)
+			}
+			second, err := readRegularInstructionFile(resolved)
+			if err != nil {
+				return FileBinding{}, fmt.Errorf("recheck %s instruction file %q: %w", source, resolved, err)
+			}
+			if !os.SameFile(first.info, second.info) || !bytes.Equal(first.data, second.data) {
+				return FileBinding{}, fmt.Errorf("%s instruction file %q changed while it was read; retry", source, resolved)
+			}
+			finalResolved, err := filepath.EvalSymlinks(candidate)
+			if err != nil {
+				return FileBinding{}, fmt.Errorf("recheck %s instruction file %q: %w", source, candidate, err)
+			}
+			if finalResolved != resolved {
+				return FileBinding{}, fmt.Errorf("%s instruction file %q now resolves to %q; retry", source, candidate, finalResolved)
+			}
+			currentInfo, err := os.Stat(resolved)
+			if err != nil {
+				return FileBinding{}, fmt.Errorf("recheck %s instruction file %q: %w", source, resolved, err)
+			}
+			if !currentInfo.Mode().IsRegular() || !os.SameFile(second.info, currentInfo) {
+				return FileBinding{}, fmt.Errorf("%s instruction file %q changed while it was read; retry", source, resolved)
 			}
 			return FileBinding{
 				Source: source,
 				Name:   name,
 				Path:   resolved,
 				Exists: true,
-				SHA256: sha256Hex(content),
+				SHA256: sha256Hex(second.data),
 			}, nil
 		} else if !os.IsNotExist(err) {
 			return FileBinding{}, fmt.Errorf("inspect %s instruction file %q: %w", source, candidate, err)
@@ -197,6 +265,48 @@ func captureInstructionFile(source, dir, name string) (FileBinding, error) {
 		current = parent
 	}
 	return FileBinding{Source: source, Name: name, Exists: false}, nil
+}
+
+type instructionSnapshot struct {
+	info os.FileInfo
+	data []byte
+}
+
+func readRegularInstructionFile(path string) (instructionSnapshot, error) {
+	pre, err := os.Stat(path)
+	if err != nil {
+		return instructionSnapshot{}, err
+	}
+	if !pre.Mode().IsRegular() {
+		return instructionSnapshot{}, fmt.Errorf("not a regular file (%s)", pre.Mode())
+	}
+	file, err := os.Open(path)
+	if err != nil {
+		return instructionSnapshot{}, err
+	}
+	defer file.Close()
+	info, err := file.Stat()
+	if err != nil {
+		return instructionSnapshot{}, err
+	}
+	if !info.Mode().IsRegular() {
+		return instructionSnapshot{}, fmt.Errorf("not a regular file (%s)", info.Mode())
+	}
+	if !os.SameFile(pre, info) {
+		return instructionSnapshot{}, fmt.Errorf("file changed before it was opened")
+	}
+	data, err := io.ReadAll(file)
+	if err != nil {
+		return instructionSnapshot{}, err
+	}
+	after, err := file.Stat()
+	if err != nil {
+		return instructionSnapshot{}, err
+	}
+	if !after.Mode().IsRegular() || !os.SameFile(info, after) {
+		return instructionSnapshot{}, fmt.Errorf("file changed while it was read")
+	}
+	return instructionSnapshot{info: info, data: data}, nil
 }
 
 func trimGitOutputLine(data []byte) string {
@@ -321,6 +431,13 @@ func ResolveTargetPath(path string) (string, error) {
 		resolved, err := filepath.EvalSymlinks(candidate)
 		if err != nil {
 			return "", fmt.Errorf("resolve %q: %w", candidate, err)
+		}
+		info, err := os.Stat(resolved)
+		if err != nil {
+			return "", fmt.Errorf("inspect %q: %w", resolved, err)
+		}
+		if !info.IsDir() {
+			return "", fmt.Errorf("path %q traverses non-directory %q", path, resolved)
 		}
 		current = resolved
 	}

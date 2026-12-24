@@ -60,6 +60,9 @@ func BuildRunCompleteReport(input RunCompleteInput) (RunCompleteReport, error) {
 	if runID == "" {
 		return RunCompleteReport{}, fmt.Errorf("run id is required")
 	}
+	if !isSafeRunID(runID) {
+		return RunCompleteReport{}, fmt.Errorf("run id must contain only letters, digits, dot, underscore, or dash")
+	}
 	selected, _, err := selectRunManifest(RunSelectInput{Repo: input.Repo, Ticket: input.Ticket, RunID: runID, StateRoot: input.StateRoot})
 	if err != nil {
 		return RunCompleteReport{}, err
@@ -79,27 +82,59 @@ func BuildRunCompleteReport(input RunCompleteInput) (RunCompleteReport, error) {
 	if err != nil {
 		return RunCompleteReport{}, fmt.Errorf("resolve runs root: %w", err)
 	}
-	runDir := filepath.Join(root, "runs", runID)
-	manifestPath := filepath.Join(runDir, "manifest.json")
-	resultPath := filepath.Join(runDir, "result.md")
-	physicalRunDir := filepath.Join(runsRoot, runID)
-	physicalManifestPath := filepath.Join(physicalRunDir, "manifest.json")
-	physicalResultPath := filepath.Join(physicalRunDir, "result.md")
+	type runPaths struct {
+		manifestPath string
+		resultPath   string
+	}
+	candidateRunsRoots := []string{filepath.Join(root, "runs"), runsRoot}
+	if legacyRoot, legacyErr := legacyRunStateRoot(input.StateRoot); legacyErr == nil {
+		if resolvedLegacyRoot, resolveErr := runbinding.ResolveTargetPath(legacyRoot); resolveErr == nil && resolvedLegacyRoot == root {
+			legacyRunsRoot := filepath.Join(legacyRoot, "runs")
+			if resolvedLegacyRuns, resolveErr := runbinding.ResolveTargetPath(legacyRunsRoot); resolveErr == nil && resolvedLegacyRuns == runsRoot {
+				candidateRunsRoots = append(candidateRunsRoots, legacyRunsRoot)
+			}
+		}
+	}
+	candidates := make([]runPaths, 0, len(candidateRunsRoots))
+	for _, candidateRunsRoot := range candidateRunsRoots {
+		candidateRunDir := filepath.Join(candidateRunsRoot, runID)
+		candidate := runPaths{
+			manifestPath: filepath.Join(candidateRunDir, "manifest.json"),
+			resultPath:   filepath.Join(candidateRunDir, "result.md"),
+		}
+		seen := false
+		for _, existing := range candidates {
+			if existing == candidate {
+				seen = true
+				break
+			}
+		}
+		if !seen {
+			candidates = append(candidates, candidate)
+		}
+	}
 	// Manifests can be copied between state roots and carry absolute paths.
-	// Only write inside the run directory selected from this state root. A
-	// verified start records the physical runs directory (which may be the
-	// target of an unchanged runs symlink); earlier starts may have recorded
-	// the lexical runs path. Both address the selected runs directory.
-	matchesLexical := filepath.Clean(manifest.ManifestPath) == manifestPath && filepath.Clean(manifest.ResultPath) == resultPath
-	matchesPhysical := filepath.Clean(manifest.ManifestPath) == physicalManifestPath && filepath.Clean(manifest.ResultPath) == physicalResultPath
-	if !matchesLexical && !matchesPhysical {
+	// Only write inside the run directory selected from this state root, and
+	// require the recorded paths to be exactly one of the independently
+	// constructed physical, current lexical, or verified legacy lexical paths.
+	// Exact matching rejects symlink-plus-".." spellings whose cleaned form
+	// looks canonical while the filesystem resolves them elsewhere.
+	var selectedPaths runPaths
+	matched := false
+	for _, candidate := range candidates {
+		if manifest.ManifestPath == candidate.manifestPath && manifest.ResultPath == candidate.resultPath {
+			selectedPaths = candidate
+			matched = true
+			break
+		}
+	}
+	if !matched {
 		return RunCompleteReport{}, fmt.Errorf("run %q paths do not belong to the selected state root; start the run in this state root", runID)
 	}
-	if matchesPhysical && !matchesLexical {
-		runDir = physicalRunDir
-		manifestPath = physicalManifestPath
-		resultPath = physicalResultPath
-	}
+	manifestPath := selectedPaths.manifestPath
+	resultPath := selectedPaths.resultPath
+	manifest.ManifestPath = manifestPath
+	manifest.ResultPath = resultPath
 	if len(input.Result) == 0 || strings.TrimSpace(string(input.Result)) == "" {
 		return RunCompleteReport{}, fmt.Errorf("run result is empty; record the reviewer output before completing the run")
 	}
@@ -174,6 +209,23 @@ func BuildRunCompleteReport(input RunCompleteInput) (RunCompleteReport, error) {
 	}
 	report.Applied = true
 	return report, nil
+}
+
+// legacyRunStateRoot returns the lexical state-root spelling used by earlier
+// releases (filepath.Abs of the expanded override or the configured default)
+// so prepared manifests written through an unchanged state-root symlink remain
+// completable. Callers must verify that it resolves to the selected physical
+// state root before accepting paths under it.
+func legacyRunStateRoot(override string) (string, error) {
+	if strings.TrimSpace(override) != "" {
+		return filepath.Abs(expandUserPath(override))
+	}
+	configRoot, err := DefaultGlobalConfigRoot()
+	if err != nil {
+		return "", err
+	}
+	stateRoot, _, err := DefaultGiraStateRoot(configRoot)
+	return stateRoot, err
 }
 
 func FormatRunCompleteReport(report RunCompleteReport) string {

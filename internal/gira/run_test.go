@@ -309,3 +309,67 @@ func TestEnsureVerifiedStorageDirsCreatesMissingAndRejectsSymlink(t *testing.T) 
 		t.Fatalf("symlinked runs dir error = %v, want physical directory refusal", err)
 	}
 }
+
+func TestVerifiedStorageAnchorSurvivesRunsPathSymlinkSwap(t *testing.T) {
+	base := t.TempDir()
+	stateRoot := filepath.Join(base, "state")
+	runsDir := filepath.Join(stateRoot, "runs")
+	if err := os.MkdirAll(runsDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	handle, err := openVerifiedStorageDirs(stateRoot, runsDir)
+	if err != nil {
+		t.Fatalf("openVerifiedStorageDirs: %v", err)
+	}
+	defer handle.close()
+
+	movedRuns := filepath.Join(base, "moved-runs")
+	if err := os.Rename(runsDir, movedRuns); err != nil {
+		t.Fatal(err)
+	}
+	foreignDir := t.TempDir()
+	if err := os.Symlink(foreignDir, runsDir); err != nil {
+		t.Skipf("symlink unavailable: %v", err)
+	}
+	now := time.Date(2026, 12, 25, 1, 2, 3, 0, time.UTC)
+	runID, runDir, err := allocateRunIDAnchored(handle, "anchor-run", RepoRef{Owner: "StatPan", Name: "gira"}, 46, now, true)
+	if err != nil {
+		t.Fatalf("allocateRunIDAnchored: %v", err)
+	}
+	defer runDir.close()
+	if runID != "anchor-run" {
+		t.Fatalf("runID = %q", runID)
+	}
+	anchorPath := filepath.Join(runsDir, runID)
+	anchor := &runStorageAnchor{dir: runDir, path: anchorPath}
+	if err := anchor.writeFileExclusive("prompt.json", []byte("prompt\n")); err != nil {
+		t.Fatalf("write prompt through anchor: %v", err)
+	}
+	manifest := RunManifest{
+		SchemaVersion:  RunManifestSchemaVersion,
+		RunID:          runID,
+		Repo:           "StatPan/gira",
+		Ticket:         46,
+		Status:         "prepared",
+		ManifestPath:   filepath.Join(anchorPath, "manifest.json"),
+		PromptPath:     filepath.Join(anchorPath, "prompt.json"),
+		ResultPath:     filepath.Join(anchorPath, "result.md"),
+		PrivateStorage: true,
+		storage:        anchor,
+	}
+	if err := WriteRunManifest(manifest); err != nil {
+		t.Fatalf("write manifest through anchor: %v", err)
+	}
+	for _, name := range []string{"prompt.json", "manifest.json"} {
+		if _, err := os.Stat(filepath.Join(movedRuns, runID, name)); err != nil {
+			t.Fatalf("anchored write %s did not land in moved verified directory: %v", name, err)
+		}
+	}
+	entries, err := os.ReadDir(foreignDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 0 {
+		t.Fatalf("anchored writes were redirected into foreign symlink target: %+v", entries)
+	}
+}

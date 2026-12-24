@@ -152,17 +152,30 @@ repository top level with config-independent options and ignores inherited
 skip-worktree index flags fail closed because git diff can hide their edits.
 State-root paths are resolved physically before lexical normalization,
 including after `~` expansion, so symlink retargeting, a missing component
-before `..`, and a state-root or runs retarget are rejected. Instruction files
-are read before the git and storage snapshots, so a HEAD, tracked-file, or
-storage change made while an instruction read is blocked is included in the
-captured binding and fails the comparison instead of being hidden. Allocation
-and manifest paths use the verified physical runs directory rather than
-re-resolving the symlink; storage directories are checked component by
-component before allocation and symlinks inserted in a previously missing
-path are refused. An unchanged existing runs symlink is valid because the
+before `..`, and a state-root or runs retarget are rejected. Existing
+components of a resolved target must be directories, so a file component
+before `..` cannot be traversed. Instruction files must be regular files; each
+is read and checked for stable identity and content, and the instruction
+snapshot is read before the git and storage snapshots and verified again
+before the binding is returned. A HEAD, tracked-file, instruction-file, or
+storage change made during capture therefore fails instead of being hidden.
+The tracked diff is computed against the captured HEAD commit, and HEAD is
+re-read before returning so a commit made during other git queries is
+detected. Allocation and manifest paths use the verified physical runs
+directory rather than re-resolving the symlink; storage directories are
+created and opened component by component without following symlinks, and
+run allocation, prompt/manifest writes, manifest updates, and prompt/log opens
+are performed relative to verified directory handles. Replacing a verified
+storage pathname with a symlink after capture therefore cannot redirect
+private writes. An unchanged existing runs symlink is valid because the
 binding records its physical target, and a verified run started through that
-symlink can be completed through the same state root. A preview without
-`local_binding` keeps the earlier remote-binding behavior.
+symlink can be completed through the same state root. Run completion accepts
+only exact independently constructed path spellings: physical runs paths,
+current lexical paths, or a verified legacy lexical state-root spelling whose
+symlinks still resolve to the selected physical state root and runs directory,
+and rejects symlink-plus-`..` spellings that clean to a canonical path but
+resolve elsewhere. A preview without `local_binding` keeps the earlier
+remote-binding behavior.
 
 External copy checks can reuse the same logic by importing
 `github.com/StatPan/gira/pkg/runbinding` (`Capture`, `Validate`, `Compare`, and

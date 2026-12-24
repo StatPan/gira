@@ -49,6 +49,7 @@ type RunManifest struct {
 	PublicSafe     bool     `json:"public_safe"`
 	PrivateStorage bool     `json:"private_storage"`
 	SafeSummary    string   `json:"safe_summary,omitempty"`
+	storage        *runStorageAnchor
 }
 
 type RunStartInput struct {
@@ -137,7 +138,11 @@ func BuildRunStartReport(input RunStartInput) (RunStartReport, error) {
 	if now.IsZero() {
 		now = time.Now().UTC()
 	}
-	root, err := runStateRoot(input.StateRoot)
+	stateRootExpr, err := runStateRootExpression(input.StateRoot)
+	if err != nil {
+		return RunStartReport{}, err
+	}
+	root, err := runbinding.ResolveTargetPath(stateRootExpr)
 	if err != nil {
 		return RunStartReport{}, err
 	}
@@ -152,9 +157,13 @@ func BuildRunStartReport(input RunStartInput) (RunStartReport, error) {
 		if err := runbinding.Validate(*input.ExpectedLocalBinding); err != nil {
 			return RunStartReport{}, fmt.Errorf("invalid preview local_binding: %w", err)
 		}
+		// Capture resolves the original state-root expression again after the
+		// final lookup, so retargeting a state-root symlink while capture is
+		// reading instructions is compared rather than masked by an earlier
+		// resolution.
 		current, err := runbinding.Capture(runbinding.Options{
 			WorkDir:   input.WorkDir,
-			StateRoot: root,
+			StateRoot: stateRootExpr,
 			Prompt:    input.Prompt,
 		})
 		if err != nil {
@@ -168,7 +177,7 @@ func BuildRunStartReport(input RunStartInput) (RunStartReport, error) {
 	if input.DryRun && input.VerifyLocal {
 		current, err := runbinding.Capture(runbinding.Options{
 			WorkDir:   input.WorkDir,
-			StateRoot: root,
+			StateRoot: stateRootExpr,
 			Prompt:    input.Prompt,
 		})
 		if err != nil {
@@ -192,12 +201,25 @@ func BuildRunStartReport(input RunStartInput) (RunStartReport, error) {
 	if !isSafeRunID(runID) {
 		return RunStartReport{}, fmt.Errorf("run id must contain only letters, digits, dot, underscore, or dash")
 	}
+	var verifiedRunDir *anchoredDir
 	if input.Apply && localBinding != nil {
-		if err := ensureVerifiedStorageDirs(localBinding.StateRoot, localBinding.RunsDir); err != nil {
+		runsDirHandle, err := openVerifiedStorageDirs(localBinding.StateRoot, localBinding.RunsDir)
+		if err != nil {
 			return RunStartReport{}, fmt.Errorf("verify local storage: %v; nothing was written or executed", err)
 		}
+		allocatedRunID, runDirHandle, allocErr := allocateRunIDAnchored(runsDirHandle, runID, input.Repo, input.Ticket, now, customRunID)
+		closeErr := runsDirHandle.close()
+		if allocErr != nil {
+			return RunStartReport{}, allocErr
+		}
+		if closeErr != nil {
+			_ = runDirHandle.close()
+			return RunStartReport{}, fmt.Errorf("close verified runs directory: %w", closeErr)
+		}
+		runID = allocatedRunID
+		verifiedRunDir = runDirHandle
 	}
-	if input.Apply {
+	if input.Apply && localBinding == nil {
 		allocatedRunID, err := allocateRunID(runsRoot, runID, input.Repo, input.Ticket, now, customRunID)
 		if err != nil {
 			return RunStartReport{}, err
@@ -249,6 +271,9 @@ func BuildRunStartReport(input RunStartInput) (RunStartReport, error) {
 		PrivateStorage: true,
 		SafeSummary:    strings.TrimSpace(input.SafeSummary),
 	}
+	if verifiedRunDir != nil {
+		manifest.storage = &runStorageAnchor{dir: verifiedRunDir, path: runDir}
+	}
 	report := RunStartReport{
 		SchemaVersion: RunStartReportVersion,
 		DryRun:        input.DryRun,
@@ -259,6 +284,19 @@ func BuildRunStartReport(input RunStartInput) (RunStartReport, error) {
 		NextStep:      fmt.Sprintf("gira run status --id %s", runID),
 	}
 	if input.DryRun {
+		return report, nil
+	}
+	if manifest.storage != nil {
+		if len(input.Prompt) > 0 {
+			if err := manifest.storage.writeFileExclusive("prompt.json", input.Prompt); err != nil {
+				_ = manifest.storage.Close()
+				return RunStartReport{}, fmt.Errorf("write run prompt: %w", err)
+			}
+		}
+		if err := WriteRunManifest(manifest); err != nil {
+			_ = manifest.storage.Close()
+			return RunStartReport{}, err
+		}
 		return report, nil
 	}
 	if len(input.Prompt) > 0 {
@@ -307,18 +345,31 @@ func WriteRunManifest(manifest RunManifest) error {
 	if strings.TrimSpace(manifest.ManifestPath) == "" {
 		return fmt.Errorf("manifest path is required")
 	}
-	if err := os.MkdirAll(filepath.Dir(manifest.ManifestPath), 0o700); err != nil {
-		return fmt.Errorf("create run manifest directory: %w", err)
-	}
 	data, err := json.MarshalIndent(manifest, "", "  ")
 	if err != nil {
 		return fmt.Errorf("encode run manifest: %w", err)
 	}
 	data = append(data, '\n')
+	if manifest.storage != nil {
+		return manifest.storage.writeManifest(manifest.ManifestPath, data)
+	}
+	if err := os.MkdirAll(filepath.Dir(manifest.ManifestPath), 0o700); err != nil {
+		return fmt.Errorf("create run manifest directory: %w", err)
+	}
 	if err := os.WriteFile(manifest.ManifestPath, data, 0o600); err != nil {
 		return fmt.Errorf("write run manifest: %w", err)
 	}
 	return nil
+}
+
+// CloseRunStorage releases the verified run-directory handle, if any.
+func (m *RunManifest) CloseRunStorage() error {
+	if m == nil || m.storage == nil {
+		return nil
+	}
+	err := m.storage.Close()
+	m.storage = nil
+	return err
 }
 
 func BuildRunStatusReport(input RunSelectInput) (RunStatusReport, error) {
@@ -544,59 +595,6 @@ func selectRunManifest(input RunSelectInput) (*RunManifest, []RunManifest, error
 	return nil, matches, fmt.Errorf("select a run with --latest, --id, or --ticket")
 }
 
-func ensureVerifiedStorageDirs(stateRoot, runsDir string) error {
-	if !filepath.IsAbs(stateRoot) || !filepath.IsAbs(runsDir) {
-		return fmt.Errorf("verified storage paths must be absolute (state_root=%q runs_dir=%q)", stateRoot, runsDir)
-	}
-	if err := ensurePhysicalDir(stateRoot); err != nil {
-		return err
-	}
-	return ensurePhysicalDir(runsDir)
-}
-
-// ensurePhysicalDir creates missing path components one at a time and refuses
-// any symlink or non-directory component, so a symlink inserted after capture
-// cannot redirect run state writes to another directory.
-func ensurePhysicalDir(path string) error {
-	volume := filepath.VolumeName(path)
-	current := volume + string(os.PathSeparator)
-	if volume == "" {
-		current = string(os.PathSeparator)
-	}
-	for _, part := range strings.Split(path[len(volume):], string(os.PathSeparator)) {
-		if part == "" || part == "." {
-			continue
-		}
-		if part == ".." {
-			return fmt.Errorf("verified state path %q contains ..", path)
-		}
-		candidate := filepath.Join(current, part)
-		info, err := os.Lstat(candidate)
-		if err != nil {
-			if !os.IsNotExist(err) {
-				return fmt.Errorf("inspect verified state path %q: %w", candidate, err)
-			}
-			if err := os.Mkdir(candidate, 0o700); err != nil {
-				if !os.IsExist(err) {
-					return fmt.Errorf("create verified state directory %q: %w", candidate, err)
-				}
-				info, err = os.Lstat(candidate)
-				if err != nil {
-					return fmt.Errorf("inspect verified state path %q: %w", candidate, err)
-				}
-			} else {
-				current = candidate
-				continue
-			}
-		}
-		if info.Mode()&os.ModeSymlink != 0 || !info.IsDir() {
-			return fmt.Errorf("verified state path %q is not a physical directory", candidate)
-		}
-		current = candidate
-	}
-	return nil
-}
-
 func expandRunStateRootPath(path string) string {
 	if path == "~" {
 		if home, err := os.UserHomeDir(); err == nil {
@@ -612,14 +610,9 @@ func expandRunStateRootPath(path string) string {
 	return path
 }
 
-func runStateRoot(override string) (string, error) {
-	// Resolve the storage path physically before any lexical cleaning, so a
-	// symlink followed by ".." follows the physical target and a missing
-	// component before ".." fails closed. Preview and apply must bind the same
-	// physical state root and runs directory. Tilde expansion is byte-spliced
-	// without filepath.Join cleaning so "~/link/.." keeps its physical meaning.
+func runStateRootExpression(override string) (string, error) {
 	if override != "" {
-		return runbinding.ResolveTargetPath(expandRunStateRootPath(override))
+		return expandRunStateRootPath(override), nil
 	}
 	configRoot, err := DefaultGlobalConfigRoot()
 	if err != nil {
@@ -631,9 +624,22 @@ func runStateRoot(override string) (string, error) {
 	}
 	cfg, err := LoadGlobalConfig(configRoot)
 	if err == nil && strings.TrimSpace(cfg.Paths.StateRoot) != "" {
-		return runbinding.ResolveTargetPath(expandRunStateRootPath(cfg.Paths.StateRoot))
+		return expandRunStateRootPath(cfg.Paths.StateRoot), nil
 	}
-	return runbinding.ResolveTargetPath(filepath.Join(configRoot, "state"))
+	return filepath.Join(configRoot, "state"), nil
+}
+
+func runStateRoot(override string) (string, error) {
+	// Resolve the storage path physically before any lexical cleaning, so a
+	// symlink followed by ".." follows the physical target and a missing
+	// component before ".." fails closed. Preview and apply must bind the same
+	// physical state root and runs directory. Tilde expansion is byte-spliced
+	// without filepath.Join cleaning so "~/link/.." keeps its physical meaning.
+	expr, err := runStateRootExpression(override)
+	if err != nil {
+		return "", err
+	}
+	return runbinding.ResolveTargetPath(expr)
 }
 
 func generateRunID(now time.Time, repo RepoRef, ticket int) string {

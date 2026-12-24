@@ -329,3 +329,164 @@ func TestRunCompleteThroughUnchangedRunsSymlinkKeepsLexicalManifest(t *testing.T
 		t.Fatalf("result not written through runs symlink: %v", err)
 	}
 }
+
+func TestRunCompleteRejectsSymlinkDotDotManifestPathAndDoesNotWriteForeign(t *testing.T) {
+	repo := RepoRef{Owner: "StatPan", Name: "gira"}
+	stateRoot := t.TempDir()
+	runID := "review-foreign-symlink-dotdot"
+	start, err := BuildRunStartReport(RunStartInput{
+		Repo:      repo,
+		Ticket:    46,
+		Role:      "reviewer",
+		RunID:     runID,
+		StateRoot: stateRoot,
+		WorkDir:   t.TempDir(),
+		Apply:     true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	runDir := filepath.Dir(start.Manifest.ManifestPath)
+	foreignSub := filepath.Join(t.TempDir(), "sub")
+	if err := os.MkdirAll(foreignSub, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(foreignSub, filepath.Join(runDir, "link")); err != nil {
+		t.Skipf("symlink unavailable: %v", err)
+	}
+	manifest := start.Manifest
+	manifest.ManifestPath = runDir + string(os.PathSeparator) + "link" + string(os.PathSeparator) + ".." + string(os.PathSeparator) + "manifest.json"
+	data, err := json.MarshalIndent(manifest, "", "  ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(start.Manifest.ManifestPath, append(data, '\n'), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_, err = BuildRunCompleteReport(RunCompleteInput{
+		Repo:      repo,
+		Ticket:    46,
+		RunID:     runID,
+		StateRoot: stateRoot,
+		Result:    []byte("recommended_action: approve\n"),
+		Apply:     true,
+	})
+	if err == nil || !strings.Contains(err.Error(), "do not belong to the selected state root") {
+		t.Fatalf("symlink dotdot manifest path error = %v, want ownership refusal", err)
+	}
+	foreignManifest := filepath.Join(filepath.Dir(foreignSub), "manifest.json")
+	if _, statErr := os.Stat(foreignManifest); !os.IsNotExist(statErr) {
+		t.Fatalf("foreign manifest was written through symlink dotdot path: %v", statErr)
+	}
+}
+
+func TestRunCompleteAcceptsLegacyLexicalStateRootSymlinkManifest(t *testing.T) {
+	stateTarget := t.TempDir()
+	stateLink := filepath.Join(t.TempDir(), "state-link")
+	if err := os.Symlink(stateTarget, stateLink); err != nil {
+		t.Skipf("symlink unavailable: %v", err)
+	}
+	repo := RepoRef{Owner: "StatPan", Name: "gira"}
+	runID := "review-legacy-state-symlink"
+	legacyRunDir := filepath.Join(stateLink, "runs", runID)
+	if err := os.MkdirAll(legacyRunDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	manifest := RunManifest{
+		SchemaVersion:  RunManifestSchemaVersion,
+		RunID:          runID,
+		Repo:           repo.FullName(),
+		Ticket:         46,
+		Role:           "reviewer",
+		Executor:       "codex",
+		Status:         "prepared",
+		StartedAt:      "2026-12-01T00:00:00Z",
+		ManifestPath:   filepath.Join(legacyRunDir, "manifest.json"),
+		PromptPath:     filepath.Join(legacyRunDir, "prompt.json"),
+		EventLogPath:   filepath.Join(legacyRunDir, "events.jsonl"),
+		StderrLogPath:  filepath.Join(legacyRunDir, "stderr.log"),
+		ResultPath:     filepath.Join(legacyRunDir, "result.md"),
+		PublicSafe:     false,
+		PrivateStorage: true,
+	}
+	data, err := json.MarshalIndent(manifest, "", "  ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(manifest.ManifestPath, append(data, '\n'), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	completed, err := BuildRunCompleteReport(RunCompleteInput{
+		Repo:      repo,
+		Ticket:    46,
+		RunID:     runID,
+		StateRoot: stateLink,
+		Result:    []byte("recommended_action: approve\n"),
+		Apply:     true,
+	})
+	if err != nil {
+		t.Fatalf("complete legacy lexical state-root symlink manifest: %v", err)
+	}
+	wantResult := filepath.Join(legacyRunDir, "result.md")
+	if !completed.Applied || completed.ResultPath != wantResult {
+		t.Fatalf("complete report = %+v, want result %q", completed, wantResult)
+	}
+	physicalResult := filepath.Join(stateTarget, "runs", runID, "result.md")
+	if _, err := os.Stat(physicalResult); err != nil {
+		t.Fatalf("legacy completion did not write physical result: %v", err)
+	}
+}
+
+func TestRunCompleteRejectsLegacySymlinkPrefixPointingElsewhere(t *testing.T) {
+	stateTarget := t.TempDir()
+	otherTarget := t.TempDir()
+	otherLink := filepath.Join(t.TempDir(), "other-link")
+	if err := os.Symlink(otherTarget, otherLink); err != nil {
+		t.Skipf("symlink unavailable: %v", err)
+	}
+	runID := "review-foreign-legacy-link"
+	foreignRunDir := filepath.Join(otherLink, "runs", runID)
+	if err := os.MkdirAll(foreignRunDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	manifest := RunManifest{
+		SchemaVersion:  RunManifestSchemaVersion,
+		RunID:          runID,
+		Repo:           "StatPan/gira",
+		Ticket:         46,
+		Role:           "reviewer",
+		Executor:       "codex",
+		Status:         "prepared",
+		StartedAt:      "2026-12-01T00:00:00Z",
+		ManifestPath:   filepath.Join(foreignRunDir, "manifest.json"),
+		ResultPath:     filepath.Join(foreignRunDir, "result.md"),
+		PrivateStorage: true,
+	}
+	data, err := json.MarshalIndent(manifest, "", "  ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Put the manifest into the selected state root so selection succeeds, but
+	// keep paths under an unrelated symlink prefix that resolves elsewhere.
+	selectedDir := filepath.Join(stateTarget, "runs", runID)
+	if err := os.MkdirAll(selectedDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(selectedDir, "manifest.json"), append(data, '\n'), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_, err = BuildRunCompleteReport(RunCompleteInput{
+		Repo:      RepoRef{Owner: "StatPan", Name: "gira"},
+		Ticket:    46,
+		RunID:     runID,
+		StateRoot: stateTarget,
+		Result:    []byte("recommended_action: approve\n"),
+		Apply:     true,
+	})
+	if err == nil || !strings.Contains(err.Error(), "do not belong to the selected state root") {
+		t.Fatalf("foreign legacy prefix error = %v, want ownership refusal", err)
+	}
+	if _, statErr := os.Stat(filepath.Join(otherTarget, "runs", runID, "result.md")); !os.IsNotExist(statErr) {
+		t.Fatalf("foreign result was written: %v", statErr)
+	}
+}

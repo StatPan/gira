@@ -4873,6 +4873,7 @@ func runRunStart(args []string, stdout io.Writer, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "%v\n", err)
 		return 1
 	}
+	defer func() { _ = report.Manifest.CloseRunStorage() }()
 	if *execRun {
 		pid, err := startRunProcess(report.Manifest)
 		if err != nil {
@@ -5181,17 +5182,17 @@ func startRunProcessImpl(manifest gira.RunManifest) (int, error) {
 	if len(manifest.Command) == 0 {
 		return 0, fmt.Errorf("run command is missing")
 	}
-	prompt, err := os.Open(manifest.PromptPath)
+	prompt, err := gira.OpenRunPromptFile(manifest)
 	if err != nil {
 		return 0, fmt.Errorf("open run prompt: %w", err)
 	}
 	defer prompt.Close()
-	events, err := os.OpenFile(manifest.EventLogPath, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
+	events, err := gira.OpenRunEventLogFile(manifest)
 	if err != nil {
 		return 0, fmt.Errorf("open run event log: %w", err)
 	}
 	defer events.Close()
-	stderrLog, err := os.OpenFile(manifest.StderrLogPath, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
+	stderrLog, err := gira.OpenRunStderrLogFile(manifest)
 	if err != nil {
 		return 0, fmt.Errorf("open run stderr log: %w", err)
 	}

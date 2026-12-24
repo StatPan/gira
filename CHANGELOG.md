@@ -35,9 +35,15 @@ Added:
   preview re-captures this after the final remote lookup and before any run
   directory, manifest, prompt, or process is created; local HEAD, file,
   prompt, or storage path changes (including symlink retargeting) fail closed
-  with `run start local binding mismatch` and make no writes or exec. The same
-  capture/compare logic is exposed in `pkg/runbinding` for external copy
-  checks.
+  with `run start local binding mismatch` and make no writes or exec. Capture
+  reads regular instruction files before git/storage snapshots and revalidates
+  them before returning, pins the diff to the captured commit with a final
+  HEAD recheck, and performs verified allocation/writes through no-follow
+  directory handles. Run completion accepts verified physical runs paths,
+  current lexical paths, and legacy lexical state-root paths whose symlinks
+  still resolve to the selected state root, while rejecting noncanonical
+  symlink-plus-`..` paths. The same capture/compare logic is exposed in
+  `pkg/runbinding` for external copy checks.
 
 Changed:
 

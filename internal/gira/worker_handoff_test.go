@@ -11,7 +11,8 @@ func TestBuildTicketHandoffReportCompilesWorkerContract(t *testing.T) {
 	repo := RepoRef{Owner: "StatPan", Name: "gira"}
 	body := "## Goal\nShip worker handoff\n\n## Scope\nTicket CLI JSON\n\n## Acceptance Criteria\n- emits worker-handoff/v1\n- includes branch policy\n\n## Doctor Impact\nStatus JSON only.\n\n## Expected Evidence\n- go test ./internal/gira\n\n## Expected Delivery\nOpen a PR for review.\n\n" + RenderTicketLifecycleBlock(TicketLifecycleState{BaseBranch: "main", BaseSource: "branch_policy.default", BranchPolicyMode: BranchPolicyModeGitHubFlow, WorkBranch: "issue-566-worker-handoff"})
 	runner := onboardFakeRunner{responses: map[string]string{
-		"gh api repos/StatPan/gira/issues/566": `{"number":566,"title":"Worker handoff","state":"open","body":` + strconv.Quote(body) + `,"labels":[{"name":"type:task"},{"name":"status:in-progress"},{"name":"area:ai"}]}`,
+		"gh api repos/StatPan/gira/issues/566":                     `{"number":566,"title":"Worker handoff","state":"open","body":` + strconv.Quote(body) + `,"labels":[{"name":"type:task"},{"name":"status:in-progress"},{"name":"area:ai"}]}`,
+		"gh api repos/StatPan/gira/issues/566/timeline --paginate": `[]`,
 		"gh pr list --repo StatPan/gira --state all --search repo:StatPan/gira is:pr 566 --json number,title,body,state,url,author,reviewDecision,isDraft,mergeStateStatus,statusCheckRollup,headRefName,baseRefName,headRefOid,baseRefOid --limit 20": `[]`,
 	}}
 

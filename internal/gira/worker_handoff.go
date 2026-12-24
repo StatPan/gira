@@ -243,6 +243,13 @@ func buildTicketHandoffLinkedPR(repo RepoRef, issueNumber int, runner CommandRun
 	if status.LookupIncomplete {
 		return &TicketHandoffLinkedPR{Available: false, Ready: false, Status: "unavailable: linked PR discovery was incomplete; absence of a linked PR is not confirmed", LookupIncomplete: true}
 	}
+	if status.PRNumber > 0 && (!status.Binding.Trusted || strings.HasPrefix(status.Binding.Source, "ambiguous_")) {
+		source := strings.TrimSpace(status.Binding.Source)
+		if source == "" {
+			source = "untrusted"
+		}
+		return &TicketHandoffLinkedPR{Available: false, Ready: false, Status: "unavailable: linked PR binding is ambiguous or untrusted (" + source + ")", LookupIncomplete: true}
+	}
 	linked := &TicketHandoffLinkedPR{
 		Available:      status.PRNumber > 0,
 		Number:         status.PRNumber,

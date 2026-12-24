@@ -277,11 +277,13 @@ func DevPRStatus(repo RepoRef, issueNumber int, runner CommandRunner) (DevPRStat
 	if status, ok, incomplete := devPRStatusRESTSearchFallback(repo, issueNumber, bindingPolicy, runner); ok {
 		status.LookupIncomplete = status.LookupIncomplete || incomplete
 		return finalizeDevPRStatus(repo, status, runner), nil
-	}
-	if devPRGraphQLFallbackEnabled() {
+	} else if devPRGraphQLFallbackEnabled() {
 		status, err := devPRStatusGraphQLFallback(repo, issueNumber, bindingPolicy, runner)
 		if err != nil {
 			return DevPRStatusResult{}, err
+		}
+		if incomplete && status.PRNumber == 0 && containsString(status.Blockers, "missing_linked_pr") {
+			status.LookupIncomplete = true
 		}
 		return finalizeDevPRStatus(repo, status, runner), nil
 	}
@@ -419,14 +421,12 @@ func devPRStatusRESTSearchFallback(repo RepoRef, issueNumber int, bindingPolicy 
 		return DevPRStatusResult{}, false, true
 	}
 	candidates := []restPull{}
-	detailFailed := false
 	for _, item := range pulls {
 		if item.Number <= 0 {
 			continue
 		}
 		pr, ok := fetchRESTPull(repo, item.Number, runner)
 		if !ok {
-			detailFailed = true
 			continue
 		}
 		if !hasClosingKeyword(pr.Body, issueNumber) {
@@ -440,10 +440,10 @@ func devPRStatusRESTSearchFallback(repo RepoRef, issueNumber int, bindingPolicy 
 		return DevPRStatusResult{}, false, true
 	}
 	result := devPRStatusFromRESTCandidates(repo, issueNumber, candidates, bindingPolicy, runner)
-	if detailFailed {
-		result.LookupIncomplete = true
-	}
-	return result, true, detailFailed
+	// The REST pull list inspects only its first bounded page after the
+	// authoritative timeline failed, so a match there is not a complete lookup.
+	result.LookupIncomplete = true
+	return result, true, true
 }
 
 func devPRStatusFromRESTCandidates(repo RepoRef, issueNumber int, candidates []restPull, bindingPolicy devPRBindingPolicy, runner CommandRunner) DevPRStatusResult {
@@ -622,10 +622,60 @@ func linkedPRNumbersFromIssueTimeline(repo RepoRef, issueNumber int, runner Comm
 		if source == nil || source.PullRequest == nil || source.Number <= 0 {
 			continue
 		}
+		if knownForeignPullReference(repo, source.PullRequest.URL, source.PullRequest.HTMLURL, source.HTMLURL) {
+			continue
+		}
 		numbers = appendUniqueInts(numbers, source.Number)
 	}
 	sort.Sort(sort.Reverse(sort.IntSlice(numbers)))
 	return numbers, true
+}
+
+// knownForeignPullReference reports whether any GitHub URL on a timeline
+// cross-reference identifies a repository other than repo. Unparseable or
+// absent URLs are not treated as foreign so local failures still fail closed.
+func knownForeignPullReference(repo RepoRef, pullAPIURL string, pullHTMLURL string, issueHTMLURL string) bool {
+	sawParsed := false
+	for _, raw := range []string{pullAPIURL, pullHTMLURL} {
+		owner, name, ok := parseGitHubRepoFromURL(raw)
+		if !ok {
+			continue
+		}
+		sawParsed = true
+		if !strings.EqualFold(owner, repo.Owner) || !strings.EqualFold(name, repo.Name) {
+			return true
+		}
+	}
+	if !sawParsed {
+		if owner, name, ok := parseGitHubRepoFromURL(issueHTMLURL); ok {
+			return !strings.EqualFold(owner, repo.Owner) || !strings.EqualFold(name, repo.Name)
+		}
+	}
+	return false
+}
+
+func parseGitHubRepoFromURL(raw string) (string, string, bool) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return "", "", false
+	}
+	path := raw
+	if index := strings.Index(path, "://"); index >= 0 {
+		rest := path[index+3:]
+		slash := strings.Index(rest, "/")
+		if slash < 0 {
+			return "", "", false
+		}
+		path = rest[slash:]
+	}
+	parts := strings.Split(strings.Trim(path, "/"), "/")
+	if len(parts) >= 4 && strings.EqualFold(parts[0], "repos") {
+		return parts[1], parts[2], true
+	}
+	if len(parts) >= 3 && (strings.EqualFold(parts[2], "pull") || strings.EqualFold(parts[2], "pulls") || strings.EqualFold(parts[2], "issues")) {
+		return parts[0], parts[1], true
+	}
+	return "", "", false
 }
 
 func fetchRESTPull(repo RepoRef, prNumber int, runner CommandRunner) (restPull, bool) {

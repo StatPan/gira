@@ -690,3 +690,139 @@ func TestRunStartRefusesIncompletePRDiscoveryFromRealHandoff(t *testing.T) {
 		})
 	}
 }
+
+type recordingCLIRunner struct {
+	outputs map[string][]byte
+	errs    map[string]error
+	calls   *[]string
+}
+
+func (r recordingCLIRunner) Run(name string, args ...string) ([]byte, error) {
+	key := name + " " + strings.Join(args, " ")
+	if r.calls != nil {
+		*r.calls = append(*r.calls, key)
+	}
+	if err, ok := r.errs[key]; ok {
+		return nil, err
+	}
+	if out, ok := r.outputs[key]; ok {
+		return out, nil
+	}
+	return nil, fmt.Errorf("unexpected call: %s", key)
+}
+
+func TestRunStartFromPreviewRealHandoffBindingDriftIsRefused(t *testing.T) {
+	restoreRunner := devCommandRunner
+	restoreExec := startRunProcess
+	t.Cleanup(func() {
+		devCommandRunner = restoreRunner
+		startRunProcess = restoreExec
+	})
+	var execCalls []gira.RunManifest
+	startRunProcess = func(manifest gira.RunManifest) (int, error) {
+		execCalls = append(execCalls, manifest)
+		return 4242, nil
+	}
+	t.Setenv("GIRA_DEV_PR_GRAPHQL_FALLBACK", "")
+
+	issueKey := "gh api repos/StatPan/gira/issues/1069"
+	timelineKey := "gh api repos/StatPan/gira/issues/1069/timeline --paginate"
+	issueOut := []byte(`{"number":1069,"title":"ticket","state":"open","body":"## Goal\nx\n","labels":[]}`)
+	checksOut := []byte(`{"check_runs":[{"name":"test","status":"completed","conclusion":"success"}]}`)
+	statusesOut := []byte(`{"statuses":[]}`)
+
+	// 1) Unique trusted PR preview, then a second closing PR makes the binding
+	// ambiguous while the representative number stays the same.
+	uniqueRunner := recordingCLIRunner{outputs: map[string][]byte{
+		issueKey:                             issueOut,
+		timelineKey:                          []byte(`[{"event":"cross-referenced","source":{"issue":{"number":99,"pull_request":{"url":"https://api.github.com/repos/StatPan/gira/pulls/99"}}}}]`),
+		"gh api repos/StatPan/gira/pulls/99": []byte(`{"number":99,"body":"Closes #1069","state":"open","html_url":"https://github.com/StatPan/gira/pull/99","head":{"ref":"issue-1069-x","sha":"abc99"},"base":{"ref":"main"}}`),
+		"gh api repos/StatPan/gira/pulls/99/reviews --paginate":                                                      []byte(`[{"state":"APPROVED","submitted_at":"2026-06-18T09:00:00Z"}]`),
+		"gh api repos/StatPan/gira/commits/abc99/check-runs -X GET -f per_page=100 -f filter=all --paginate --slurp": checksOut,
+		"gh api repos/StatPan/gira/commits/abc99/status -X GET -f per_page=100 --paginate --slurp":                   statusesOut,
+	}}
+	stateRoot := t.TempDir()
+	workDir := t.TempDir()
+	devCommandRunner = uniqueRunner
+	code, previewOut, stderr := runStartPreviewTest(t, "run", "start", "1069", "--repo", "StatPan/gira", "--role", "reviewer",
+		"--state-root", stateRoot, "--workdir", workDir, "--dry-run", "--json")
+	if code != 0 {
+		t.Fatalf("unique preview exit=%d stderr=%s", code, stderr)
+	}
+	var preview gira.RunStartReport
+	if err := json.Unmarshal([]byte(previewOut), &preview); err != nil {
+		t.Fatalf("decode preview: %v", err)
+	}
+	if preview.Manifest.PullRequest != 99 || preview.Manifest.HeadSHA != "abc99" {
+		t.Fatalf("unexpected unique preview binding: %+v", preview.Manifest)
+	}
+	previewPath := writeRunStartPreviewFile(t, previewOut)
+
+	ambiguousRunner := recordingCLIRunner{outputs: map[string][]byte{
+		issueKey: issueOut,
+		timelineKey: []byte(`[
+			{"event":"cross-referenced","source":{"issue":{"number":99,"pull_request":{"url":"https://api.github.com/repos/StatPan/gira/pulls/99"}}}},
+			{"event":"cross-referenced","source":{"issue":{"number":98,"pull_request":{"url":"https://api.github.com/repos/StatPan/gira/pulls/98"}}}}
+		]`),
+		"gh api repos/StatPan/gira/pulls/99": []byte(`{"number":99,"body":"Closes #1069","state":"closed","html_url":"https://github.com/StatPan/gira/pull/99","head":{"ref":"issue-1069-x","sha":"abc99"},"base":{"ref":"main"}}`),
+		"gh api repos/StatPan/gira/pulls/98": []byte(`{"number":98,"body":"Closes #1069","state":"closed","html_url":"https://github.com/StatPan/gira/pull/98","head":{"ref":"issue-1069-y","sha":"abc98"},"base":{"ref":"main"}}`),
+	}}
+	devCommandRunner = ambiguousRunner
+	code, _, stderr = runStartPreviewTest(t, "run", "start", "1069", "--repo", "StatPan/gira", "--role", "reviewer",
+		"--state-root", stateRoot, "--workdir", workDir, "--from-preview", previewPath, "--apply", "--exec")
+	if code == 0 || !strings.Contains(stderr, "live PR lookup unavailable") {
+		t.Fatalf("ambiguous binding should refuse the pinned apply: code=%d stderr=%s", code, stderr)
+	}
+	if len(execCalls) != 0 {
+		t.Fatalf("exec calls = %d, want 0", len(execCalls))
+	}
+	if _, err := os.Stat(filepath.Join(stateRoot, "runs")); !os.IsNotExist(err) {
+		t.Fatalf("ambiguous refusal created run state, stat err=%v", err)
+	}
+
+	// 2) Foreign timeline reference alongside a valid local closing PR must not
+	// be fetched locally, and preview plus pinned apply use the local binding.
+	calls := []string{}
+	foreignLocal := recordingCLIRunner{
+		outputs: map[string][]byte{
+			issueKey: issueOut,
+			timelineKey: []byte(`[
+				{"event":"cross-referenced","source":{"issue":{"number":99,"html_url":"https://github.com/Other/repo/pull/99","pull_request":{"url":"https://api.github.com/repos/Other/repo/pulls/99","html_url":"https://github.com/Other/repo/pull/99"}}}},
+				{"event":"cross-referenced","source":{"issue":{"number":50,"html_url":"https://github.com/StatPan/gira/pull/50","pull_request":{"url":"https://api.github.com/repos/StatPan/gira/pulls/50","html_url":"https://github.com/StatPan/gira/pull/50"}}}}
+			]`),
+			"gh api repos/StatPan/gira/pulls/50":                                                                         []byte(`{"number":50,"body":"Closes #1069","state":"open","html_url":"https://github.com/StatPan/gira/pull/50","head":{"ref":"issue-1069-local","sha":"abc50"},"base":{"ref":"main"}}`),
+			"gh api repos/StatPan/gira/pulls/50/reviews --paginate":                                                      []byte(`[{"state":"APPROVED","submitted_at":"2026-06-18T09:00:00Z"}]`),
+			"gh api repos/StatPan/gira/commits/abc50/check-runs -X GET -f per_page=100 -f filter=all --paginate --slurp": checksOut,
+			"gh api repos/StatPan/gira/commits/abc50/status -X GET -f per_page=100 --paginate --slurp":                   statusesOut,
+		},
+		calls: &calls,
+	}
+	devCommandRunner = foreignLocal
+	foreignRoot := t.TempDir()
+	code, foreignPreviewOut, stderr := runStartPreviewTest(t, "run", "start", "1069", "--repo", "StatPan/gira", "--role", "reviewer",
+		"--state-root", foreignRoot, "--workdir", workDir, "--dry-run", "--json")
+	if code != 0 {
+		t.Fatalf("foreign+local preview exit=%d stderr=%s", code, stderr)
+	}
+	var foreignPreview gira.RunStartReport
+	if err := json.Unmarshal([]byte(foreignPreviewOut), &foreignPreview); err != nil {
+		t.Fatalf("decode foreign+local preview: %v", err)
+	}
+	if foreignPreview.Manifest.PullRequest != 50 || foreignPreview.Manifest.HeadSHA != "abc50" {
+		t.Fatalf("foreign reference affected local binding: %+v", foreignPreview.Manifest)
+	}
+	for _, call := range calls {
+		if strings.Contains(call, "/pulls/99") {
+			t.Fatalf("foreign PR number must not be fetched locally: %v", calls)
+		}
+	}
+	foreignPreviewPath := writeRunStartPreviewFile(t, foreignPreviewOut)
+	code, _, stderr = runStartPreviewTest(t, "run", "start", "1069", "--repo", "StatPan/gira", "--role", "reviewer",
+		"--state-root", foreignRoot, "--workdir", workDir, "--from-preview", foreignPreviewPath, "--apply", "--exec")
+	if code != 0 {
+		t.Fatalf("foreign+local pinned apply exit=%d stderr=%s", code, stderr)
+	}
+	if len(execCalls) != 1 || execCalls[0].PullRequest != 50 || execCalls[0].HeadSHA != "abc50" {
+		t.Fatalf("pinned apply did not execute the local binding: %+v", execCalls)
+	}
+}

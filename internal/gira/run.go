@@ -203,6 +203,9 @@ func BuildRunStartReport(input RunStartInput) (RunStartReport, error) {
 	}
 	var verifiedRunDir *anchoredDir
 	if input.Apply && localBinding != nil {
+		if input.Exec && !verifiedExecutorBindingSupported() {
+			return RunStartReport{}, fmt.Errorf("verify local execution is not supported on this platform; nothing was written or executed")
+		}
 		runsDirHandle, err := openVerifiedStorageDirs(localBinding.StateRoot, localBinding.RunsDir)
 		if err != nil {
 			return RunStartReport{}, fmt.Errorf("verify local storage: %v; nothing was written or executed", err)
@@ -558,7 +561,10 @@ func selectRunManifest(input RunSelectInput) (*RunManifest, []RunManifest, error
 	}
 	var matches []RunManifest
 	for _, entry := range entries {
-		if !entry.IsDir() {
+		if !entry.IsDir() || !isSafeRunID(entry.Name()) {
+			continue
+		}
+		if strings.TrimSpace(input.RunID) != "" && entry.Name() != strings.TrimSpace(input.RunID) {
 			continue
 		}
 		path := filepath.Join(runsRoot, entry.Name(), "manifest.json")
@@ -568,6 +574,9 @@ func selectRunManifest(input RunSelectInput) (*RunManifest, []RunManifest, error
 		}
 		var manifest RunManifest
 		if err := json.Unmarshal(data, &manifest); err != nil {
+			continue
+		}
+		if manifest.RunID != entry.Name() {
 			continue
 		}
 		if strings.TrimSpace(input.RunID) != "" && manifest.RunID != strings.TrimSpace(input.RunID) {
@@ -669,7 +678,7 @@ func runIDSlug(value string) string {
 }
 
 func isSafeRunID(value string) bool {
-	if strings.TrimSpace(value) == "" {
+	if strings.TrimSpace(value) == "" || value == "." || value == ".." {
 		return false
 	}
 	for _, r := range value {

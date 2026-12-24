@@ -3,6 +3,7 @@ package gira
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -63,17 +64,6 @@ func BuildRunCompleteReport(input RunCompleteInput) (RunCompleteReport, error) {
 	if !isSafeRunID(runID) {
 		return RunCompleteReport{}, fmt.Errorf("run id must contain only letters, digits, dot, underscore, or dash")
 	}
-	selected, _, err := selectRunManifest(RunSelectInput{Repo: input.Repo, Ticket: input.Ticket, RunID: runID, StateRoot: input.StateRoot})
-	if err != nil {
-		return RunCompleteReport{}, err
-	}
-	if selected == nil {
-		return RunCompleteReport{}, fmt.Errorf("run %q was not found", runID)
-	}
-	manifest := *selected
-	if input.Ticket > 0 && manifest.Ticket != input.Ticket {
-		return RunCompleteReport{}, fmt.Errorf("run %q belongs to ticket #%d, not #%d", runID, manifest.Ticket, input.Ticket)
-	}
 	root, err := runStateRoot(input.StateRoot)
 	if err != nil {
 		return RunCompleteReport{}, err
@@ -81,6 +71,47 @@ func BuildRunCompleteReport(input RunCompleteInput) (RunCompleteReport, error) {
 	runsRoot, err := runbinding.ResolveTargetPath(filepath.Join(root, "runs"))
 	if err != nil {
 		return RunCompleteReport{}, fmt.Errorf("resolve runs root: %w", err)
+	}
+	runsHandle, err := openVerifiedExistingDirPath(runsRoot)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return RunCompleteReport{}, fmt.Errorf("run %q was not found", runID)
+		}
+		return RunCompleteReport{}, fmt.Errorf("open runs root: %w", err)
+	}
+	defer runsHandle.close()
+	runDirHandle, err := runsHandle.openSubdir(runID)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return RunCompleteReport{}, fmt.Errorf("run %q was not found", runID)
+		}
+		return RunCompleteReport{}, fmt.Errorf("open run directory %q: %w", runID, err)
+	}
+	defer runDirHandle.close()
+	manifestFile, err := runDirHandle.openRead("manifest.json")
+	if err != nil {
+		if os.IsNotExist(err) {
+			return RunCompleteReport{}, fmt.Errorf("run %q was not found", runID)
+		}
+		return RunCompleteReport{}, fmt.Errorf("open run manifest: %w", err)
+	}
+	var manifest RunManifest
+	decodeErr := json.NewDecoder(manifestFile).Decode(&manifest)
+	closeErr := manifestFile.Close()
+	if decodeErr != nil {
+		return RunCompleteReport{}, fmt.Errorf("read run manifest: %w", decodeErr)
+	}
+	if closeErr != nil {
+		return RunCompleteReport{}, fmt.Errorf("close run manifest: %w", closeErr)
+	}
+	if manifest.RunID != runID {
+		return RunCompleteReport{}, fmt.Errorf("run %q manifest run_id %q does not match its directory", runID, manifest.RunID)
+	}
+	if !strings.EqualFold(strings.TrimSpace(manifest.Repo), input.Repo.FullName()) {
+		return RunCompleteReport{}, fmt.Errorf("run %q was not found", runID)
+	}
+	if input.Ticket > 0 && manifest.Ticket != input.Ticket {
+		return RunCompleteReport{}, fmt.Errorf("run %q belongs to ticket #%d, not #%d", runID, manifest.Ticket, input.Ticket)
 	}
 	type runPaths struct {
 		manifestPath string
@@ -161,7 +192,11 @@ func BuildRunCompleteReport(input RunCompleteInput) (RunCompleteReport, error) {
 	case "dry-run":
 		return RunCompleteReport{}, fmt.Errorf("run %q was never applied; start it with --apply", runID)
 	}
-	if fileHasContent(resultPath) {
+	resultHasContent, err := runDirHandle.resultHasContent("result.md")
+	if err != nil {
+		return RunCompleteReport{}, fmt.Errorf("inspect run result: %w", err)
+	}
+	if resultHasContent {
 		return RunCompleteReport{}, fmt.Errorf("run %q already has a recorded result at %s; start a new run instead of overwriting it", runID, resultPath)
 	}
 	digest := sha256.Sum256(input.Result)
@@ -187,7 +222,7 @@ func BuildRunCompleteReport(input RunCompleteInput) (RunCompleteReport, error) {
 	if input.DryRun {
 		return report, nil
 	}
-	file, err := os.OpenFile(resultPath, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	file, err := runDirHandle.createExclusive("result.md")
 	if err != nil {
 		if os.IsExist(err) {
 			return RunCompleteReport{}, fmt.Errorf("run %q already has a recorded result at %s; start a new run instead of overwriting it", runID, resultPath)
@@ -196,16 +231,22 @@ func BuildRunCompleteReport(input RunCompleteInput) (RunCompleteReport, error) {
 	}
 	if _, err := file.Write(input.Result); err != nil {
 		_ = file.Close()
-		_ = os.Remove(resultPath)
+		_ = runDirHandle.remove("result.md")
 		return RunCompleteReport{}, fmt.Errorf("write run result: %w", err)
 	}
 	if err := file.Close(); err != nil {
-		_ = os.Remove(resultPath)
+		_ = runDirHandle.remove("result.md")
 		return RunCompleteReport{}, fmt.Errorf("close run result: %w", err)
 	}
-	if err := WriteRunManifest(manifest); err != nil {
-		_ = os.Remove(resultPath)
-		return RunCompleteReport{}, err
+	manifestData, err := json.MarshalIndent(manifest, "", "  ")
+	if err != nil {
+		_ = runDirHandle.remove("result.md")
+		return RunCompleteReport{}, fmt.Errorf("encode run manifest: %w", err)
+	}
+	manifestData = append(manifestData, '\n')
+	if err := runDirHandle.writeFile("manifest.json", manifestData, false); err != nil {
+		_ = runDirHandle.remove("result.md")
+		return RunCompleteReport{}, fmt.Errorf("write run manifest: %w", err)
 	}
 	report.Applied = true
 	return report, nil

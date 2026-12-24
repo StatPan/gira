@@ -38,12 +38,15 @@ Added:
   with `run start local binding mismatch` and make no writes or exec. Capture
   reads regular instruction files before git/storage snapshots and revalidates
   them before returning, pins the diff to the captured commit with a final
-  HEAD recheck, and performs verified allocation/writes through no-follow
-  directory handles. Run completion accepts verified physical runs paths,
-  current lexical paths, and legacy lexical state-root paths whose symlinks
-  still resolve to the selected state root, while rejecting noncanonical
-  symlink-plus-`..` paths. The same capture/compare logic is exposed in
-  `pkg/runbinding` for external copy checks.
+  HEAD recheck and runtime revalidation after the instruction recheck, and
+  performs verified allocation/writes, manifest/log openings, and the child
+  result destination through no-follow directory handles. Run completion
+  rejects `.`/`..` run IDs, opens the run directory and manifest through
+  no-follow handles, rejects symlinked manifests or results, and accepts
+  verified physical runs paths, current lexical paths, or legacy lexical
+  state-root paths whose symlinks still resolve to the selected state root.
+  The same capture/compare logic is exposed in `pkg/runbinding` for external
+  copy checks.
 
 Changed:
 

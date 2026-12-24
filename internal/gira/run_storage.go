@@ -89,6 +89,38 @@ func allocateRunIDAnchored(runsDir *anchoredDir, initialRunID string, repo RepoR
 	return "", nil, fmt.Errorf("could not allocate unique run id")
 }
 
+// BindRunExecutorCommand binds a verified run's executor result argument to the
+// anchored run-directory handle. The returned extra file must be passed to
+// exec.Cmd.ExtraFiles so the child can resolve the fd-relative path.
+func BindRunExecutorCommand(manifest RunManifest, command []string) ([]string, []*os.File, error) {
+	args := append([]string(nil), command...)
+	if manifest.storage == nil {
+		return args, nil, nil
+	}
+	if manifest.storage.dir == nil {
+		return nil, nil, fmt.Errorf("verified run storage is closed")
+	}
+	expected := filepath.Join(manifest.storage.path, "result.md")
+	if manifest.ResultPath != expected {
+		return nil, nil, fmt.Errorf("verified result path %q does not match %q", manifest.ResultPath, expected)
+	}
+	anchoredPath, extraFile, err := manifest.storage.dir.executorResult("result.md")
+	if err != nil {
+		return nil, nil, err
+	}
+	replaced := false
+	for i := range args {
+		if args[i] == manifest.ResultPath {
+			args[i] = anchoredPath
+			replaced = true
+		}
+	}
+	if !replaced {
+		return nil, nil, fmt.Errorf("verified run command does not reference result path %q", manifest.ResultPath)
+	}
+	return args, []*os.File{extraFile}, nil
+}
+
 // OpenRunPromptFile opens the prompt through the verified run-directory handle
 // when the manifest carries one, falling back to the recorded path for runs
 // started without local binding verification.

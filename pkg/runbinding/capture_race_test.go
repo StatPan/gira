@@ -11,6 +11,7 @@ func withCaptureHooks(t *testing.T, instructionHook, headHook func()) {
 	t.Helper()
 	afterInstructionSnapshot = func() {}
 	afterHeadResolved = func() {}
+	duringInstructionRecheck = func() {}
 	if instructionHook != nil {
 		afterInstructionSnapshot = instructionHook
 	}
@@ -20,6 +21,7 @@ func withCaptureHooks(t *testing.T, instructionHook, headHook func()) {
 	t.Cleanup(func() {
 		afterInstructionSnapshot = func() {}
 		afterHeadResolved = func() {}
+		duringInstructionRecheck = func() {}
 	})
 }
 
@@ -223,4 +225,45 @@ func TestResolveTargetPathRejectsFileTraversal(t *testing.T) {
 	if _, err := ResolveTargetPath(file + "/../state"); err == nil || !strings.Contains(err.Error(), "non-directory") {
 		t.Fatalf("file traversal error = %v, want non-directory refusal", err)
 	}
+}
+
+func TestCaptureRevalidatesRuntimeAfterInstructionRecheck(t *testing.T) {
+	t.Run("tracked edit during recheck", func(t *testing.T) {
+		repo, cwd := newBindingRepo(t)
+		stateRoot := filepath.Join(t.TempDir(), "state")
+		old := duringInstructionRecheck
+		duringInstructionRecheck = func() {
+			if err := os.WriteFile(filepath.Join(repo, "tracked.txt"), []byte("edited during recheck\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		t.Cleanup(func() { duringInstructionRecheck = old })
+		if _, err := Capture(Options{WorkDir: repo, Cwd: cwd, StateRoot: stateRoot, Prompt: []byte("prompt")}); err == nil || !strings.Contains(err.Error(), "tracked changes changed during capture") {
+			t.Fatalf("recheck tracked edit error = %v, want tracked-change refusal", err)
+		}
+	})
+
+	t.Run("state root retarget during recheck", func(t *testing.T) {
+		repo, cwd := newBindingRepo(t)
+		base := t.TempDir()
+		stateLink := filepath.Join(base, "state-link")
+		targetA := t.TempDir()
+		targetB := t.TempDir()
+		if err := os.Symlink(targetA, stateLink); err != nil {
+			t.Skipf("symlink unavailable: %v", err)
+		}
+		old := duringInstructionRecheck
+		duringInstructionRecheck = func() {
+			if err := os.Remove(stateLink); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink(targetB, stateLink); err != nil {
+				t.Fatal(err)
+			}
+		}
+		t.Cleanup(func() { duringInstructionRecheck = old })
+		if _, err := Capture(Options{WorkDir: repo, Cwd: cwd, StateRoot: stateLink, Prompt: []byte("prompt")}); err == nil || !strings.Contains(err.Error(), "state root changed") {
+			t.Fatalf("recheck state root retarget error = %v, want state-root refusal", err)
+		}
+	})
 }

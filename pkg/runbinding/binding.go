@@ -37,6 +37,7 @@ const SchemaVersion = "gira-run-local-binding/v1"
 var (
 	afterInstructionSnapshot = func() {}
 	afterHeadResolved        = func() {}
+	duringInstructionRecheck = func() {}
 )
 
 // FileBinding records one instruction file resolved upward from a source root.
@@ -169,6 +170,7 @@ func Capture(opts Options) (Binding, error) {
 	// Instruction files must still match the snapshot taken at the start; a
 	// file replaced between its read and the end of capture must not be
 	// accepted with the earlier content digest.
+	duringInstructionRecheck()
 	finalFiles, err := readInstructions()
 	if err != nil {
 		return Binding{}, err
@@ -177,6 +179,9 @@ func Capture(opts Options) (Binding, error) {
 		return Binding{}, fmt.Errorf("instruction files changed during capture; retry")
 	}
 	files = finalFiles
+	// The instruction recheck can be slow (for example when an instruction file
+	// is large), so re-read and revalidate the tracked diff, original storage
+	// expressions, and HEAD after it completes.
 	finalHead, err := gitOutput(workDir, "rev-parse", "--verify", "HEAD")
 	if err != nil {
 		return Binding{}, fmt.Errorf("recheck workdir git HEAD: %w", err)
@@ -184,6 +189,49 @@ func Capture(opts Options) (Binding, error) {
 	finalHeadSHA := strings.ToLower(trimGitOutputLine(finalHead))
 	if finalHeadSHA != headSHA {
 		return Binding{}, fmt.Errorf("workdir git HEAD changed from %s to %s during capture; retry", headSHA, finalHeadSHA)
+	}
+	recheckTopLevel, err := gitOutput(workDir, "rev-parse", "--show-toplevel")
+	if err != nil {
+		return Binding{}, fmt.Errorf("recheck workdir git top level: %w", err)
+	}
+	recheckTopLevelPath, err := ResolveExistingDir(trimGitOutputLine(recheckTopLevel))
+	if err != nil {
+		return Binding{}, fmt.Errorf("recheck workdir git top level: %w", err)
+	}
+	if recheckTopLevelPath != topLevelPath {
+		return Binding{}, fmt.Errorf("workdir git top level changed from %q to %q during capture; retry", topLevelPath, recheckTopLevelPath)
+	}
+	if err := rejectHiddenIndexFlags(recheckTopLevelPath); err != nil {
+		return Binding{}, err
+	}
+	recheckDiff, err := gitOutput(recheckTopLevelPath, "diff", "--no-ext-diff", "--no-textconv", "--no-relative", "--no-color", "--no-renames", "--binary", headSHA)
+	if err != nil {
+		return Binding{}, fmt.Errorf("recheck workdir tracked diff: %w", err)
+	}
+	if !bytes.Equal(diff, recheckDiff) {
+		return Binding{}, fmt.Errorf("workdir tracked changes changed during capture; retry")
+	}
+	recheckStateRoot, err := ResolveTargetPath(opts.StateRoot)
+	if err != nil {
+		return Binding{}, fmt.Errorf("recheck state root: %w", err)
+	}
+	if recheckStateRoot != stateRoot {
+		return Binding{}, fmt.Errorf("state root changed from %q to %q during capture; retry", stateRoot, recheckStateRoot)
+	}
+	recheckRunsDir, err := ResolveTargetPath(filepath.Join(recheckStateRoot, "runs"))
+	if err != nil {
+		return Binding{}, fmt.Errorf("recheck runs directory: %w", err)
+	}
+	if recheckRunsDir != runsDir {
+		return Binding{}, fmt.Errorf("runs directory changed from %q to %q during capture; retry", runsDir, recheckRunsDir)
+	}
+	lastHead, err := gitOutput(workDir, "rev-parse", "--verify", "HEAD")
+	if err != nil {
+		return Binding{}, fmt.Errorf("recheck workdir git HEAD: %w", err)
+	}
+	lastHeadSHA := strings.ToLower(trimGitOutputLine(lastHead))
+	if lastHeadSHA != headSHA {
+		return Binding{}, fmt.Errorf("workdir git HEAD changed from %s to %s during capture; retry", headSHA, lastHeadSHA)
 	}
 	binding := Binding{
 		SchemaVersion:     SchemaVersion,

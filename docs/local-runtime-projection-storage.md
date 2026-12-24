@@ -161,19 +161,32 @@ before the binding is returned. A HEAD, tracked-file, instruction-file, or
 storage change made during capture therefore fails instead of being hidden.
 The tracked diff is computed against the captured HEAD commit, and HEAD is
 re-read before returning so a commit made during other git queries is
-detected. Allocation and manifest paths use the verified physical runs
+detected. After the final instruction-file recheck, the tracked diff and the
+original state-root and runs expressions are captured and validated again so
+a change made while that recheck was running cannot leave a stale diff or
+storage binding. Allocation and manifest paths use the verified physical runs
 directory rather than re-resolving the symlink; storage directories are
 created and opened component by component without following symlinks, and
 run allocation, prompt/manifest writes, manifest updates, and prompt/log opens
-are performed relative to verified directory handles. Replacing a verified
-storage pathname with a symlink after capture therefore cannot redirect
-private writes. An unchanged existing runs symlink is valid because the
-binding records its physical target, and a verified run started through that
-symlink can be completed through the same state root. Run completion accepts
-only exact independently constructed path spellings: physical runs paths,
-current lexical paths, or a verified legacy lexical state-root spelling whose
-symlinks still resolve to the selected physical state root and runs directory,
-and rejects symlink-plus-`..` spellings that clean to a canonical path but
+are performed relative to verified directory handles. On Unix, the executor
+result path passed through `-o` is replaced with an inherited-fd-relative path
+so the child's result write is also anchored to the verified run directory;
+platforms that cannot bind the child result path fail verified `--exec`
+closed before any write. The non-Unix storage fallback uses `os.Root`
+handle-relative operations and rejects symlinked components. Replacing a
+verified storage pathname with a symlink after capture therefore cannot
+redirect private writes. An unchanged existing runs symlink is valid because
+the binding records its physical target, and a verified run started through
+that symlink can be completed through the same state root.
+
+Run completion requires a safe run ID (rejecting `.` and `..`), opens the
+selected run directory and reads its manifest relative to a no-follow
+directory handle, and creates the result and updates the manifest through
+that handle, rejecting symlinked manifests or results. It accepts only exact
+independently constructed path spellings: physical runs paths, current
+lexical paths, or a verified legacy lexical state-root spelling whose symlinks
+still resolve to the selected physical state root and runs directory, and
+rejects symlink-plus-`..` spellings that clean to a canonical path but
 resolve elsewhere. A preview without `local_binding` keeps the earlier
 remote-binding behavior.
 

@@ -5197,7 +5197,14 @@ func startRunProcessImpl(manifest gira.RunManifest) (int, error) {
 		return 0, fmt.Errorf("open run stderr log: %w", err)
 	}
 	defer stderrLog.Close()
-	cmd := osexec.Command(manifest.Command[0], manifest.Command[1:]...)
+	boundCommand, extraFiles, err := gira.BindRunExecutorCommand(manifest, manifest.Command)
+	if err != nil {
+		return 0, fmt.Errorf("bind run result path: %w", err)
+	}
+	cmd := osexec.Command(boundCommand[0], boundCommand[1:]...)
+	if len(extraFiles) > 0 {
+		cmd.ExtraFiles = extraFiles
+	}
 	cmd.Stdin = prompt
 	cmd.Stdout = events
 	cmd.Stderr = stderrLog

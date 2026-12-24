@@ -490,3 +490,173 @@ func TestRunCompleteRejectsLegacySymlinkPrefixPointingElsewhere(t *testing.T) {
 		t.Fatalf("foreign result was written: %v", statErr)
 	}
 }
+
+func TestRunCompleteRejectsDotRunIDAndDirectoryMismatch(t *testing.T) {
+	stateRoot := t.TempDir()
+	repo := RepoRef{Owner: "StatPan", Name: "gira"}
+	_, err := BuildRunCompleteReport(RunCompleteInput{
+		Repo:      repo,
+		Ticket:    46,
+		RunID:     "..",
+		StateRoot: stateRoot,
+		Result:    []byte("recommended_action: approve\n"),
+		Apply:     true,
+	})
+	if err == nil || !strings.Contains(err.Error(), "run id must contain") {
+		t.Fatalf("dot-dot run id error = %v, want run id refusal", err)
+	}
+
+	runDir := filepath.Join(stateRoot, "runs", "run")
+	if err := os.MkdirAll(runDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	manifest := RunManifest{
+		SchemaVersion:  RunManifestSchemaVersion,
+		RunID:          "..",
+		Repo:           repo.FullName(),
+		Ticket:         46,
+		Role:           "reviewer",
+		Executor:       "codex",
+		Status:         "prepared",
+		StartedAt:      "2026-12-01T00:00:00Z",
+		ManifestPath:   filepath.Join(stateRoot, "manifest.json"),
+		ResultPath:     filepath.Join(stateRoot, "result.md"),
+		PrivateStorage: true,
+	}
+	data, err := json.MarshalIndent(manifest, "", "  ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(runDir, "manifest.json"), append(data, '\n'), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_, err = BuildRunCompleteReport(RunCompleteInput{
+		Repo:      repo,
+		Ticket:    46,
+		RunID:     "run",
+		StateRoot: stateRoot,
+		Result:    []byte("recommended_action: approve\n"),
+		Apply:     true,
+	})
+	if err == nil || !strings.Contains(err.Error(), "does not match its directory") {
+		t.Fatalf("directory mismatch error = %v, want run id directory refusal", err)
+	}
+	for _, path := range []string{filepath.Join(stateRoot, "result.md"), filepath.Join(stateRoot, "manifest.json")} {
+		if _, statErr := os.Stat(path); !os.IsNotExist(statErr) {
+			t.Fatalf("dot-dot manifest wrote outside run directory at %s: %v", path, statErr)
+		}
+	}
+}
+
+func TestRunCompleteRejectsSymlinkManifestAndLeavesForeignUntouched(t *testing.T) {
+	stateRoot := t.TempDir()
+	repo := RepoRef{Owner: "StatPan", Name: "gira"}
+	runID := "review-manifest-symlink"
+	runDir := filepath.Join(stateRoot, "runs", runID)
+	if err := os.MkdirAll(runDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	foreignDir := t.TempDir()
+	foreignManifest := filepath.Join(foreignDir, "manifest.json")
+	manifest := RunManifest{
+		SchemaVersion:  RunManifestSchemaVersion,
+		RunID:          runID,
+		Repo:           repo.FullName(),
+		Ticket:         46,
+		Role:           "reviewer",
+		Executor:       "codex",
+		Status:         "prepared",
+		StartedAt:      "2026-12-01T00:00:00Z",
+		ManifestPath:   filepath.Join(runDir, "manifest.json"),
+		ResultPath:     filepath.Join(runDir, "result.md"),
+		PrivateStorage: true,
+	}
+	data, err := json.MarshalIndent(manifest, "", "  ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	data = append(data, '\n')
+	if err := os.WriteFile(foreignManifest, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(foreignManifest, filepath.Join(runDir, "manifest.json")); err != nil {
+		t.Skipf("symlink unavailable: %v", err)
+	}
+	_, err = BuildRunCompleteReport(RunCompleteInput{
+		Repo:      repo,
+		Ticket:    46,
+		RunID:     runID,
+		StateRoot: stateRoot,
+		Result:    []byte("recommended_action: approve\n"),
+		Apply:     true,
+	})
+	if err == nil || !strings.Contains(err.Error(), "open run manifest") {
+		t.Fatalf("symlink manifest error = %v, want no-follow refusal", err)
+	}
+	after, err := os.ReadFile(foreignManifest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(after) != string(data) {
+		t.Fatalf("foreign manifest was modified through symlink")
+	}
+	if _, err := os.Stat(filepath.Join(runDir, "result.md")); !os.IsNotExist(err) {
+		t.Fatalf("result written despite symlink manifest refusal: %v", err)
+	}
+}
+
+func TestRunCompleteRejectsSymlinkResultAndLeavesForeignUntouched(t *testing.T) {
+	stateRoot := t.TempDir()
+	repo := RepoRef{Owner: "StatPan", Name: "gira"}
+	runID := "review-result-symlink"
+	runDir := filepath.Join(stateRoot, "runs", runID)
+	if err := os.MkdirAll(runDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	manifest := RunManifest{
+		SchemaVersion:  RunManifestSchemaVersion,
+		RunID:          runID,
+		Repo:           repo.FullName(),
+		Ticket:         46,
+		Role:           "reviewer",
+		Executor:       "codex",
+		Status:         "prepared",
+		StartedAt:      "2026-12-01T00:00:00Z",
+		ManifestPath:   filepath.Join(runDir, "manifest.json"),
+		ResultPath:     filepath.Join(runDir, "result.md"),
+		PrivateStorage: true,
+	}
+	data, err := json.MarshalIndent(manifest, "", "  ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(manifest.ManifestPath, append(data, '\n'), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	foreignDir := t.TempDir()
+	foreignResult := filepath.Join(foreignDir, "result.md")
+	if err := os.WriteFile(foreignResult, []byte("foreign\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(foreignResult, filepath.Join(runDir, "result.md")); err != nil {
+		t.Skipf("symlink unavailable: %v", err)
+	}
+	_, err = BuildRunCompleteReport(RunCompleteInput{
+		Repo:      repo,
+		Ticket:    46,
+		RunID:     runID,
+		StateRoot: stateRoot,
+		Result:    []byte("recommended_action: approve\n"),
+		Apply:     true,
+	})
+	if err == nil || !strings.Contains(err.Error(), "inspect run result") {
+		t.Fatalf("symlink result error = %v, want no-follow refusal", err)
+	}
+	after, err := os.ReadFile(foreignResult)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(after) != "foreign\n" {
+		t.Fatalf("foreign result was modified through symlink: %q", after)
+	}
+}

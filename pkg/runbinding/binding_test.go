@@ -259,6 +259,63 @@ func TestCaptureDetectsLocalChanges(t *testing.T) {
 			t.Fatalf("captured top level = %q, want %q", binding.WorkDirTopLevel, mustPhysical(t, repoA))
 		}
 	})
+
+	t.Run("trailing whitespace repository path", func(t *testing.T) {
+		parent := t.TempDir()
+		plainRepo := filepath.Join(parent, "repo")
+		spaceRepo := filepath.Join(parent, "repo ")
+		cwd := t.TempDir()
+		for _, repo := range []string{plainRepo, spaceRepo} {
+			if err := os.Mkdir(repo, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(repo, "tracked.txt"), []byte("one\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			runTestGit(t, repo, "init", "-b", "main")
+			runTestGit(t, repo, "add", "tracked.txt")
+			runTestGit(t, repo, "commit", "-m", "initial")
+		}
+		stateRoot := filepath.Join(t.TempDir(), "state")
+		expected, err := Capture(Options{WorkDir: spaceRepo, Cwd: cwd, StateRoot: stateRoot, Prompt: []byte("prompt")})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if expected.WorkDirTopLevel != mustPhysical(t, spaceRepo) {
+			t.Fatalf("top level = %q, want trailing-space repo %q", expected.WorkDirTopLevel, mustPhysical(t, spaceRepo))
+		}
+		if err := os.WriteFile(filepath.Join(spaceRepo, "tracked.txt"), []byte("two\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		current, err := Capture(Options{WorkDir: spaceRepo, Cwd: cwd, StateRoot: stateRoot, Prompt: []byte("prompt")})
+		if err != nil {
+			t.Fatal(err)
+		}
+		mismatches := Compare(expected, current, CompareOptions{})
+		if !hasMismatch(mismatches, "workdir_diff_sha256 preview=") {
+			t.Fatalf("tracked edit in trailing-space repo not detected: %v", mismatches)
+		}
+	})
+
+	t.Run("assume unchanged and skip worktree flags fail closed", func(t *testing.T) {
+		repo, cwd := newBindingRepo(t)
+		stateRoot := filepath.Join(t.TempDir(), "state")
+		if _, err := Capture(Options{WorkDir: repo, Cwd: cwd, StateRoot: stateRoot, Prompt: []byte("prompt")}); err != nil {
+			t.Fatalf("clean capture: %v", err)
+		}
+		runTestGit(t, repo, "update-index", "--assume-unchanged", "tracked.txt")
+		if err := os.WriteFile(filepath.Join(repo, "tracked.txt"), []byte("hidden edit\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := Capture(Options{WorkDir: repo, Cwd: cwd, StateRoot: stateRoot, Prompt: []byte("prompt")}); err == nil || !strings.Contains(err.Error(), "assume-unchanged") {
+			t.Fatalf("assume-unchanged capture error = %v, want fail closed", err)
+		}
+		runTestGit(t, repo, "update-index", "--no-assume-unchanged", "tracked.txt")
+		runTestGit(t, repo, "update-index", "--skip-worktree", "tracked.txt")
+		if _, err := Capture(Options{WorkDir: repo, Cwd: cwd, StateRoot: stateRoot, Prompt: []byte("prompt")}); err == nil || !strings.Contains(err.Error(), "skip-worktree") {
+			t.Fatalf("skip-worktree capture error = %v, want fail closed", err)
+		}
+	})
 }
 
 func mustPhysical(t *testing.T, path string) string {

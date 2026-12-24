@@ -176,10 +176,13 @@ func BuildRunStartReport(input RunStartInput) (RunStartReport, error) {
 		}
 		localBinding = &current
 	}
+	runsRoot := filepath.Join(root, "runs")
 	if localBinding != nil {
-		// Keep the manifest workdir identical to the physical directory the
-		// verified binding pins and the preview parser checks.
+		// Keep the manifest workdir and runs allocation identical to the
+		// verified physical paths; a symlink retarget after capture cannot
+		// redirect later writes.
 		input.WorkDir = localBinding.WorkDir
+		runsRoot = localBinding.RunsDir
 	}
 	customRunID := strings.TrimSpace(input.RunID) != ""
 	runID := strings.TrimSpace(input.RunID)
@@ -190,13 +193,13 @@ func BuildRunStartReport(input RunStartInput) (RunStartReport, error) {
 		return RunStartReport{}, fmt.Errorf("run id must contain only letters, digits, dot, underscore, or dash")
 	}
 	if input.Apply {
-		allocatedRunID, err := allocateRunID(root, runID, input.Repo, input.Ticket, now, customRunID)
+		allocatedRunID, err := allocateRunID(runsRoot, runID, input.Repo, input.Ticket, now, customRunID)
 		if err != nil {
 			return RunStartReport{}, err
 		}
 		runID = allocatedRunID
 	}
-	runDir := filepath.Join(root, "runs", runID)
+	runDir := filepath.Join(runsRoot, runID)
 	manifestPath := filepath.Join(runDir, "manifest.json")
 	promptPath := filepath.Join(runDir, "prompt.json")
 	eventLogPath := filepath.Join(runDir, "events.jsonl")
@@ -264,13 +267,13 @@ func BuildRunStartReport(input RunStartInput) (RunStartReport, error) {
 	return report, nil
 }
 
-func allocateRunID(root string, initialRunID string, repo RepoRef, ticket int, now time.Time, customRunID bool) (string, error) {
-	if err := os.MkdirAll(filepath.Join(root, "runs"), 0o700); err != nil {
+func allocateRunID(runsRoot string, initialRunID string, repo RepoRef, ticket int, now time.Time, customRunID bool) (string, error) {
+	if err := os.MkdirAll(runsRoot, 0o700); err != nil {
 		return "", fmt.Errorf("create run root: %w", err)
 	}
 	runID := initialRunID
 	for attempt := 0; attempt < 5; attempt++ {
-		runDir := filepath.Join(root, "runs", runID)
+		runDir := filepath.Join(runsRoot, runID)
 		if err := os.Mkdir(runDir, 0o700); err == nil {
 			return runID, nil
 		} else if !os.IsExist(err) {
@@ -536,13 +539,29 @@ func selectRunManifest(input RunSelectInput) (*RunManifest, []RunManifest, error
 	return nil, matches, fmt.Errorf("select a run with --latest, --id, or --ticket")
 }
 
+func expandRunStateRootPath(path string) string {
+	if path == "~" {
+		if home, err := os.UserHomeDir(); err == nil {
+			return home
+		}
+		return path
+	}
+	if strings.HasPrefix(path, "~/") {
+		if home, err := os.UserHomeDir(); err == nil {
+			return home + string(os.PathSeparator) + strings.TrimPrefix(path, "~/")
+		}
+	}
+	return path
+}
+
 func runStateRoot(override string) (string, error) {
 	// Resolve the storage path physically before any lexical cleaning, so a
 	// symlink followed by ".." follows the physical target and a missing
 	// component before ".." fails closed. Preview and apply must bind the same
-	// physical state root and runs directory.
-	if strings.TrimSpace(override) != "" {
-		return runbinding.ResolveTargetPath(expandUserPath(override))
+	// physical state root and runs directory. Tilde expansion is byte-spliced
+	// without filepath.Join cleaning so "~/link/.." keeps its physical meaning.
+	if override != "" {
+		return runbinding.ResolveTargetPath(expandRunStateRootPath(override))
 	}
 	configRoot, err := DefaultGlobalConfigRoot()
 	if err != nil {
@@ -554,7 +573,7 @@ func runStateRoot(override string) (string, error) {
 	}
 	cfg, err := LoadGlobalConfig(configRoot)
 	if err == nil && strings.TrimSpace(cfg.Paths.StateRoot) != "" {
-		return runbinding.ResolveTargetPath(expandUserPath(cfg.Paths.StateRoot))
+		return runbinding.ResolveTargetPath(expandRunStateRootPath(cfg.Paths.StateRoot))
 	}
 	return runbinding.ResolveTargetPath(filepath.Join(configRoot, "state"))
 }

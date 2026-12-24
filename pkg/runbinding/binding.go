@@ -76,7 +76,7 @@ func Capture(opts Options) (Binding, error) {
 	if err != nil {
 		return Binding{}, fmt.Errorf("resolve workdir: %w", err)
 	}
-	cwd := strings.TrimSpace(opts.Cwd)
+	cwd := opts.Cwd
 	if cwd == "" {
 		cwd, err = os.Getwd()
 		if err != nil {
@@ -91,7 +91,7 @@ func Capture(opts Options) (Binding, error) {
 	if err != nil {
 		return Binding{}, fmt.Errorf("resolve workdir git HEAD: %w", err)
 	}
-	headSHA := strings.ToLower(strings.TrimSpace(string(head)))
+	headSHA := strings.ToLower(trimGitOutputLine(head))
 	if !isGitSHA(headSHA) {
 		return Binding{}, fmt.Errorf("workdir git HEAD %q is not a full commit SHA", headSHA)
 	}
@@ -99,9 +99,12 @@ func Capture(opts Options) (Binding, error) {
 	if err != nil {
 		return Binding{}, fmt.Errorf("resolve workdir git top level: %w", err)
 	}
-	topLevelPath, err := ResolveExistingDir(strings.TrimSpace(string(topLevel)))
+	topLevelPath, err := ResolveExistingDir(trimGitOutputLine(topLevel))
 	if err != nil {
 		return Binding{}, fmt.Errorf("resolve workdir git top level: %w", err)
+	}
+	if err := rejectHiddenIndexFlags(topLevelPath); err != nil {
+		return Binding{}, err
 	}
 	diff, err := gitOutput(topLevelPath, "diff", "--no-ext-diff", "--no-textconv", "--no-relative", "--no-color", "--no-renames", "--binary", "HEAD")
 	if err != nil {
@@ -191,6 +194,41 @@ func captureInstructionFile(source, dir, name string) (FileBinding, error) {
 	return FileBinding{Source: source, Name: name, Exists: false}, nil
 }
 
+func trimGitOutputLine(data []byte) string {
+	line := string(data)
+	line = strings.TrimSuffix(line, "\n")
+	line = strings.TrimSuffix(line, "\r")
+	return line
+}
+
+// rejectHiddenIndexFlags fails closed on assume-unchanged and skip-worktree
+// entries because git diff can omit their working-tree edits, which would
+// otherwise let a changed tracked file reuse a clean binding.
+func rejectHiddenIndexFlags(topLevel string) error {
+	output, err := gitOutput(topLevel, "ls-files", "-v", "-z")
+	if err != nil {
+		return fmt.Errorf("inspect tracked index flags: %w", err)
+	}
+	for _, entry := range strings.Split(string(output), "\x00") {
+		if entry == "" {
+			continue
+		}
+		if len(entry) < 2 || entry[1] != ' ' {
+			return fmt.Errorf("inspect tracked index flags: malformed ls-files entry %q", entry)
+		}
+		tag := entry[0]
+		if tag != 'S' && (tag < 'a' || tag > 'z') {
+			continue
+		}
+		label := "assume-unchanged"
+		if tag == 'S' || tag == 's' {
+			label = "skip-worktree"
+		}
+		return fmt.Errorf("tracked path %q has git index flag %s; clear it before using --verify-local so hidden edits cannot bypass the binding", entry[2:], label)
+	}
+	return nil
+}
+
 func gitOutput(dir string, args ...string) ([]byte, error) {
 	cmd := exec.Command("git", append([]string{"-C", dir}, args...)...)
 	cmd.Env = gitEnvironment()
@@ -229,7 +267,7 @@ func gitEnvironment() []string {
 // "..", so a symlink followed by ".." follows the physical target and a missing
 // component before ".." fails closed.
 func ResolveTargetPath(path string) (string, error) {
-	if strings.TrimSpace(path) == "" {
+	if path == "" {
 		return "", fmt.Errorf("path is empty")
 	}
 	raw := path
@@ -291,7 +329,7 @@ func ResolveTargetPath(path string) (string, error) {
 
 // ResolveExistingDir returns the physical absolute path of an existing directory.
 func ResolveExistingDir(path string) (string, error) {
-	if strings.TrimSpace(path) == "" {
+	if path == "" {
 		return "", fmt.Errorf("path is empty")
 	}
 	resolved, err := ResolveTargetPath(path)

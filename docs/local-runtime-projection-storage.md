@@ -148,11 +148,15 @@ refuses with `run start local binding mismatch` when the work directory HEAD,
 tracked changes, `AGENTS.md` path/content/existence, prompt, physical state
 root, or physical runs directory differs. The tracked diff is read from the
 repository top level with config-independent options and ignores inherited
-`GIT_*` environment overrides. State-root paths are resolved physically before
-lexical normalization, so symlink retargeting, a missing component before
-`..`, and a state-root or runs retarget are rejected. An unchanged existing
-runs symlink is valid because the binding records its physical target. A
-preview without `local_binding` keeps the earlier remote-binding behavior.
+`GIT_*` environment overrides; tracked entries carrying assume-unchanged or
+skip-worktree index flags fail closed because git diff can hide their edits.
+State-root paths are resolved physically before lexical normalization,
+including after `~` expansion, so symlink retargeting, a missing component
+before `..`, and a state-root or runs retarget are rejected. An unchanged
+existing runs symlink is valid because the binding records its physical
+target, and allocation and manifest paths use that verified physical runs
+directory rather than re-resolving the symlink. A preview without
+`local_binding` keeps the earlier remote-binding behavior.
 
 External copy checks can reuse the same logic by importing
 `github.com/StatPan/gira/pkg/runbinding` (`Capture`, `Validate`, `Compare`, and

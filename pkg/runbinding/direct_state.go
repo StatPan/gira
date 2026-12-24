@@ -247,21 +247,23 @@ func digestWorktreeEntry(h hash.Hash, fullPath string) error {
 	return nil
 }
 
-// directTrackedStateDigest hashes the index bytes, tracked entry list, and the
-// worktree contents named by that list without invoking git. It detects edits
-// made during or after the final git subprocesses.
-func directTrackedStateDigest(topLevelPath string, entriesOutput []byte) (string, error) {
+func hashDirectTrackedState(topLevelPath string, entriesOutput []byte, includeIndex bool) (string, error) {
 	gitDir, err := resolveGitDir(topLevelPath)
 	if err != nil {
 		return "", fmt.Errorf("resolve git directory: %w", err)
 	}
-	indexData, err := os.ReadFile(filepath.Join(gitDir, "index"))
-	if err != nil && !os.IsNotExist(err) {
-		return "", fmt.Errorf("read git index: %w", err)
+	var indexData []byte
+	if includeIndex {
+		indexData, err = os.ReadFile(filepath.Join(gitDir, "index"))
+		if err != nil && !os.IsNotExist(err) {
+			return "", fmt.Errorf("read git index: %w", err)
+		}
 	}
 	h := sha256.New()
 	writeDigestChunk(h, "entries\x00", entriesOutput)
-	writeDigestChunk(h, "index\x00", indexData)
+	if includeIndex {
+		writeDigestChunk(h, "index\x00", indexData)
+	}
 	for _, raw := range bytes.Split(entriesOutput, []byte{0}) {
 		if len(raw) == 0 {
 			continue
@@ -293,7 +295,34 @@ func directTrackedStateDigest(topLevelPath string, entriesOutput []byte) (string
 			} else {
 				writeDigestChunk(h, "subhead\x00", []byte(subHead))
 			}
+			subGitDir, gitDirErr := resolveGitDir(fullPath)
+			if gitDirErr != nil {
+				return "", fmt.Errorf("resolve submodule git directory %q: %w", path, gitDirErr)
+			}
+			subIndex, indexErr := os.ReadFile(filepath.Join(subGitDir, "index"))
+			if indexErr != nil {
+				if !os.IsNotExist(indexErr) {
+					return "", fmt.Errorf("read submodule index %q: %w", path, indexErr)
+				}
+				writeDigestChunk(h, "subindex-missing\x00", nil)
+			} else {
+				writeDigestChunk(h, "subindex\x00", subIndex)
+			}
 		}
 	}
 	return hex.EncodeToString(h.Sum(nil)), nil
+}
+
+// directTrackedStateDigest hashes the index bytes, tracked entry list, and the
+// worktree contents named by that list without invoking git. It detects edits
+// made during or after the final git subprocesses.
+func directTrackedStateDigest(topLevelPath string, entriesOutput []byte) (string, error) {
+	return hashDirectTrackedState(topLevelPath, entriesOutput, true)
+}
+
+// directTrackedBindingDigest hashes the tracked entry metadata and worktree
+// contents without index stat-cache bytes, so it can be persisted in a binding
+// without false mismatches from index refresh metadata.
+func directTrackedBindingDigest(topLevelPath string, entriesOutput []byte) (string, error) {
+	return hashDirectTrackedState(topLevelPath, entriesOutput, false)
 }

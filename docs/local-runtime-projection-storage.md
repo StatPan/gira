@@ -165,17 +165,21 @@ verified again before the binding is returned. A HEAD, tracked-file, instruction
 storage change made during capture therefore fails instead of being hidden.
 The tracked diff is computed against the captured HEAD commit and binds both
 worktree changes and staged index changes, so restoring working-tree bytes
-after staging does not hide an index change. It explicitly disables submodule
-ignoring, forces short submodule output regardless of `diff.submodule`, and
-fails closed on dirty submodule working trees whose different contents would
-otherwise share the same dirty marker; dirty submodules, including renamed
-submodule records, are identified from structured `git status --porcelain=2`
-metadata rather than arbitrary patch text. After the final git subprocesses,
-the capture rechecks HEAD directly from the git directory files, rehashes the
-git index, tracked entries, and tracked worktree contents without spawning
-git, and revalidates the physical state root, runs directory, and workdir
-identity; this final no-subprocess pass runs after the instruction recheck so
-a commit or tracked edit made during the final git queries cannot return a
+after staging does not hide an index change; the binding digest also includes
+a direct hash of tracked entry metadata and worktree file contents, so a
+same-size tracked edit hidden from git by stat-cache settings is still
+detected between preview and apply. It explicitly disables submodule ignoring,
+forces short submodule output regardless of `diff.submodule`, and fails closed
+on dirty submodule working trees whose different contents would otherwise
+share the same dirty marker; dirty submodules, including renamed submodule
+records, are identified from structured `git status --porcelain=2` metadata
+rather than arbitrary patch text. After the final git subprocesses, the
+capture rechecks HEAD directly from the git directory files, rehashes the git
+index, tracked entries, tracked worktree contents, and submodule indices
+without spawning git, and revalidates the physical state root, runs directory,
+and workdir identity; instruction files are then rechecked again after that
+direct scan, so a commit or tracked edit made during the final git queries or
+an untracked instruction edit made during the direct scan cannot return a
 stale binding.
 Allocation and manifest paths use
 the verified physical runs directory rather than re-resolving the symlink;
@@ -222,12 +226,20 @@ started through that symlink can be completed through the same state root.
 Run completion requires a safe run ID (rejecting `.` and `..`), matches the
 manifest directory name, opens files nonblocking through no-follow handles and
 requires regular files, and unmarshals the entire manifest so trailing data is
-rejected. Status refresh, result collection, and receipt generation read
-`result.md` through a verified no-follow run-directory handle instead of
-following a substituted pathname. It reconciles an abandoned empty result
-reservation only through that handle, then creates the result exclusively and
-replaces the manifest atomically with a newly created file rather than
-truncating a potentially hard-linked inode, with relative cleanup on failure. It accepts only exact
+rejected. Run selection opens the physical runs directory and each run directory through
+verified no-follow handles, reads `manifest.json` through that handle, and
+normalizes the selected manifest's paths to the selected physical run
+directory rather than trusting stored absolute paths. Status refresh writes
+the manifest through that anchored handle; result collection and receipt
+generation read `result.md` through the same kind of handle and refuse an
+empty result reservation; an existing result entry, including an empty
+reservation, is reported consistently by completion dry-run and apply so
+concurrent completion cannot displace an active executor's reservation.
+Completion creates the result exclusively, keeps its descriptor open while it
+writes the manifest atomically, and on failure removes only the result entry
+that still matches the created descriptor; rollback never deletes a
+replacement result. The manifest is replaced with a newly created file rather
+than truncating a potentially hard-linked inode. It accepts only exact
 independently constructed path spellings: physical runs paths, current
 lexical paths, or a verified legacy lexical state-root spelling whose symlinks
 still resolve to the selected physical state root and runs directory, and

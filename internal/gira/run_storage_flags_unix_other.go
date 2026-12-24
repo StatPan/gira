@@ -9,5 +9,8 @@ func dirHandleFlags() int {
 }
 
 func renameNoReplaceFD(dirFD int, oldName, newName string) error {
-	return unix.Renameat(dirFD, oldName, dirFD, newName)
+	if err := unix.Linkat(dirFD, oldName, dirFD, newName, 0); err != nil {
+		return err
+	}
+	return unix.Unlinkat(dirFD, oldName, 0)
 }

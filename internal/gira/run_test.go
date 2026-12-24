@@ -405,3 +405,164 @@ func TestRunResultRefreshAndReadRejectSymlinkReplacement(t *testing.T) {
 		t.Fatalf("symlinked result was consumed as %q", result)
 	}
 }
+
+func TestRunResultReadRejectsReplacedRunDirectorySymlink(t *testing.T) {
+	stateRoot := t.TempDir()
+	start, err := BuildRunStartReport(RunStartInput{
+		Repo:      RepoRef{Owner: "StatPan", Name: "gira"},
+		Ticket:    1071,
+		Role:      "reviewer",
+		RunID:     "selected-dir-run",
+		StateRoot: stateRoot,
+		WorkDir:   t.TempDir(),
+		Apply:     true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(start.Manifest.ResultPath, []byte("own result\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	status, err := BuildRunStatusReport(RunSelectInput{RunID: start.Manifest.RunID, StateRoot: stateRoot})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if status.Manifest == nil {
+		t.Fatal("selected manifest missing")
+	}
+	runDir := filepath.Dir(status.Manifest.ManifestPath)
+	movedDir := runDir + "-moved"
+	if err := os.Rename(runDir, movedDir); err != nil {
+		t.Fatal(err)
+	}
+	foreignDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(foreignDir, "result.md"), []byte("foreign result\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(foreignDir, runDir); err != nil {
+		t.Skipf("symlink unavailable: %v", err)
+	}
+	if result, err := ReadRunResult(*status.Manifest); err == nil {
+		t.Fatalf("replaced run directory symlink was read as %q", result)
+	}
+}
+
+func TestRunStatusRejectsManifestSymlinkWithoutWritingForeign(t *testing.T) {
+	stateRoot := t.TempDir()
+	start, err := BuildRunStartReport(RunStartInput{
+		Repo:      RepoRef{Owner: "StatPan", Name: "gira"},
+		Ticket:    1071,
+		Role:      "reviewer",
+		RunID:     "manifest-symlink-run",
+		StateRoot: stateRoot,
+		WorkDir:   t.TempDir(),
+		Apply:     true,
+		Exec:      true,
+		PID:       os.Getpid(),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(start.Manifest.ResultPath, []byte("result\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	manifestPath := start.Manifest.ManifestPath
+	movedManifest := filepath.Join(t.TempDir(), "foreign-manifest.json")
+	original, err := os.ReadFile(manifestPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(movedManifest, original, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(manifestPath); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(movedManifest, manifestPath); err != nil {
+		t.Skipf("symlink unavailable: %v", err)
+	}
+	_, _ = BuildRunStatusReport(RunSelectInput{RunID: start.Manifest.RunID, StateRoot: stateRoot})
+	after, err := os.ReadFile(movedManifest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(after) != string(original) {
+		t.Fatalf("status refresh rewrote foreign manifest target:\n%s", after)
+	}
+}
+
+func TestRunSelectionIgnoresForeignStoredManifestPaths(t *testing.T) {
+	stateRoot := t.TempDir()
+	foreignRoot := t.TempDir()
+	foreignRunDir := filepath.Join(foreignRoot, "runs", "copied-manifest-run")
+	if err := os.MkdirAll(foreignRunDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(foreignRunDir, "result.md"), []byte("foreign result\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	runDir := filepath.Join(stateRoot, "runs", "copied-manifest-run")
+	if err := os.MkdirAll(runDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(runDir, "result.md"), []byte("own result\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	manifest := RunManifest{
+		SchemaVersion:  RunManifestSchemaVersion,
+		RunID:          "copied-manifest-run",
+		Repo:           "StatPan/gira",
+		Ticket:         1071,
+		Role:           "reviewer",
+		Status:         "running",
+		StartedAt:      "2026-12-25T00:00:00Z",
+		ManifestPath:   filepath.Join(foreignRunDir, "manifest.json"),
+		ResultPath:     filepath.Join(foreignRunDir, "result.md"),
+		PrivateStorage: true,
+	}
+	data, err := json.MarshalIndent(manifest, "", "  ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(runDir, "manifest.json"), data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	status, err := BuildRunStatusReport(RunSelectInput{RunID: manifest.RunID, StateRoot: stateRoot})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if status.Manifest == nil {
+		t.Fatal("copied manifest was not selected")
+	}
+	if status.Manifest.ResultPath != filepath.Join(runDir, "result.md") {
+		t.Fatalf("selected result path = %q, want selected run directory", status.Manifest.ResultPath)
+	}
+	result, err := ReadRunResult(*status.Manifest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result != "own result\n" {
+		t.Fatalf("collected result = %q, want own run result", result)
+	}
+}
+
+func TestReadRunResultRejectsEmptyReservation(t *testing.T) {
+	stateRoot := t.TempDir()
+	start, err := BuildRunStartReport(RunStartInput{
+		Repo:      RepoRef{Owner: "StatPan", Name: "gira"},
+		Ticket:    1071,
+		Role:      "reviewer",
+		StateRoot: stateRoot,
+		WorkDir:   t.TempDir(),
+		Apply:     true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(start.Manifest.ResultPath, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if result, err := ReadRunResult(start.Manifest); err == nil || !strings.Contains(err.Error(), "empty") {
+		t.Fatalf("empty result read = %q err=%v, want empty-result refusal", result, err)
+	}
+}

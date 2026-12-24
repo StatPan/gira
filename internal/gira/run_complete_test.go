@@ -758,7 +758,7 @@ func TestRunCompleteRejectsTrailingManifestData(t *testing.T) {
 	}
 }
 
-func TestRunCompleteReconcilesAbandonedEmptyReservation(t *testing.T) {
+func TestRunCompleteRefusesAbandonedEmptyReservationConsistently(t *testing.T) {
 	repo := RepoRef{Owner: "StatPan", Name: "gira"}
 	stateRoot := t.TempDir()
 	start, err := BuildRunStartReport(RunStartInput{
@@ -776,39 +776,25 @@ func TestRunCompleteReconcilesAbandonedEmptyReservation(t *testing.T) {
 	if err := os.WriteFile(start.Manifest.ResultPath, nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	dryRun, err := BuildRunCompleteReport(RunCompleteInput{
-		Repo:      repo,
-		Ticket:    1071,
-		RunID:     start.Manifest.RunID,
-		StateRoot: stateRoot,
-		Result:    []byte("review verdict\n"),
-		DryRun:    true,
-	})
-	if err != nil {
-		t.Fatalf("dry-run with abandoned empty reservation: %v", err)
-	}
-	if dryRun.Applied {
-		t.Fatal("dry-run reported applied")
-	}
-	applied, err := BuildRunCompleteReport(RunCompleteInput{
-		Repo:      repo,
-		Ticket:    1071,
-		RunID:     start.Manifest.RunID,
-		StateRoot: stateRoot,
-		Result:    []byte("review verdict\n"),
-		Apply:     true,
-	})
-	if err != nil {
-		t.Fatalf("apply with abandoned empty reservation: %v", err)
-	}
-	if !applied.Applied {
-		t.Fatal("apply did not record completion")
+	for _, dryRun := range []bool{true, false} {
+		_, err := BuildRunCompleteReport(RunCompleteInput{
+			Repo:      repo,
+			Ticket:    1071,
+			RunID:     start.Manifest.RunID,
+			StateRoot: stateRoot,
+			Result:    []byte("review verdict\n"),
+			DryRun:    dryRun,
+			Apply:     !dryRun,
+		})
+		if err == nil || !strings.Contains(err.Error(), "already has a recorded result") {
+			t.Fatalf("dryRun=%v abandoned empty reservation error = %v, want result-exists refusal", dryRun, err)
+		}
 	}
 	stored, err := os.ReadFile(start.Manifest.ResultPath)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if string(stored) != "review verdict\n" {
-		t.Fatalf("stored result = %q", stored)
+	if len(stored) != 0 {
+		t.Fatalf("refused completion changed result to %q", stored)
 	}
 }

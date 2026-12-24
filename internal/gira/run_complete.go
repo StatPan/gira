@@ -196,11 +196,11 @@ func BuildRunCompleteReport(input RunCompleteInput) (RunCompleteReport, error) {
 	case "dry-run":
 		return RunCompleteReport{}, fmt.Errorf("run %q was never applied; start it with --apply", runID)
 	}
-	resultHasContent, err := runDirHandle.resultHasContent("result.md")
+	resultExists, _, err := runDirHandle.resultEntryState("result.md")
 	if err != nil {
 		return RunCompleteReport{}, fmt.Errorf("inspect run result: %w", err)
 	}
-	if resultHasContent {
+	if resultExists {
 		return RunCompleteReport{}, fmt.Errorf("run %q already has a recorded result at %s; start a new run instead of overwriting it", runID, resultPath)
 	}
 	digest := sha256.Sum256(input.Result)
@@ -226,9 +226,11 @@ func BuildRunCompleteReport(input RunCompleteInput) (RunCompleteReport, error) {
 	if input.DryRun {
 		return report, nil
 	}
-	if err := runDirHandle.removeEmptyResultReservation("result.md"); err != nil {
-		return RunCompleteReport{}, fmt.Errorf("remove abandoned empty run result: %w", err)
+	updatedManifestData, err := json.MarshalIndent(manifest, "", "  ")
+	if err != nil {
+		return RunCompleteReport{}, fmt.Errorf("encode run manifest: %w", err)
 	}
+	updatedManifestData = append(updatedManifestData, '\n')
 	file, err := runDirHandle.createExclusive("result.md")
 	if err != nil {
 		if os.IsExist(err) {
@@ -236,24 +238,30 @@ func BuildRunCompleteReport(input RunCompleteInput) (RunCompleteReport, error) {
 		}
 		return RunCompleteReport{}, fmt.Errorf("create run result: %w", err)
 	}
-	if _, err := file.Write(input.Result); err != nil {
+	resultInfo, err := file.Stat()
+	if err != nil {
 		_ = file.Close()
-		_ = runDirHandle.remove("result.md")
-		return RunCompleteReport{}, fmt.Errorf("write run result: %w", err)
+		return RunCompleteReport{}, fmt.Errorf("inspect run result: %w", err)
+	}
+	rollback := func(cause error) error {
+		removeErr := runDirHandle.removeIfOwned("result.md", resultInfo)
+		closeErr := file.Close()
+		if removeErr != nil {
+			return fmt.Errorf("%v; rollback result: %w", cause, removeErr)
+		}
+		if closeErr != nil {
+			return fmt.Errorf("%v; close rolled back result: %w", cause, closeErr)
+		}
+		return cause
+	}
+	if _, err := file.Write(input.Result); err != nil {
+		return RunCompleteReport{}, rollback(fmt.Errorf("write run result: %w", err))
+	}
+	if err := runDirHandle.writeFileAtomic("manifest.json", updatedManifestData); err != nil {
+		return RunCompleteReport{}, rollback(fmt.Errorf("write run manifest: %w", err))
 	}
 	if err := file.Close(); err != nil {
-		_ = runDirHandle.remove("result.md")
 		return RunCompleteReport{}, fmt.Errorf("close run result: %w", err)
-	}
-	updatedManifestData, err := json.MarshalIndent(manifest, "", "  ")
-	if err != nil {
-		_ = runDirHandle.remove("result.md")
-		return RunCompleteReport{}, fmt.Errorf("encode run manifest: %w", err)
-	}
-	updatedManifestData = append(updatedManifestData, '\n')
-	if err := runDirHandle.writeFileAtomic("manifest.json", updatedManifestData); err != nil {
-		_ = runDirHandle.remove("result.md")
-		return RunCompleteReport{}, fmt.Errorf("write run manifest: %w", err)
 	}
 	report.Applied = true
 	return report, nil

@@ -395,6 +395,30 @@ func WriteRunManifest(manifest RunManifest) error {
 	return nil
 }
 
+func writeSelectedRunManifest(manifest RunManifest) error {
+	if manifest.storage != nil {
+		return WriteRunManifest(manifest)
+	}
+	runDirPath := filepath.Dir(manifest.ManifestPath)
+	if !filepath.IsAbs(runDirPath) {
+		return fmt.Errorf("run directory %q is not absolute", runDirPath)
+	}
+	runDir, err := openVerifiedExistingDirPath(runDirPath)
+	if err != nil {
+		return fmt.Errorf("open selected run directory: %w", err)
+	}
+	defer runDir.close()
+	if manifest.ManifestPath != filepath.Join(runDir.path, "manifest.json") {
+		return fmt.Errorf("run manifest path %q does not match selected run directory %q", manifest.ManifestPath, runDir.path)
+	}
+	data, err := json.MarshalIndent(manifest, "", "  ")
+	if err != nil {
+		return fmt.Errorf("encode run manifest: %w", err)
+	}
+	data = append(data, '\n')
+	return runDir.writeFileAtomic("manifest.json", data)
+}
+
 // CloseRunStorage releases the verified run-directory handle, if any.
 func (m *RunManifest) CloseRunStorage() error {
 	if m == nil || m.storage == nil {
@@ -414,7 +438,7 @@ func BuildRunStatusReport(input RunSelectInput) (RunStatusReport, error) {
 	if manifest != nil {
 		refreshed, changed := RefreshRunManifest(*manifest, time.Now().UTC())
 		if changed {
-			if err := WriteRunManifest(refreshed); err != nil {
+			if err := writeSelectedRunManifest(refreshed); err != nil {
 				return RunStatusReport{}, err
 			}
 			for i := range matches {
@@ -577,9 +601,9 @@ func openRunDirForManifest(manifest RunManifest) (*anchoredDir, error) {
 		}
 		manifestPath = filepath.Join(filepath.Dir(resultPath), "manifest.json")
 	}
-	runDirPath, err := runbinding.ResolveTargetPath(filepath.Dir(manifestPath))
-	if err != nil {
-		return nil, err
+	runDirPath := filepath.Dir(manifestPath)
+	if !filepath.IsAbs(runDirPath) {
+		return nil, fmt.Errorf("run directory %q is not absolute", runDirPath)
 	}
 	return openVerifiedExistingDirPath(runDirPath)
 }
@@ -623,6 +647,9 @@ func ReadRunResult(manifest RunManifest) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("read run result: %w", err)
 	}
+	if len(strings.TrimSpace(string(data))) == 0 {
+		return "", fmt.Errorf("run result is empty; wait for the run to write its result")
+	}
 	return string(data), nil
 }
 
@@ -632,7 +659,19 @@ func selectRunManifest(input RunSelectInput) (*RunManifest, []RunManifest, error
 		return nil, nil, err
 	}
 	runsRoot := filepath.Join(root, "runs")
-	entries, err := os.ReadDir(runsRoot)
+	physicalRunsRoot, err := runbinding.ResolveTargetPath(runsRoot)
+	if err != nil {
+		return nil, nil, err
+	}
+	runsHandle, err := openVerifiedExistingDirPath(physicalRunsRoot)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil, nil, nil
+		}
+		return nil, nil, fmt.Errorf("open runs directory: %w", err)
+	}
+	defer runsHandle.close()
+	entries, err := os.ReadDir(physicalRunsRoot)
 	if err != nil {
 		if os.IsNotExist(err) {
 			return nil, nil, nil
@@ -647,9 +686,19 @@ func selectRunManifest(input RunSelectInput) (*RunManifest, []RunManifest, error
 		if strings.TrimSpace(input.RunID) != "" && entry.Name() != strings.TrimSpace(input.RunID) {
 			continue
 		}
-		path := filepath.Join(runsRoot, entry.Name(), "manifest.json")
-		data, err := os.ReadFile(path)
+		runDirHandle, err := runsHandle.openSubdir(entry.Name())
 		if err != nil {
+			continue
+		}
+		manifestFile, err := runDirHandle.openRead("manifest.json")
+		if err != nil {
+			_ = runDirHandle.close()
+			continue
+		}
+		data, readErr := io.ReadAll(manifestFile)
+		fileCloseErr := manifestFile.Close()
+		dirCloseErr := runDirHandle.close()
+		if readErr != nil || fileCloseErr != nil || dirCloseErr != nil {
 			continue
 		}
 		var manifest RunManifest
@@ -668,6 +717,9 @@ func selectRunManifest(input RunSelectInput) (*RunManifest, []RunManifest, error
 		if repoRefIsSet(input.Repo) && !strings.EqualFold(manifest.Repo, input.Repo.FullName()) {
 			continue
 		}
+		runDirPath := filepath.Join(physicalRunsRoot, entry.Name())
+		manifest.ManifestPath = filepath.Join(runDirPath, "manifest.json")
+		manifest.ResultPath = filepath.Join(runDirPath, "result.md")
 		matches = append(matches, manifest)
 	}
 	sortRunManifests(matches)

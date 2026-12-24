@@ -181,6 +181,11 @@ func Capture(opts Options) (Binding, error) {
 	if err != nil {
 		return Binding{}, fmt.Errorf("capture direct tracked state: %w", err)
 	}
+	directBindingDigest, err := directTrackedBindingDigest(topLevelPath, initialEntries)
+	if err != nil {
+		return Binding{}, fmt.Errorf("capture direct tracked binding: %w", err)
+	}
+	combinedDiffDigest := combineTrackedDigests(diffDigest, directBindingDigest)
 	stateRoot, err := ResolveTargetPath(opts.StateRoot)
 	if err != nil {
 		return Binding{}, fmt.Errorf("resolve state root: %w", err)
@@ -316,12 +321,20 @@ func Capture(opts Options) (Binding, error) {
 	if err := checkDirectState(); err != nil {
 		return Binding{}, err
 	}
+	lastInstructionFiles, err := readInstructions()
+	if err != nil {
+		return Binding{}, err
+	}
+	if !sameInstructionBindings(files, lastInstructionFiles) {
+		return Binding{}, fmt.Errorf("instruction files changed during capture; retry")
+	}
+	files = lastInstructionFiles
 	binding := Binding{
 		SchemaVersion:     SchemaVersion,
 		WorkDir:           workDir,
 		WorkDirHeadSHA:    headSHA,
 		WorkDirTopLevel:   topLevelPath,
-		WorkDirDiffSHA256: diffDigest,
+		WorkDirDiffSHA256: combinedDiffDigest,
 		InstructionFiles:  files,
 		StateRoot:         stateRoot,
 		RunsDir:           runsDir,
@@ -370,6 +383,29 @@ func captureTrackedDiffDigest(topLevelPath, headSHA string) (string, error) {
 	fmt.Fprintf(&combined, "staged\x00%d\x00", len(staged))
 	combined.Write(staged)
 	return sha256Hex(combined.Bytes()), nil
+}
+
+func combineTrackedDigests(diffDigest, directDigest string) string {
+	h := sha256.New()
+	writeDigestChunk(h, "gitdiff\x00", []byte(diffDigest))
+	writeDigestChunk(h, "direct\x00", []byte(directDigest))
+	return hex.EncodeToString(h.Sum(nil))
+}
+
+func captureTrackedBindingDigest(topLevelPath, headSHA string) (string, error) {
+	diffDigest, err := captureTrackedDiffDigest(topLevelPath, headSHA)
+	if err != nil {
+		return "", err
+	}
+	entries, err := gitOutput(topLevelPath, "ls-files", "-s", "-z")
+	if err != nil {
+		return "", fmt.Errorf("inspect tracked entries: %w", err)
+	}
+	directDigest, err := directTrackedBindingDigest(topLevelPath, entries)
+	if err != nil {
+		return "", fmt.Errorf("capture direct tracked binding: %w", err)
+	}
+	return combineTrackedDigests(diffDigest, directDigest), nil
 }
 
 func rejectDirtySubmodulesStatus(topLevelPath string) error {

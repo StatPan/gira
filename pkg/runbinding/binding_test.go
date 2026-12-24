@@ -76,7 +76,7 @@ func TestCaptureAndCompareMatch(t *testing.T) {
 	if binding.WorkDirTopLevel != top {
 		t.Fatalf("workdir_top_level = %q, want %q", binding.WorkDirTopLevel, top)
 	}
-	cleanDigest, err := captureTrackedDiffDigest(top, head)
+	cleanDigest, err := captureTrackedBindingDigest(top, head)
 	if err != nil {
 		t.Fatalf("capture clean tracked diff digest: %v", err)
 	}

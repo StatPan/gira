@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func withCaptureHooks(t *testing.T, instructionHook, headHook func()) {
@@ -650,5 +651,71 @@ func TestCaptureRejectsDirtySubmoduleWithStagedRename(t *testing.T) {
 	stateRoot := filepath.Join(t.TempDir(), "state")
 	if _, err := Capture(Options{WorkDir: repo, Cwd: cwd, StateRoot: stateRoot, Prompt: []byte("prompt")}); err == nil || !strings.Contains(err.Error(), "dirty submodule") {
 		t.Fatalf("renamed dirty submodule capture error = %v, want dirty-submodule refusal", err)
+	}
+}
+
+func TestCaptureDetectsSameSizeSameTimestampTrackedEdit(t *testing.T) {
+	repo, cwd := newBindingRepo(t)
+	runTestGit(t, repo, "config", "core.checkStat", "minimal")
+	runTestGit(t, repo, "config", "core.trustctime", "false")
+	trackedPath := filepath.Join(repo, "tracked.txt")
+	old := time.Date(2020, 1, 2, 3, 4, 5, 0, time.UTC)
+	if err := os.Chtimes(trackedPath, old, old); err != nil {
+		t.Fatal(err)
+	}
+	runTestGit(t, repo, "update-index", "--refresh")
+	stateRoot := filepath.Join(t.TempDir(), "state")
+	expected, err := Capture(Options{WorkDir: repo, Cwd: cwd, StateRoot: stateRoot, Prompt: []byte("prompt")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(trackedPath, []byte("two\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(trackedPath, old, old); err != nil {
+		t.Fatal(err)
+	}
+	current, err := Capture(Options{WorkDir: repo, Cwd: cwd, StateRoot: stateRoot, Prompt: []byte("prompt")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if mismatches := Compare(expected, current, CompareOptions{}); !hasMismatch(mismatches, "workdir_diff_sha256 preview=") {
+		t.Fatalf("stat-hidden tracked edit mismatches = %v", mismatches)
+	}
+}
+
+func TestCaptureDetectsSubmoduleIndexChangeAfterFinalRuntimeRecheck(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git unavailable")
+	}
+	subRepo := t.TempDir()
+	runTestGit(t, subRepo, "init", "-b", "main")
+	if err := os.WriteFile(filepath.Join(subRepo, "a.txt"), []byte("one\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	runTestGit(t, subRepo, "add", "a.txt")
+	runTestGit(t, subRepo, "commit", "-m", "sub one")
+	repo := t.TempDir()
+	cwd := t.TempDir()
+	runTestGit(t, repo, "init", "-b", "main")
+	if err := os.WriteFile(filepath.Join(repo, "tracked.txt"), []byte("one\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	runTestGit(t, repo, "add", "tracked.txt")
+	runTestGit(t, repo, "commit", "-m", "initial")
+	if _, err := runTestGitAllowFail(repo, "-c", "protocol.file.allow=always", "submodule", "add", subRepo, "sub"); err != nil {
+		t.Skipf("submodule add unavailable: %v", err)
+	}
+	runTestGit(t, repo, "commit", "-m", "add submodule")
+	old := afterFinalRuntimeRecheck
+	afterFinalRuntimeRecheck = func() {
+		if _, err := runTestGitAllowFail(filepath.Join(repo, "sub"), "rm", "--cached", "a.txt"); err != nil {
+			t.Fatalf("submodule index mutation: %v", err)
+		}
+	}
+	t.Cleanup(func() { afterFinalRuntimeRecheck = old })
+	stateRoot := filepath.Join(t.TempDir(), "state")
+	if _, err := Capture(Options{WorkDir: repo, Cwd: cwd, StateRoot: stateRoot, Prompt: []byte("prompt")}); err == nil || !strings.Contains(err.Error(), "tracked changes changed during capture") {
+		t.Fatalf("submodule index change error = %v, want tracked-change refusal", err)
 	}
 }

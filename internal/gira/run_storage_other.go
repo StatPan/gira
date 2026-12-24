@@ -322,31 +322,34 @@ func cleanupVerifiedResultDescriptors(resultFile, dirFile *os.File) {
 	}
 }
 
-func (d *anchoredDir) removeEmptyResultReservation(name string) error {
+func (d *anchoredDir) resultEntryState(name string) (bool, bool, error) {
 	file, err := d.openRead(name)
 	if err != nil {
 		if os.IsNotExist(err) {
-			return nil
+			return false, false, nil
 		}
-		return err
+		return false, false, err
 	}
 	info, statErr := file.Stat()
-	if statErr != nil {
-		_ = file.Close()
-		return statErr
-	}
-	var removeErr error
-	if info.Mode().IsRegular() && info.Size() == 0 {
-		removeErr = d.removeIfMatches(name, info)
-	}
 	closeErr := file.Close()
-	if removeErr != nil {
-		return removeErr
+	if statErr != nil {
+		return false, false, statErr
 	}
-	return closeErr
+	if closeErr != nil {
+		return false, false, closeErr
+	}
+	return true, info.Size() > 0, nil
 }
 
 func (d *anchoredDir) removeIfMatches(name string, expected os.FileInfo) error {
+	return d.removeIfMatchesChecked(name, expected, true)
+}
+
+func (d *anchoredDir) removeIfOwned(name string, expected os.FileInfo) error {
+	return d.removeIfMatchesChecked(name, expected, false)
+}
+
+func (d *anchoredDir) removeIfMatchesChecked(name string, expected os.FileInfo, checkSize bool) error {
 	if expected == nil {
 		return nil
 	}
@@ -359,7 +362,7 @@ func (d *anchoredDir) removeIfMatches(name string, expected os.FileInfo) error {
 	if statErr != nil {
 		return statErr
 	}
-	if !os.SameFile(expected, info) || info.Size() != expected.Size() {
+	if !os.SameFile(expected, info) || (checkSize && info.Size() != expected.Size()) {
 		return nil
 	}
 	return d.remove(name)

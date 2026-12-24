@@ -284,31 +284,34 @@ func cleanupVerifiedResultDescriptors(resultFile, dirFile *os.File) {
 	}
 }
 
-func (d *anchoredDir) removeEmptyResultReservation(name string) error {
+func (d *anchoredDir) resultEntryState(name string) (bool, bool, error) {
 	file, err := d.openRead(name)
 	if err != nil {
 		if errors.Is(err, fs.ErrNotExist) || os.IsNotExist(err) {
-			return nil
+			return false, false, nil
 		}
-		return err
+		return false, false, err
 	}
 	info, statErr := file.Stat()
-	if statErr != nil {
-		_ = file.Close()
-		return statErr
-	}
-	var removeErr error
-	if info.Mode().IsRegular() && info.Size() == 0 {
-		removeErr = d.removeIfMatches(name, info)
-	}
 	closeErr := file.Close()
-	if removeErr != nil {
-		return removeErr
+	if statErr != nil {
+		return false, false, statErr
 	}
-	return closeErr
+	if closeErr != nil {
+		return false, false, closeErr
+	}
+	return true, info.Size() > 0, nil
 }
 
 func (d *anchoredDir) removeIfMatches(name string, expected os.FileInfo) error {
+	return d.removeIfMatchesChecked(name, expected, true)
+}
+
+func (d *anchoredDir) removeIfOwned(name string, expected os.FileInfo) error {
+	return d.removeIfMatchesChecked(name, expected, false)
+}
+
+func (d *anchoredDir) removeIfMatchesChecked(name string, expected os.FileInfo, checkSize bool) error {
 	if expected == nil {
 		return nil
 	}
@@ -331,24 +334,28 @@ func (d *anchoredDir) removeIfMatches(name string, expected os.FileInfo) error {
 		}
 		return err
 	}
-	restore := func() {
-		_ = renameNoReplaceFD(fd, quarantine, name)
+	restore := func() error {
+		if restoreErr := renameNoReplaceFD(fd, quarantine, name); restoreErr != nil {
+			return fmt.Errorf("restore quarantined %q entry from %q: %w", name, quarantine, restoreErr)
+		}
+		return nil
 	}
 	current, err := d.openRead(quarantine)
 	if err != nil {
-		restore()
-		return nil
+		return restore()
 	}
 	info, statErr := current.Stat()
 	if statErr != nil {
 		_ = current.Close()
-		restore()
-		return statErr
+		return errors.Join(statErr, restore())
 	}
-	if !os.SameFile(expected, info) || info.Size() != expected.Size() {
+	sameOwner := os.SameFile(expected, info)
+	if checkSize {
+		sameOwner = sameOwner && info.Size() == expected.Size()
+	}
+	if !sameOwner {
 		_ = current.Close()
-		restore()
-		return nil
+		return restore()
 	}
 	removeErr := unix.Unlinkat(fd, quarantine, 0)
 	_ = current.Close()

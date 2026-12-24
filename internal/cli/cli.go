@@ -1045,7 +1045,7 @@ Flags:
 const runHelp = `Local Codex run manifests and execution state.
 
 Usage:
-  gira run start [TICKET] --dry-run|--apply [--repo OWNER/REPO] [--role implementer] [--profile default] [--context TEXT|--context-file PATH|-] [--name NAME] [--state-root PATH] [--workdir PATH] [--exec] [--json]
+  gira run start [TICKET] --dry-run|--apply [--repo OWNER/REPO] [--role implementer] [--profile default] [--context TEXT|--context-file PATH|-] [--name NAME] [--state-root PATH] [--workdir PATH] [--from-preview FILE] [--exec] [--json]
   gira run status --latest|--id RUN_ID [--ticket N] [--repo OWNER/REPO] [--state-root PATH] [--json]
   gira run collect --latest|--id RUN_ID [--ticket N] [--repo OWNER/REPO] [--state-root PATH] [--json]
   gira run complete --id RUN_ID --result-file PATH|- [--ticket N] [--repo OWNER/REPO] [--state-root PATH] --dry-run|--apply [--json]
@@ -1071,6 +1071,7 @@ Flags:
   --latest           Select the newest matching local run
   --state-root path   Override private local Gira state root
   --workdir path      Codex working directory for start. Default: current directory
+  --from-preview path Pin apply to the JSON emitted by run start --dry-run --json; refuse before writing or executing when any binding differs
   --exec             Start Codex in the background after writing the manifest
   --result-file path Read an externally executed run result from file, or "-" for stdin (run complete)
   --dry-run          Preview without writing local run files, or preview a receipt without posting it
@@ -4683,6 +4684,7 @@ func runRunStart(args []string, stdout io.Writer, stderr io.Writer) int {
 	runID := fs.String("id", "", "Optional custom local run id")
 	stateRoot := fs.String("state-root", "", "Override private local Gira state root")
 	workDir := fs.String("workdir", "", "Codex working directory")
+	fromPreview := fs.String("from-preview", "", "Pin the run to a dry-run preview JSON file; apply refuses before writing or executing when any binding differs")
 	execRun := fs.Bool("exec", false, "Start Codex in the background after writing the manifest")
 	dryRun := fs.Bool("dry-run", false, "Preview without writing local run files")
 	apply := fs.Bool("apply", false, "Write private local run files")
@@ -4729,18 +4731,49 @@ func runRunStart(args []string, stdout io.Writer, stderr io.Writer) int {
 		_, _ = io.WriteString(stderr, runHelp)
 		return 2
 	}
+	fromPreviewSet := false
+	fs.Visit(func(f *flag.Flag) {
+		if f.Name == "from-preview" {
+			fromPreviewSet = true
+		}
+	})
+	if fromPreviewSet && strings.TrimSpace(*fromPreview) == "" {
+		fmt.Fprint(stderr, "--from-preview requires a file path\n\n")
+		_, _ = io.WriteString(stderr, runHelp)
+		return 2
+	}
 	if *execRun && !*apply {
 		fmt.Fprint(stderr, "--exec requires --apply\n\n")
 		_, _ = io.WriteString(stderr, runHelp)
 		return 2
 	}
-	if strings.TrimSpace(*workDir) == "" {
+	if fromPreviewSet && !*apply {
+		fmt.Fprint(stderr, "--from-preview requires --apply\n\n")
+		_, _ = io.WriteString(stderr, runHelp)
+		return 2
+	}
+	if *workDir == "" {
 		wd, err := os.Getwd()
 		if err != nil {
 			fmt.Fprintf(stderr, "resolve working directory: %v\n", err)
 			return 1
 		}
 		*workDir = wd
+	}
+	// Read and parse the pinned preview before any live lookup so a slow or
+	// blocking preview source cannot let a stale live binding be cached first.
+	var previewReport gira.RunStartReport
+	if fromPreviewSet {
+		previewBytes, err := os.ReadFile(*fromPreview)
+		if err != nil {
+			fmt.Fprintf(stderr, "read preview: %v\n", err)
+			return 1
+		}
+		previewReport, err = gira.ParseRunStartPreview(previewBytes)
+		if err != nil {
+			fmt.Fprintf(stderr, "invalid preview: %v\n", err)
+			return 1
+		}
 	}
 	contextNotes, err := readRunStartContext(*contextNote, *contextFile, os.Stdin)
 	if err != nil {
@@ -4785,11 +4818,35 @@ func runRunStart(args []string, stdout io.Writer, stderr io.Writer) int {
 		SafeSummary:   fmt.Sprintf("local Codex run for %s#%d role=%s", repo.FullName(), *ticket, strings.TrimSpace(*role)),
 		PromptSummary: &promptSummary,
 	}
+	if handoff.LinkedPR != nil && strings.HasPrefix(strings.TrimSpace(handoff.LinkedPR.Status), "unavailable:") {
+		fmt.Fprintf(stderr, "run start: live PR lookup unavailable (%s); refusing to prepare or execute a run without a verified PR binding\n", strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(handoff.LinkedPR.Status), "unavailable:")))
+		return 1
+	}
+	if fromPreviewSet && handoff.LinkedPR == nil {
+		fmt.Fprint(stderr, "run start preview mismatch: live PR lookup returned no result; nothing was written or executed\n")
+		return 1
+	}
 	if handoff.LinkedPR != nil && handoff.LinkedPR.Available {
 		runInput.PullRequest = handoff.LinkedPR.Number
 		runInput.HeadSHA = handoff.LinkedPR.HeadSHA
 		runInput.BaseRef = handoff.LinkedPR.BaseRef
 		runInput.BaseSHA = handoff.LinkedPR.BaseSHA
+	}
+	if fromPreviewSet {
+		// Validate resolves the original workdir path again at pin time and
+		// returns that physical path for manifest and execution.
+		runInput, err = gira.ValidateRunStartPreview(runInput, previewReport)
+		if err != nil {
+			fmt.Fprintf(stderr, "%v\n", err)
+			return 1
+		}
+	} else {
+		resolvedWorkDir, err := gira.ResolveRunWorkDir(runInput.WorkDir)
+		if err != nil {
+			fmt.Fprintf(stderr, "%v\n", err)
+			return 1
+		}
+		runInput.WorkDir = resolvedWorkDir
 	}
 	report, err := gira.BuildRunStartReport(runInput)
 	if err != nil {
@@ -5098,7 +5155,9 @@ func selectRunFromFlags(commandName string, args []string, stdout io.Writer, std
 	return runStatusCLIReport{status: status, jsonOutput: *jsonOutput}, 0
 }
 
-func startRunProcess(manifest gira.RunManifest) (int, error) {
+var startRunProcess = startRunProcessImpl
+
+func startRunProcessImpl(manifest gira.RunManifest) (int, error) {
 	if len(manifest.Command) == 0 {
 		return 0, fmt.Errorf("run command is missing")
 	}
@@ -7890,6 +7949,7 @@ func extractRunStartTicketPositional(args []string, stderr io.Writer) ([]string,
 		"--id":           {},
 		"--state-root":   {},
 		"--workdir":      {},
+		"--from-preview": {},
 	}
 	for i := 0; i < len(args); i++ {
 		arg := args[i]

@@ -6,6 +6,28 @@ Gira uses SemVer tags. The bump rule is in `docs/release-distribution.md` ("Vers
 
 ## Unreleased
 
+Added:
+
+- `gira run start --from-preview FILE` pins `--apply` to the JSON emitted by
+  `gira run start --dry-run --json`. Before any run directory, manifest,
+  prompt, or process is created, apply re-reads the live PR binding and
+  resolved work directory and refuses with `run start preview mismatch` when
+  repo, ticket, role, run id, PR, head SHA, base ref, base SHA, or physical
+  workdir differs. A matching preview reuses the previewed run id instead of
+  generating a new one. Run start now records the absolute physical work
+  directory in the manifest and uses it for execution. Linked-PR discovery now
+  records when a REST lookup is incomplete (failed timeline or pull requests,
+  failed candidate detail), and `run start` fails closed instead of treating
+  that as a missing PR, so an outage cannot produce or satisfy a zero-PR
+  preview. Ambiguous or untrusted PR bindings are likewise reported as
+  unavailable, a positive binding requires head SHA, base ref, and base SHA,
+  and timeline cross-references from other repositories are no longer fetched
+  as local pull requests. Null, body-less, or otherwise unresolved timeline and
+  pull responses count as incomplete, and a pinned apply reads and parses its
+  preview file before any live PR lookup and resolves the work directory again
+  at pin time, so a blocking or delayed preview source cannot pin a stale
+  binding.
+
 Changed:
 
 - `finish_review_policy: recorded_only` requires a current-head recorded GO

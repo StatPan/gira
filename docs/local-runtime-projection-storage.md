@@ -120,6 +120,14 @@ Mutating commands must keep the existing dry-run/apply boundary:
 3. If provider freshness fails, `--apply` fails closed instead of trusting a
    local projection.
 
+`gira run start` is the explicit form of this boundary for local runs. A dry run
+emitted with `--json` carries the repo, ticket, role, run id, PR, head SHA, base
+ref, base SHA, and work directory. Passing that document back with
+`--from-preview FILE` on `--apply` compares the fresh live binding and the
+resolved physical work directory against it; any difference fails closed with
+`run start preview mismatch` before a run directory, manifest, prompt, or
+process is created.
+
 ## Non-Goals
 
 - no SQLite schema in this slice;

@@ -4766,6 +4766,21 @@ func runRunStart(args []string, stdout io.Writer, stderr io.Writer) int {
 		return 1
 	}
 	*workDir = resolvedWorkDir
+	// Read and parse the pinned preview before any live lookup so a slow or
+	// blocking preview source cannot let a stale live binding be cached first.
+	var previewReport gira.RunStartReport
+	if fromPreviewSet {
+		previewBytes, err := os.ReadFile(*fromPreview)
+		if err != nil {
+			fmt.Fprintf(stderr, "read preview: %v\n", err)
+			return 1
+		}
+		previewReport, err = gira.ParseRunStartPreview(previewBytes)
+		if err != nil {
+			fmt.Fprintf(stderr, "invalid preview: %v\n", err)
+			return 1
+		}
+	}
 	contextNotes, err := readRunStartContext(*contextNote, *contextFile, os.Stdin)
 	if err != nil {
 		fmt.Fprintf(stderr, "%v\n", err)
@@ -4824,17 +4839,7 @@ func runRunStart(args []string, stdout io.Writer, stderr io.Writer) int {
 		runInput.BaseSHA = handoff.LinkedPR.BaseSHA
 	}
 	if fromPreviewSet {
-		previewBytes, err := os.ReadFile(*fromPreview)
-		if err != nil {
-			fmt.Fprintf(stderr, "read preview: %v\n", err)
-			return 1
-		}
-		preview, err := gira.ParseRunStartPreview(previewBytes)
-		if err != nil {
-			fmt.Fprintf(stderr, "invalid preview: %v\n", err)
-			return 1
-		}
-		runInput, err = gira.ValidateRunStartPreview(runInput, preview)
+		runInput, err = gira.ValidateRunStartPreview(runInput, previewReport)
 		if err != nil {
 			fmt.Fprintf(stderr, "%v\n", err)
 			return 1

@@ -22,7 +22,10 @@ Added:
   preview. Ambiguous or untrusted PR bindings are likewise reported as
   unavailable, a positive binding requires head SHA, base ref, and base SHA,
   and timeline cross-references from other repositories are no longer fetched
-  as local pull requests.
+  as local pull requests. Null or mismatched timeline and pull responses count
+  as incomplete, and a pinned apply reads and parses its preview file before
+  any live PR lookup so a blocking or delayed preview source cannot pin a
+  stale binding.
 
 Changed:
 

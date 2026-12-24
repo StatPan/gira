@@ -614,8 +614,12 @@ func linkedPRNumbersFromIssueTimeline(repo RepoRef, issueNumber int, runner Comm
 	if err != nil {
 		return nil, false
 	}
+	trimmed := bytes.TrimSpace(out)
+	if len(trimmed) == 0 || trimmed[0] != '[' {
+		return nil, false
+	}
 	var events []restTimelineEvent
-	if err := json.Unmarshal(out, &events); err != nil {
+	if err := json.Unmarshal(trimmed, &events); err != nil {
 		return nil, false
 	}
 	numbers := []int{}
@@ -685,12 +689,16 @@ func fetchRESTPull(repo RepoRef, prNumber int, runner CommandRunner) (restPull, 
 	if err != nil {
 		return restPull{}, false
 	}
-	var pr restPull
-	if err := json.Unmarshal(out, &pr); err != nil {
+	trimmed := bytes.TrimSpace(out)
+	if len(trimmed) == 0 || trimmed[0] != '{' {
 		return restPull{}, false
 	}
-	if pr.Number == 0 {
-		pr.Number = prNumber
+	var pr restPull
+	if err := json.Unmarshal(trimmed, &pr); err != nil {
+		return restPull{}, false
+	}
+	if pr.Number <= 0 || pr.Number != prNumber {
+		return restPull{}, false
 	}
 	return pr, true
 }

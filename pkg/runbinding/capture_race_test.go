@@ -17,6 +17,7 @@ func withCaptureHooks(t *testing.T, instructionHook, headHook func()) {
 	afterRuntimeRecheck = func() {}
 	beforeFinalRuntimeRecheck = func() {}
 	afterFinalRuntimeRecheck = func() {}
+	beforeLastInstructionCheck = func() {}
 	if instructionHook != nil {
 		afterInstructionSnapshot = instructionHook
 	}
@@ -30,6 +31,7 @@ func withCaptureHooks(t *testing.T, instructionHook, headHook func()) {
 		afterRuntimeRecheck = func() {}
 		beforeFinalRuntimeRecheck = func() {}
 		afterFinalRuntimeRecheck = func() {}
+		beforeLastInstructionCheck = func() {}
 	})
 }
 
@@ -717,5 +719,20 @@ func TestCaptureDetectsSubmoduleIndexChangeAfterFinalRuntimeRecheck(t *testing.T
 	stateRoot := filepath.Join(t.TempDir(), "state")
 	if _, err := Capture(Options{WorkDir: repo, Cwd: cwd, StateRoot: stateRoot, Prompt: []byte("prompt")}); err == nil || !strings.Contains(err.Error(), "tracked changes changed during capture") {
 		t.Fatalf("submodule index change error = %v, want tracked-change refusal", err)
+	}
+}
+
+func TestCaptureDetectsTrackedEditDuringLastInstructionCheck(t *testing.T) {
+	repo, cwd := newBindingRepo(t)
+	stateRoot := filepath.Join(t.TempDir(), "state")
+	old := beforeLastInstructionCheck
+	beforeLastInstructionCheck = func() {
+		if err := os.WriteFile(filepath.Join(repo, "tracked.txt"), []byte("edited during last instruction scan\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Cleanup(func() { beforeLastInstructionCheck = old })
+	if _, err := Capture(Options{WorkDir: repo, Cwd: cwd, StateRoot: stateRoot, Prompt: []byte("prompt")}); err == nil || !strings.Contains(err.Error(), "tracked changes changed during capture") {
+		t.Fatalf("tracked edit during last instruction scan error = %v, want tracked-change refusal", err)
 	}
 }

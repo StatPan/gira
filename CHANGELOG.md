@@ -55,11 +55,13 @@ Added:
   never removed. Verified executors resolve and preflight their executable
   absolutely before allocation, drop inherited `GIT_*` variables, and
   unsupported executor prerequisites fail verified `--exec` before writes.
-  Run selection, status manifest writes, collection, receipt, and completion
-  use verified no-follow run-directory handles and normalized selected paths;
-  collection refuses empty reservations, and completion consistently refuses
-  any existing result entry while rollback removes only its own created
-  result.
+  Run selection records the selected run directory's filesystem identity and
+  status manifest writes, collection, and receipt use verified no-follow
+  handles enforcing that identity with normalized selected paths; collection
+  refuses empty reservations, and completion consistently refuses any existing
+  result entry, syncs/closes its result before publishing, guards its inode to
+  verify the result entry on success and rollback, and removes only its own
+  created result.
   Run completion rejects `.`/`..` run IDs, requires manifest directory and
   content agreement, opens regular files nonblocking through no-follow
   handles, atomically replaces the manifest without truncating hard links, and

@@ -175,12 +175,15 @@ share the same dirty marker; dirty submodules, including renamed submodule
 records, are identified from structured `git status --porcelain=2` metadata
 rather than arbitrary patch text. After the final git subprocesses, the
 capture rechecks HEAD directly from the git directory files, rehashes the git
-index, tracked entries, tracked worktree contents, and submodule indices
-without spawning git, and revalidates the physical state root, runs directory,
-and workdir identity; instruction files are then rechecked again after that
-direct scan, so a commit or tracked edit made during the final git queries or
-an untracked instruction edit made during the direct scan cannot return a
-stale binding.
+index, tracked entries, tracked worktree contents, and initialized submodule
+indices without spawning git, and revalidates the physical state root, runs
+directory, and workdir identity; instruction files are then rechecked again
+after that direct scan, and tracked worktree metadata (size, modification and
+inode change times, excluding access times) is rehashed after the final
+instruction scan, so a commit or tracked edit made during the final git
+queries, an untracked instruction edit during the direct scan, or a tracked
+edit during the last instruction scan cannot return a stale binding.
+Uninitialized submodules keep their gitlink entry without failing the binding.
 Allocation and manifest paths use
 the verified physical runs directory rather than re-resolving the symlink;
 storage directories are created and opened component by component without
@@ -227,17 +230,22 @@ Run completion requires a safe run ID (rejecting `.` and `..`), matches the
 manifest directory name, opens files nonblocking through no-follow handles and
 requires regular files, and unmarshals the entire manifest so trailing data is
 rejected. Run selection opens the physical runs directory and each run directory through
-verified no-follow handles, reads `manifest.json` through that handle, and
-normalizes the selected manifest's paths to the selected physical run
-directory rather than trusting stored absolute paths. Status refresh writes
-the manifest through that anchored handle; result collection and receipt
-generation read `result.md` through the same kind of handle and refuse an
-empty result reservation; an existing result entry, including an empty
-reservation, is reported consistently by completion dry-run and apply so
-concurrent completion cannot displace an active executor's reservation.
-Completion creates the result exclusively, keeps its descriptor open while it
-writes the manifest atomically, and on failure removes only the result entry
-that still matches the created descriptor; rollback never deletes a
+verified no-follow handles, reads `manifest.json` through that handle,
+records the selected directory's filesystem identity, and normalizes the
+selected manifest's paths to the selected physical run directory rather than
+trusting stored absolute paths. Status refresh, result collection, and receipt
+generation reopen that directory only after matching the recorded identity, so
+renaming a run directory and installing a different real directory at the same
+path is rejected; status refresh writes the manifest through the anchored
+handle and collection refuses an empty result reservation. An existing result
+entry, including an empty reservation, is reported consistently by completion
+dry-run and apply so concurrent completion cannot displace an active
+executor's reservation. Completion creates the result exclusively, syncs and
+closes it before publishing the manifest, keeps a guard descriptor open over
+the same inode to verify the result entry still matches it on success and
+during rollback, and removes only the result entry that still matches the
+created descriptor (using atomic quarantine on Unix and handle-relative
+link-based restoration on the non-Unix fallback); rollback never deletes a
 replacement result. The manifest is replaced with a newly created file rather
 than truncating a potentially hard-linked inode. It accepts only exact
 independently constructed path spellings: physical runs paths, current

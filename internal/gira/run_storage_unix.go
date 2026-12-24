@@ -267,11 +267,12 @@ func (d *anchoredDir) resultHasContent(name string) (bool, error) {
 	return info.Size() > 0, nil
 }
 
-func cleanupVerifiedResultDescriptors(resultFile, dirFile *os.File) {
+func cleanupVerifiedResultDescriptors(resultFile, dirFile *os.File) error {
+	var cleanupErr error
 	if resultFile != nil && dirFile != nil {
 		if info, err := resultFile.Stat(); err == nil && info.Size() == 0 {
 			dir := &anchoredDir{file: dirFile}
-			_ = dir.removeIfMatches("result.md", info)
+			cleanupErr = dir.removeIfMatches("result.md", info)
 			_ = dir.close()
 			dirFile = nil
 		}
@@ -282,6 +283,7 @@ func cleanupVerifiedResultDescriptors(resultFile, dirFile *os.File) {
 	if resultFile != nil {
 		_ = resultFile.Close()
 	}
+	return cleanupErr
 }
 
 func (d *anchoredDir) resultEntryState(name string) (bool, bool, error) {

@@ -51,6 +51,7 @@ type RunManifest struct {
 	PrivateStorage bool     `json:"private_storage"`
 	SafeSummary    string   `json:"safe_summary,omitempty"`
 	storage        *runStorageAnchor
+	runDirInfo     os.FileInfo
 }
 
 type RunStartInput struct {
@@ -399,11 +400,7 @@ func writeSelectedRunManifest(manifest RunManifest) error {
 	if manifest.storage != nil {
 		return WriteRunManifest(manifest)
 	}
-	runDirPath := filepath.Dir(manifest.ManifestPath)
-	if !filepath.IsAbs(runDirPath) {
-		return fmt.Errorf("run directory %q is not absolute", runDirPath)
-	}
-	runDir, err := openVerifiedExistingDirPath(runDirPath)
+	runDir, err := openRunDirForManifest(manifest)
 	if err != nil {
 		return fmt.Errorf("open selected run directory: %w", err)
 	}
@@ -605,7 +602,21 @@ func openRunDirForManifest(manifest RunManifest) (*anchoredDir, error) {
 	if !filepath.IsAbs(runDirPath) {
 		return nil, fmt.Errorf("run directory %q is not absolute", runDirPath)
 	}
-	return openVerifiedExistingDirPath(runDirPath)
+	runDir, err := openVerifiedExistingDirPath(runDirPath)
+	if err != nil {
+		return nil, err
+	}
+	if manifest.runDirInfo != nil {
+		currentInfo, infoErr := runDir.identityInfo()
+		if infoErr != nil || !os.SameFile(manifest.runDirInfo, currentInfo) {
+			_ = runDir.close()
+			if infoErr != nil {
+				return nil, fmt.Errorf("inspect selected run directory: %w", infoErr)
+			}
+			return nil, fmt.Errorf("selected run directory %q changed after selection", runDirPath)
+		}
+	}
+	return runDir, nil
 }
 
 func readRunResultBytes(manifest RunManifest) ([]byte, error) {
@@ -697,8 +708,9 @@ func selectRunManifest(input RunSelectInput) (*RunManifest, []RunManifest, error
 		}
 		data, readErr := io.ReadAll(manifestFile)
 		fileCloseErr := manifestFile.Close()
+		runDirInfo, identityErr := runDirHandle.identityInfo()
 		dirCloseErr := runDirHandle.close()
-		if readErr != nil || fileCloseErr != nil || dirCloseErr != nil {
+		if readErr != nil || fileCloseErr != nil || identityErr != nil || dirCloseErr != nil {
 			continue
 		}
 		var manifest RunManifest
@@ -720,6 +732,7 @@ func selectRunManifest(input RunSelectInput) (*RunManifest, []RunManifest, error
 		runDirPath := filepath.Join(physicalRunsRoot, entry.Name())
 		manifest.ManifestPath = filepath.Join(runDirPath, "manifest.json")
 		manifest.ResultPath = filepath.Join(runDirPath, "result.md")
+		manifest.runDirInfo = runDirInfo
 		matches = append(matches, manifest)
 	}
 	sortRunManifests(matches)

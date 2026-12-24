@@ -35,12 +35,13 @@ const SchemaVersion = "gira-run-local-binding/v1"
 // Test hooks used by package tests to simulate filesystem or git mutations at
 // precise points. They are no-ops in production.
 var (
-	afterInstructionSnapshot  = func() {}
-	afterHeadResolved         = func() {}
-	duringInstructionRecheck  = func() {}
-	afterRuntimeRecheck       = func() {}
-	beforeFinalRuntimeRecheck = func() {}
-	afterFinalRuntimeRecheck  = func() {}
+	afterInstructionSnapshot   = func() {}
+	afterHeadResolved          = func() {}
+	duringInstructionRecheck   = func() {}
+	afterRuntimeRecheck        = func() {}
+	beforeFinalRuntimeRecheck  = func() {}
+	afterFinalRuntimeRecheck   = func() {}
+	beforeLastInstructionCheck = func() {}
 )
 
 // FileBinding records one instruction file resolved upward from a source root.
@@ -210,12 +211,7 @@ func Capture(opts Options) (Binding, error) {
 	// is large), so re-read and revalidate HEAD, the tracked diff, and the
 	// original storage expressions after it completes.
 	lastEntries := initialEntries
-	checkDirectState := func() error {
-		if directNow, err := directTrackedStateDigest(topLevelPath, lastEntries); err != nil {
-			return fmt.Errorf("recheck direct tracked state: %w", err)
-		} else if directNow != directDigest {
-			return fmt.Errorf("direct tracked changes changed during capture; retry")
-		}
+	checkDirectPointers := func() error {
 		directHead, err := resolveHeadDirect(topLevelPath)
 		if err != nil {
 			return fmt.Errorf("recheck workdir git HEAD directly: %w", err)
@@ -252,6 +248,14 @@ func Capture(opts Options) (Binding, error) {
 			return fmt.Errorf("runs directory changed from %q to %q during capture; retry", runsDir, recheckRunsDir)
 		}
 		return nil
+	}
+	checkDirectState := func() error {
+		if directNow, err := directTrackedStateDigest(topLevelPath, lastEntries); err != nil {
+			return fmt.Errorf("recheck direct tracked state: %w", err)
+		} else if directNow != directDigest {
+			return fmt.Errorf("direct tracked changes changed during capture; retry")
+		}
+		return checkDirectPointers()
 	}
 	checkRuntimeConsistency := func() error {
 		headOutput, err := gitOutput(workDir, "rev-parse", "--verify", "HEAD")
@@ -321,6 +325,11 @@ func Capture(opts Options) (Binding, error) {
 	if err := checkDirectState(); err != nil {
 		return Binding{}, err
 	}
+	metadataDigest, err := directTrackedMetadataDigest(topLevelPath, lastEntries)
+	if err != nil {
+		return Binding{}, fmt.Errorf("capture tracked metadata: %w", err)
+	}
+	beforeLastInstructionCheck()
 	lastInstructionFiles, err := readInstructions()
 	if err != nil {
 		return Binding{}, err
@@ -329,6 +338,16 @@ func Capture(opts Options) (Binding, error) {
 		return Binding{}, fmt.Errorf("instruction files changed during capture; retry")
 	}
 	files = lastInstructionFiles
+	metadataAfterInstructions, err := directTrackedMetadataDigest(topLevelPath, lastEntries)
+	if err != nil {
+		return Binding{}, fmt.Errorf("recheck tracked metadata: %w", err)
+	}
+	if metadataAfterInstructions != metadataDigest {
+		return Binding{}, fmt.Errorf("tracked changes changed during capture; retry")
+	}
+	if err := checkDirectPointers(); err != nil {
+		return Binding{}, err
+	}
 	binding := Binding{
 		SchemaVersion:     SchemaVersion,
 		WorkDir:           workDir,

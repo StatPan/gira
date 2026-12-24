@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -243,26 +244,73 @@ func BuildRunCompleteReport(input RunCompleteInput) (RunCompleteReport, error) {
 		_ = file.Close()
 		return RunCompleteReport{}, fmt.Errorf("inspect run result: %w", err)
 	}
-	rollback := func(cause error) error {
+	fileClosed := false
+	rollback := func(cause error, guard *os.File) error {
 		removeErr := runDirHandle.removeIfOwned("result.md", resultInfo)
-		closeErr := file.Close()
+		var extra []error
+		if !fileClosed {
+			fileClosed = true
+			if closeErr := file.Close(); closeErr != nil {
+				extra = append(extra, fmt.Errorf("close rolled back result: %w", closeErr))
+			}
+		}
+		if guard != nil {
+			if closeErr := guard.Close(); closeErr != nil {
+				extra = append(extra, fmt.Errorf("close result guard: %w", closeErr))
+			}
+		}
 		if removeErr != nil {
-			return fmt.Errorf("%v; rollback result: %w", cause, removeErr)
+			extra = append(extra, fmt.Errorf("rollback result: %w", removeErr))
+		}
+		return errors.Join(append([]error{cause}, extra...)...)
+	}
+	verifyResultEntry := func() error {
+		current, err := runDirHandle.openRead("result.md")
+		if err != nil {
+			return fmt.Errorf("verify run result path: %w", err)
+		}
+		info, statErr := current.Stat()
+		closeErr := current.Close()
+		if statErr != nil {
+			return fmt.Errorf("inspect run result path: %w", statErr)
 		}
 		if closeErr != nil {
-			return fmt.Errorf("%v; close rolled back result: %w", cause, closeErr)
+			return fmt.Errorf("close run result verification: %w", closeErr)
 		}
-		return cause
+		if !os.SameFile(resultInfo, info) || info.Size() != int64(len(input.Result)) {
+			return fmt.Errorf("run result was replaced before completion was published")
+		}
+		return nil
 	}
 	if _, err := file.Write(input.Result); err != nil {
-		return RunCompleteReport{}, rollback(fmt.Errorf("write run result: %w", err))
+		return RunCompleteReport{}, rollback(fmt.Errorf("write run result: %w", err), nil)
+	}
+	if err := file.Sync(); err != nil {
+		return RunCompleteReport{}, rollback(fmt.Errorf("sync run result: %w", err), nil)
+	}
+	guard, err := runDirHandle.openRead("result.md")
+	if err != nil {
+		return RunCompleteReport{}, rollback(fmt.Errorf("verify run result path: %w", err), nil)
+	}
+	guardInfo, guardErr := guard.Stat()
+	if guardErr != nil || !os.SameFile(resultInfo, guardInfo) || guardInfo.Size() != int64(len(input.Result)) {
+		_ = guard.Close()
+		if guardErr != nil {
+			return RunCompleteReport{}, rollback(fmt.Errorf("inspect run result guard: %w", guardErr), nil)
+		}
+		return RunCompleteReport{}, rollback(fmt.Errorf("run result path changed before completion"), nil)
+	}
+	fileClosed = true
+	if err := file.Close(); err != nil {
+		return RunCompleteReport{}, rollback(fmt.Errorf("close run result: %w", err), guard)
+	}
+	if err := verifyResultEntry(); err != nil {
+		return RunCompleteReport{}, rollback(err, guard)
 	}
 	if err := runDirHandle.writeFileAtomic("manifest.json", updatedManifestData); err != nil {
-		return RunCompleteReport{}, rollback(fmt.Errorf("write run manifest: %w", err))
+		return RunCompleteReport{}, rollback(fmt.Errorf("write run manifest: %w", err), guard)
 	}
-	if err := file.Close(); err != nil {
-		return RunCompleteReport{}, fmt.Errorf("close run result: %w", err)
-	}
+	_ = guard.Close()
 	report.Applied = true
 	return report, nil
 }

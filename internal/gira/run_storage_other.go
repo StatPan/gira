@@ -3,6 +3,9 @@
 package gira
 
 import (
+	"crypto/rand"
+	"encoding/hex"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -313,13 +316,14 @@ func (d *anchoredDir) openAppend(name string) (*os.File, error) {
 	return file, nil
 }
 
-func cleanupVerifiedResultDescriptors(resultFile, dirFile *os.File) {
+func cleanupVerifiedResultDescriptors(resultFile, dirFile *os.File) error {
 	if dirFile != nil {
 		_ = dirFile.Close()
 	}
 	if resultFile != nil {
 		_ = resultFile.Close()
 	}
+	return nil
 }
 
 func (d *anchoredDir) resultEntryState(name string) (bool, bool, error) {
@@ -353,21 +357,47 @@ func (d *anchoredDir) removeIfMatchesChecked(name string, expected os.FileInfo, 
 	if expected == nil {
 		return nil
 	}
-	current, err := d.openRead(name)
+	if err := d.checkRoot(); err != nil {
+		return err
+	}
+	var random [16]byte
+	if _, err := rand.Read(random[:]); err != nil {
+		return err
+	}
+	quarantine := ".gira-cleanup-" + hex.EncodeToString(random[:])
+	if err := d.root.Rename(name, quarantine); err != nil {
+		if os.IsNotExist(err) {
+			return nil
+		}
+		return err
+	}
+	restore := func() error {
+		if err := d.root.Link(quarantine, name); err != nil {
+			return fmt.Errorf("restore quarantined %q entry from %q: %w", name, quarantine, err)
+		}
+		return d.root.Remove(quarantine)
+	}
+	current, err := d.openRead(quarantine)
 	if err != nil {
-		return nil
+		return restore()
 	}
 	info, statErr := current.Stat()
-	_ = current.Close()
 	if statErr != nil {
-		return statErr
+		_ = current.Close()
+		return errors.Join(statErr, restore())
 	}
-	if !os.SameFile(expected, info) || (checkSize && info.Size() != expected.Size()) {
-		return nil
+	sameOwner := os.SameFile(expected, info)
+	if checkSize {
+		sameOwner = sameOwner && info.Size() == expected.Size()
 	}
-	return d.remove(name)
+	if !sameOwner {
+		_ = current.Close()
+		return restore()
+	}
+	removeErr := d.root.Remove(quarantine)
+	_ = current.Close()
+	return removeErr
 }
-
 func (d *anchoredDir) cloneHandle() (*os.File, error) {
 	return nil, fmt.Errorf("verified directory handle duplication is not supported on this platform")
 }

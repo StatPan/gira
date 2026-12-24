@@ -10,6 +10,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 )
 
@@ -289,24 +290,31 @@ func hashDirectTrackedState(topLevelPath string, entriesOutput []byte, includeIn
 		}
 		fields := strings.Fields(string(header))
 		if len(fields) >= 1 && fields[0] == "160000" {
-			subHead, headErr := resolveHeadDirect(fullPath)
-			if headErr != nil {
-				writeDigestChunk(h, "subhead-error\x00", []byte(headErr.Error()))
-			} else {
-				writeDigestChunk(h, "subhead\x00", []byte(subHead))
-			}
 			subGitDir, gitDirErr := resolveGitDir(fullPath)
 			if gitDirErr != nil {
-				return "", fmt.Errorf("resolve submodule git directory %q: %w", path, gitDirErr)
-			}
-			subIndex, indexErr := os.ReadFile(filepath.Join(subGitDir, "index"))
-			if indexErr != nil {
-				if !os.IsNotExist(indexErr) {
-					return "", fmt.Errorf("read submodule index %q: %w", path, indexErr)
+				if os.IsNotExist(gitDirErr) {
+					writeDigestChunk(h, "submodule-uninitialized\x00", nil)
+				} else {
+					return "", fmt.Errorf("resolve submodule git directory %q: %w", path, gitDirErr)
 				}
-				writeDigestChunk(h, "subindex-missing\x00", nil)
 			} else {
-				writeDigestChunk(h, "subindex\x00", subIndex)
+				subHead, headErr := resolveHeadDirect(fullPath)
+				if headErr != nil {
+					writeDigestChunk(h, "subhead-error\x00", []byte(headErr.Error()))
+				} else {
+					writeDigestChunk(h, "subhead\x00", []byte(subHead))
+				}
+				if includeIndex {
+					subIndex, indexErr := os.ReadFile(filepath.Join(subGitDir, "index"))
+					if indexErr != nil {
+						if !os.IsNotExist(indexErr) {
+							return "", fmt.Errorf("read submodule index %q: %w", path, indexErr)
+						}
+						writeDigestChunk(h, "subindex-missing\x00", nil)
+					} else {
+						writeDigestChunk(h, "subindex\x00", subIndex)
+					}
+				}
 			}
 		}
 	}
@@ -325,4 +333,117 @@ func directTrackedStateDigest(topLevelPath string, entriesOutput []byte) (string
 // without false mismatches from index refresh metadata.
 func directTrackedBindingDigest(topLevelPath string, entriesOutput []byte) (string, error) {
 	return hashDirectTrackedState(topLevelPath, entriesOutput, false)
+}
+
+func metadataStructSignature(value reflect.Value) string {
+	for value.IsValid() && (value.Kind() == reflect.Pointer || value.Kind() == reflect.Interface) {
+		if value.IsNil() {
+			return "nil"
+		}
+		value = value.Elem()
+	}
+	if !value.IsValid() {
+		return ""
+	}
+	if value.Kind() == reflect.Struct {
+		var b strings.Builder
+		valueType := value.Type()
+		for i := 0; i < value.NumField(); i++ {
+			name := valueType.Field(i).Name
+			lower := strings.ToLower(name)
+			if strings.Contains(lower, "atim") || strings.Contains(lower, "atime") || lower == "lastaccesstime" {
+				continue
+			}
+			if b.Len() > 0 {
+				b.WriteByte(',')
+			}
+			b.WriteString(name)
+			b.WriteByte('=')
+			b.WriteString(metadataStructSignature(value.Field(i)))
+		}
+		return b.String()
+	}
+	switch value.Kind() {
+	case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64:
+		return fmt.Sprintf("%d", value.Int())
+	case reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64, reflect.Uintptr:
+		return fmt.Sprintf("%d", value.Uint())
+	case reflect.String:
+		return value.String()
+	case reflect.Bool:
+		return fmt.Sprintf("%t", value.Bool())
+	default:
+		return fmt.Sprintf("%v", value.Interface())
+	}
+}
+
+func metadataSignature(info os.FileInfo) string {
+	return fmt.Sprintf("mode=%s,size=%d,mod=%d,sys=%s", info.Mode().String(), info.Size(), info.ModTime().UnixNano(), metadataStructSignature(reflect.ValueOf(info.Sys())))
+}
+
+func hashMetadataPath(h hash.Hash, fullPath string, recursive bool) error {
+	info, err := os.Lstat(fullPath)
+	if err != nil {
+		if os.IsNotExist(err) {
+			_, _ = io.WriteString(h, "missing\x00")
+			return nil
+		}
+		return err
+	}
+	_, _ = fmt.Fprintf(h, "meta=%s\x00", metadataSignature(info))
+	if !recursive || !info.IsDir() {
+		return nil
+	}
+	return filepath.WalkDir(fullPath, func(path string, entry fs.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			return walkErr
+		}
+		rel, err := filepath.Rel(fullPath, path)
+		if err != nil {
+			return err
+		}
+		if rel == "." {
+			return nil
+		}
+		if rel == ".git" || strings.HasPrefix(rel, ".git"+string(os.PathSeparator)) {
+			if entry.IsDir() {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		entryInfo, lstatErr := os.Lstat(path)
+		if lstatErr != nil {
+			return lstatErr
+		}
+		_, _ = fmt.Fprintf(h, "entry=%s\x00%s\x00", filepath.ToSlash(rel), metadataSignature(entryInfo))
+		return nil
+	})
+}
+
+// directTrackedMetadataDigest re-stats tracked worktree paths and submodule
+// contents without reading file data. It is used after the final instruction
+// read to detect content changes that would only be visible through metadata
+// (size, modification or inode change time).
+func directTrackedMetadataDigest(topLevelPath string, entriesOutput []byte) (string, error) {
+	h := sha256.New()
+	writeDigestChunk(h, "entries\x00", entriesOutput)
+	for _, raw := range bytes.Split(entriesOutput, []byte{0}) {
+		if len(raw) == 0 {
+			continue
+		}
+		tab := bytes.IndexByte(raw, '\t')
+		if tab < 0 {
+			return "", fmt.Errorf("malformed tracked entry %q", raw)
+		}
+		header := raw[:tab]
+		path := string(raw[tab+1:])
+		writeDigestChunk(h, "entry\x00", header)
+		fullPath := filepath.Join(topLevelPath, filepath.FromSlash(path))
+		fields := strings.Fields(string(header))
+		recursive := len(fields) >= 1 && fields[0] == "160000"
+		if err := hashMetadataPath(h, fullPath, recursive); err != nil {
+			return "", fmt.Errorf("stat tracked path %q: %w", path, err)
+		}
+	}
+	return hex.EncodeToString(h.Sum(nil)), nil
 }

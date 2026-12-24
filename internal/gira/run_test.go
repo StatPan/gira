@@ -566,3 +566,75 @@ func TestReadRunResultRejectsEmptyReservation(t *testing.T) {
 		t.Fatalf("empty result read = %q err=%v, want empty-result refusal", result, err)
 	}
 }
+
+func TestSelectedRunRejectsRealDirectoryReplacement(t *testing.T) {
+	stateRoot := t.TempDir()
+	start, err := BuildRunStartReport(RunStartInput{
+		Repo:      RepoRef{Owner: "StatPan", Name: "gira"},
+		Ticket:    123,
+		Role:      "reviewer",
+		RunID:     "selected-real-dir-run",
+		StateRoot: stateRoot,
+		WorkDir:   t.TempDir(),
+		Apply:     true,
+		Exec:      true,
+		PID:       os.Getpid(),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(start.Manifest.ResultPath, []byte("own result\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	selected, _, err := selectRunManifest(RunSelectInput{RunID: start.Manifest.RunID, StateRoot: stateRoot})
+	if err != nil || selected == nil {
+		t.Fatalf("selectRunManifest: %v %+v", err, selected)
+	}
+	runDir := filepath.Dir(selected.ManifestPath)
+	movedDir := runDir + "-moved"
+	if err := os.Rename(runDir, movedDir); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(runDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	foreignManifest := RunManifest{
+		SchemaVersion:  RunManifestSchemaVersion,
+		RunID:          start.Manifest.RunID,
+		Repo:           "StatPan/gira",
+		Ticket:         456,
+		Role:           "reviewer",
+		Status:         "prepared",
+		StartedAt:      "2026-12-25T01:00:00Z",
+		ManifestPath:   filepath.Join(runDir, "manifest.json"),
+		ResultPath:     filepath.Join(runDir, "result.md"),
+		PrivateStorage: true,
+	}
+	foreignData, err := json.MarshalIndent(foreignManifest, "", "  ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(runDir, "manifest.json"), append(foreignData, '\n'), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(runDir, "result.md"), []byte("foreign result\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	refreshed, _ := RefreshRunManifest(*selected, time.Now().UTC())
+	if refreshed.Status == "completed" {
+		t.Fatalf("replacement run directory result marked selected run completed: %+v", refreshed)
+	}
+	if result, err := ReadRunResult(*selected); err == nil {
+		t.Fatalf("replacement run directory result was read as %q", result)
+	}
+	if err := writeSelectedRunManifest(refreshed); err == nil {
+		t.Fatal("status refresh wrote through replaced run directory")
+	}
+	after, err := os.ReadFile(filepath.Join(runDir, "manifest.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(after) != string(append(foreignData, '\n')) {
+		t.Fatalf("replacement run directory manifest was overwritten:\n%s", after)
+	}
+}

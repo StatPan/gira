@@ -232,6 +232,9 @@ func PrepareRunExecutor(manifest RunManifest, command []string) (*PreparedExecut
 	}
 	resultFile, err := manifest.storage.dir.createExclusive("result.md")
 	if err != nil {
+		if workDirClone != nil {
+			_ = workDirClone.Close()
+		}
 		return nil, fmt.Errorf("create anchored run result: %w", err)
 	}
 	resultInfo, err := resultFile.Stat()
@@ -330,19 +333,21 @@ func (p *PreparedExecutor) ReleaseResult() {
 // Abort releases the result reservation if startup fails. The reserved
 // descriptor remains open until after the ownership-checked removal, so its
 // inode cannot be recycled into a replacement file during the check.
-func (p *PreparedExecutor) Abort() {
+func (p *PreparedExecutor) Abort() error {
 	if p == nil {
-		return
+		return nil
 	}
 	if p.ackRead != nil {
 		_ = p.ackRead.Close()
 		p.ackRead = nil
 	}
 	p.CloseParent()
+	var removeErr error
 	if p.dir != nil && p.resultInfo != nil {
-		_ = p.dir.removeIfMatches("result.md", p.resultInfo)
+		removeErr = p.dir.removeIfMatches("result.md", p.resultInfo)
 	}
 	p.ReleaseResult()
+	return removeErr
 }
 
 // WaitStarted waits for the supervisor to confirm that the resolved executor
@@ -452,7 +457,9 @@ func RunVerifiedExecutorSupervisor(args []string) int {
 	}
 	_ = ack.Close()
 	waitErr := cmd.Wait()
-	cleanupEmptyResult()
+	if err := cleanupEmptyResult(); err != nil {
+		_, _ = fmt.Fprintf(os.Stderr, "gira verified result cleanup: %v\n", err)
+	}
 	if waitErr == nil {
 		return 0
 	}
@@ -464,8 +471,8 @@ func RunVerifiedExecutorSupervisor(args []string) int {
 	return 1
 }
 
-func cleanupEmptyResult() {
-	cleanupVerifiedResultDescriptors(
+func cleanupEmptyResult() error {
+	return cleanupVerifiedResultDescriptors(
 		os.NewFile(3, "gira-verified-result"),
 		os.NewFile(5, "gira-verified-run-dir"),
 	)
@@ -537,9 +544,11 @@ func snapshotPromptBytes(data []byte) (*os.File, error) {
 		cleanup()
 		return nil, fmt.Errorf("rewind verified prompt snapshot: %w", err)
 	}
-	// Remove the pathname on platforms where an open file may be unlinked so
-	// only the snapshot descriptor remains readable.
-	_ = os.Remove(name)
+	// Remove the pathname so only the snapshot descriptor remains readable.
+	if err := os.Remove(name); err != nil {
+		cleanup()
+		return nil, fmt.Errorf("unlink verified prompt snapshot: %w", err)
+	}
 	return file, nil
 }
 

@@ -1045,7 +1045,7 @@ Flags:
 const runHelp = `Local Codex run manifests and execution state.
 
 Usage:
-  gira run start [TICKET] --dry-run|--apply [--repo OWNER/REPO] [--role implementer] [--profile default] [--context TEXT|--context-file PATH|-] [--name NAME] [--state-root PATH] [--workdir PATH] [--from-preview FILE] [--exec] [--json]
+  gira run start [TICKET] --dry-run|--apply [--repo OWNER/REPO] [--role implementer] [--profile default] [--context TEXT|--context-file PATH|-] [--name NAME] [--state-root PATH] [--workdir PATH] [--from-preview FILE] [--verify-local] [--exec] [--json]
   gira run status --latest|--id RUN_ID [--ticket N] [--repo OWNER/REPO] [--state-root PATH] [--json]
   gira run collect --latest|--id RUN_ID [--ticket N] [--repo OWNER/REPO] [--state-root PATH] [--json]
   gira run complete --id RUN_ID --result-file PATH|- [--ticket N] [--repo OWNER/REPO] [--state-root PATH] --dry-run|--apply [--json]
@@ -1072,6 +1072,7 @@ Flags:
   --state-root path   Override private local Gira state root
   --workdir path      Codex working directory for start. Default: current directory
   --from-preview path Pin apply to the JSON emitted by run start --dry-run --json; refuse before writing or executing when any binding differs
+  --verify-local     Pin dry-run previews to local HEAD, tracked changes, AGENTS.md, prompt, and state storage paths and verify them again after the final lookup before any write or exec
   --exec             Start Codex in the background after writing the manifest
   --result-file path Read an externally executed run result from file, or "-" for stdin (run complete)
   --dry-run          Preview without writing local run files, or preview a receipt without posting it
@@ -4685,6 +4686,7 @@ func runRunStart(args []string, stdout io.Writer, stderr io.Writer) int {
 	stateRoot := fs.String("state-root", "", "Override private local Gira state root")
 	workDir := fs.String("workdir", "", "Codex working directory")
 	fromPreview := fs.String("from-preview", "", "Pin the run to a dry-run preview JSON file; apply refuses before writing or executing when any binding differs")
+	verifyLocal := fs.Bool("verify-local", false, "Verify local workdir HEAD, tracked changes, AGENTS.md, prompt, and state storage paths after the final lookup before any write or exec; dry-run records local_binding")
 	execRun := fs.Bool("exec", false, "Start Codex in the background after writing the manifest")
 	dryRun := fs.Bool("dry-run", false, "Preview without writing local run files")
 	apply := fs.Bool("apply", false, "Write private local run files")
@@ -4752,6 +4754,11 @@ func runRunStart(args []string, stdout io.Writer, stderr io.Writer) int {
 		_, _ = io.WriteString(stderr, runHelp)
 		return 2
 	}
+	if *verifyLocal && *apply && !fromPreviewSet {
+		fmt.Fprint(stderr, "--verify-local on --apply requires --from-preview\n\n")
+		_, _ = io.WriteString(stderr, runHelp)
+		return 2
+	}
 	if *workDir == "" {
 		wd, err := os.Getwd()
 		if err != nil {
@@ -4773,6 +4780,15 @@ func runRunStart(args []string, stdout io.Writer, stderr io.Writer) int {
 		if err != nil {
 			fmt.Fprintf(stderr, "invalid preview: %v\n", err)
 			return 1
+		}
+		if *verifyLocal && *apply && previewReport.LocalBinding == nil {
+			fmt.Fprint(stderr, "preview has no local_binding; re-run the preview with --verify-local\n")
+			return 1
+		}
+		if *apply && previewReport.LocalBinding != nil {
+			// A preview that carries local_binding cannot later be applied
+			// without enforcing it, even when the apply flag is omitted.
+			*verifyLocal = true
 		}
 	}
 	contextNotes, err := readRunStartContext(*contextNote, *contextFile, os.Stdin)
@@ -4815,8 +4831,12 @@ func runRunStart(args []string, stdout io.Writer, stderr io.Writer) int {
 		Prompt:        prompt,
 		DryRun:        *dryRun,
 		Apply:         *apply,
+		VerifyLocal:   *verifyLocal,
 		SafeSummary:   fmt.Sprintf("local Codex run for %s#%d role=%s", repo.FullName(), *ticket, strings.TrimSpace(*role)),
 		PromptSummary: &promptSummary,
+	}
+	if fromPreviewSet && previewReport.LocalBinding != nil {
+		runInput.ExpectedLocalBinding = previewReport.LocalBinding
 	}
 	if handoff.LinkedPR != nil && strings.HasPrefix(strings.TrimSpace(handoff.LinkedPR.Status), "unavailable:") {
 		fmt.Fprintf(stderr, "run start: live PR lookup unavailable (%s); refusing to prepare or execute a run without a verified PR binding\n", strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(handoff.LinkedPR.Status), "unavailable:")))

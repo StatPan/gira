@@ -10,6 +10,8 @@ import (
 	"sort"
 	"strings"
 	"time"
+
+	"github.com/StatPan/gira/pkg/runbinding"
 )
 
 const (
@@ -71,15 +73,21 @@ type RunStartInput struct {
 	HeadSHA       string
 	BaseRef       string
 	BaseSHA       string
+	VerifyLocal   bool
+	// ExpectedLocalBinding is the binding recorded by a verified preview.
+	// Apply refuses before any write or execution when the current binding
+	// differs.
+	ExpectedLocalBinding *runbinding.Binding
 }
 
 type RunStartReport struct {
-	SchemaVersion string            `json:"schema_version"`
-	DryRun        bool              `json:"dry_run"`
-	Exec          bool              `json:"exec"`
-	Manifest      RunManifest       `json:"manifest"`
-	PromptSummary *RunPromptSummary `json:"prompt_summary,omitempty"`
-	NextStep      string            `json:"next_step"`
+	SchemaVersion string              `json:"schema_version"`
+	DryRun        bool                `json:"dry_run"`
+	Exec          bool                `json:"exec"`
+	Manifest      RunManifest         `json:"manifest"`
+	PromptSummary *RunPromptSummary   `json:"prompt_summary,omitempty"`
+	LocalBinding  *runbinding.Binding `json:"local_binding,omitempty"`
+	NextStep      string              `json:"next_step"`
 }
 
 type RunPromptSummary struct {
@@ -132,6 +140,46 @@ func BuildRunStartReport(input RunStartInput) (RunStartReport, error) {
 	root, err := runStateRoot(input.StateRoot)
 	if err != nil {
 		return RunStartReport{}, err
+	}
+	var localBinding *runbinding.Binding
+	if input.DryRun && input.ExpectedLocalBinding != nil {
+		return RunStartReport{}, fmt.Errorf("local binding verification requires --apply")
+	}
+	if input.Apply && (input.VerifyLocal || input.ExpectedLocalBinding != nil) {
+		if input.ExpectedLocalBinding == nil {
+			return RunStartReport{}, fmt.Errorf("--verify-local requires a preview with local_binding; re-run the preview with --verify-local")
+		}
+		if err := runbinding.Validate(*input.ExpectedLocalBinding); err != nil {
+			return RunStartReport{}, fmt.Errorf("invalid preview local_binding: %w", err)
+		}
+		current, err := runbinding.Capture(runbinding.Options{
+			WorkDir:   input.WorkDir,
+			StateRoot: root,
+			Prompt:    input.Prompt,
+		})
+		if err != nil {
+			return RunStartReport{}, fmt.Errorf("verify local binding: %v; nothing was written or executed", err)
+		}
+		if mismatches := runbinding.Compare(*input.ExpectedLocalBinding, current, runbinding.CompareOptions{}); len(mismatches) > 0 {
+			return RunStartReport{}, fmt.Errorf("run start local binding mismatch: %s; nothing was written or executed, re-run the preview for the current local state", strings.Join(mismatches, "; "))
+		}
+		localBinding = &current
+	}
+	if input.DryRun && input.VerifyLocal {
+		current, err := runbinding.Capture(runbinding.Options{
+			WorkDir:   input.WorkDir,
+			StateRoot: root,
+			Prompt:    input.Prompt,
+		})
+		if err != nil {
+			return RunStartReport{}, fmt.Errorf("capture local binding: %v", err)
+		}
+		localBinding = &current
+	}
+	if localBinding != nil {
+		// Keep the manifest workdir identical to the physical directory the
+		// verified binding pins and the preview parser checks.
+		input.WorkDir = localBinding.WorkDir
 	}
 	customRunID := strings.TrimSpace(input.RunID) != ""
 	runID := strings.TrimSpace(input.RunID)
@@ -199,6 +247,7 @@ func BuildRunStartReport(input RunStartInput) (RunStartReport, error) {
 		Exec:          input.Exec,
 		Manifest:      manifest,
 		PromptSummary: input.PromptSummary,
+		LocalBinding:  localBinding,
 		NextStep:      fmt.Sprintf("gira run status --id %s", runID),
 	}
 	if input.DryRun {
@@ -617,6 +666,14 @@ func ParseRunStartPreview(data []byte) (RunStartReport, error) {
 	if strings.TrimSpace(manifest.RunID) == "" || strings.TrimSpace(manifest.Repo) == "" ||
 		manifest.Ticket <= 0 || strings.TrimSpace(manifest.Role) == "" || manifest.WorkDir == "" {
 		return RunStartReport{}, fmt.Errorf("preview file is missing required binding fields (run_id, repo, ticket, role, work_dir)")
+	}
+	if report.LocalBinding != nil {
+		if err := runbinding.Validate(*report.LocalBinding); err != nil {
+			return RunStartReport{}, fmt.Errorf("preview local_binding is invalid: %w", err)
+		}
+		if report.LocalBinding.WorkDir != manifest.WorkDir {
+			return RunStartReport{}, fmt.Errorf("preview local_binding work_dir %q does not match manifest work_dir %q", report.LocalBinding.WorkDir, manifest.WorkDir)
+		}
 	}
 	return report, nil
 }

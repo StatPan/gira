@@ -28,6 +28,17 @@ Added:
   at pin time, so a blocking or delayed preview source cannot pin a stale
   binding.
 
+- `gira run start --verify-local` adds an opt-in local binding to the preview:
+  physical workdir, git HEAD and top-level path, tracked-change digest,
+  `AGENTS.md` path/content/existence from the current directory and workdir,
+  physical state root and runs path, and prompt digest. Apply with a bound
+  preview re-captures this after the final remote lookup and before any run
+  directory, manifest, prompt, or process is created; local HEAD, file,
+  prompt, or storage path changes (including symlink retargeting) fail closed
+  with `run start local binding mismatch` and make no writes or exec. The same
+  capture/compare logic is exposed in `pkg/runbinding` for external copy
+  checks.
+
 Changed:
 
 - `finish_review_policy: recorded_only` requires a current-head recorded GO

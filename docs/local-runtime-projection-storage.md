@@ -128,6 +128,37 @@ resolved physical work directory against it; any difference fails closed with
 `run start preview mismatch` before a run directory, manifest, prompt, or
 process is created.
 
+### Local binding verification
+
+Remote PR identifiers do not cover the local checkout or private storage
+paths. Pass `--verify-local` with the dry run to add a `local_binding` object
+(`gira-run-local-binding/v1`) to the preview JSON. It records the resolved
+physical work directory, the work directory's git HEAD and top-level path, a
+SHA-256 digest of tracked changes relative to HEAD, the resolved path, content
+digest, and existence of `AGENTS.md` found upward from the current directory
+and from the work directory, the physical state root and runs directory, and a
+SHA-256 digest of the generated prompt. A git work directory with a commit is
+required; the state root itself may not exist yet.
+
+On `--apply`, a preview that carries `local_binding` is always enforced, and
+`--verify-local` requires `--from-preview` plus a preview with that binding.
+After the final handoff lookup and before a run directory is allocated or any
+prompt, manifest, or process is created, Gira captures the current binding and
+refuses with `run start local binding mismatch` when the work directory HEAD,
+tracked changes, `AGENTS.md` path/content/existence, prompt, physical state
+root, or physical runs directory differs. Symlink retargeting and a missing
+component before `..` are rejected; storage paths are compared by their
+physical targets. A preview without `local_binding` keeps the earlier
+remote-binding behavior.
+
+External copy checks can reuse the same logic by importing
+`github.com/StatPan/gira/pkg/runbinding` (`Capture`, `Validate`, `Compare`, and
+`ResolveTargetPath`) and comparing their isolated copy with the preview's
+`local_binding`; set `CompareOptions.IgnorePrompt` when only local copy state
+is being compared. Health-style harnesses that only invoke the CLI can run
+`gira run start ... --dry-run --verify-local --json` against the isolated copy
+to obtain the binding with the same implementation.
+
 ## Non-Goals
 
 - no SQLite schema in this slice;

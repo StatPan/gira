@@ -8,6 +8,8 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+
+	"github.com/StatPan/gira/pkg/runbinding"
 )
 
 const RunCompleteReportSchemaVersion = "gira-run-complete-report/v1"
@@ -73,13 +75,30 @@ func BuildRunCompleteReport(input RunCompleteInput) (RunCompleteReport, error) {
 	if err != nil {
 		return RunCompleteReport{}, err
 	}
+	runsRoot, err := runbinding.ResolveTargetPath(filepath.Join(root, "runs"))
+	if err != nil {
+		return RunCompleteReport{}, fmt.Errorf("resolve runs root: %w", err)
+	}
 	runDir := filepath.Join(root, "runs", runID)
 	manifestPath := filepath.Join(runDir, "manifest.json")
 	resultPath := filepath.Join(runDir, "result.md")
+	physicalRunDir := filepath.Join(runsRoot, runID)
+	physicalManifestPath := filepath.Join(physicalRunDir, "manifest.json")
+	physicalResultPath := filepath.Join(physicalRunDir, "result.md")
 	// Manifests can be copied between state roots and carry absolute paths.
-	// Only write inside the run directory selected from this state root.
-	if filepath.Clean(manifest.ManifestPath) != manifestPath || filepath.Clean(manifest.ResultPath) != resultPath {
+	// Only write inside the run directory selected from this state root. A
+	// verified start records the physical runs directory (which may be the
+	// target of an unchanged runs symlink); earlier starts may have recorded
+	// the lexical runs path. Both address the selected runs directory.
+	matchesLexical := filepath.Clean(manifest.ManifestPath) == manifestPath && filepath.Clean(manifest.ResultPath) == resultPath
+	matchesPhysical := filepath.Clean(manifest.ManifestPath) == physicalManifestPath && filepath.Clean(manifest.ResultPath) == physicalResultPath
+	if !matchesLexical && !matchesPhysical {
 		return RunCompleteReport{}, fmt.Errorf("run %q paths do not belong to the selected state root; start the run in this state root", runID)
+	}
+	if matchesPhysical && !matchesLexical {
+		runDir = physicalRunDir
+		manifestPath = physicalManifestPath
+		resultPath = physicalResultPath
 	}
 	if len(input.Result) == 0 || strings.TrimSpace(string(input.Result)) == "" {
 		return RunCompleteReport{}, fmt.Errorf("run result is empty; record the reviewer output before completing the run")

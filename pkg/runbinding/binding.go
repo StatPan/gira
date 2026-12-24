@@ -87,6 +87,31 @@ func Capture(opts Options) (Binding, error) {
 	if err != nil {
 		return Binding{}, fmt.Errorf("resolve cwd: %w", err)
 	}
+	// Read instruction files before the final git and storage capture. If the
+	// instruction read is slow or blocked, any HEAD, tracked-file, or storage
+	// change made meanwhile is included in the returned binding and therefore
+	// caught by the preview comparison instead of being hidden behind an
+	// earlier snapshot.
+	names := opts.InstructionFileNames
+	if len(names) == 0 {
+		names = []string{"AGENTS.md"}
+	}
+	files := make([]FileBinding, 0, len(names)*2)
+	for _, source := range []struct {
+		name string
+		dir  string
+	}{
+		{name: "cwd", dir: cwd},
+		{name: "workdir", dir: workDir},
+	} {
+		for _, fileName := range names {
+			file, err := captureInstructionFile(source.name, source.dir, fileName)
+			if err != nil {
+				return Binding{}, err
+			}
+			files = append(files, file)
+		}
+	}
 	head, err := gitOutput(workDir, "rev-parse", "--verify", "HEAD")
 	if err != nil {
 		return Binding{}, fmt.Errorf("resolve workdir git HEAD: %w", err)
@@ -117,26 +142,6 @@ func Capture(opts Options) (Binding, error) {
 	runsDir, err := ResolveTargetPath(filepath.Join(stateRoot, "runs"))
 	if err != nil {
 		return Binding{}, fmt.Errorf("resolve runs directory: %w", err)
-	}
-	names := opts.InstructionFileNames
-	if len(names) == 0 {
-		names = []string{"AGENTS.md"}
-	}
-	files := make([]FileBinding, 0, len(names)*2)
-	for _, source := range []struct {
-		name string
-		dir  string
-	}{
-		{name: "cwd", dir: cwd},
-		{name: "workdir", dir: workDir},
-	} {
-		for _, fileName := range names {
-			file, err := captureInstructionFile(source.name, source.dir, fileName)
-			if err != nil {
-				return Binding{}, err
-			}
-			files = append(files, file)
-		}
 	}
 	binding := Binding{
 		SchemaVersion:     SchemaVersion,
@@ -195,10 +200,9 @@ func captureInstructionFile(source, dir, name string) (FileBinding, error) {
 }
 
 func trimGitOutputLine(data []byte) string {
-	line := string(data)
-	line = strings.TrimSuffix(line, "\n")
-	line = strings.TrimSuffix(line, "\r")
-	return line
+	// Strip only Git's single output terminator newline. Repository paths may
+	// legitimately end in whitespace, including a carriage return on Unix.
+	return strings.TrimSuffix(string(data), "\n")
 }
 
 // rejectHiddenIndexFlags fails closed on assume-unchanged and skip-worktree

@@ -285,3 +285,47 @@ func mustReadFile(t *testing.T, path string) []byte {
 	}
 	return data
 }
+
+func TestRunCompleteThroughUnchangedRunsSymlinkKeepsLexicalManifest(t *testing.T) {
+	stateRoot := t.TempDir()
+	target := t.TempDir()
+	if err := os.Symlink(target, filepath.Join(stateRoot, "runs")); err != nil {
+		t.Skipf("symlink unavailable: %v", err)
+	}
+	repo := RepoRef{Owner: "StatPan", Name: "gira"}
+	runID := "review-runs-symlink"
+	start, err := BuildRunStartReport(RunStartInput{
+		Repo:      repo,
+		Ticket:    46,
+		Role:      "reviewer",
+		RunID:     runID,
+		StateRoot: stateRoot,
+		WorkDir:   t.TempDir(),
+		Apply:     true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if start.Manifest.ManifestPath != filepath.Join(stateRoot, "runs", runID, "manifest.json") {
+		t.Fatalf("unverified start manifest path = %q, want lexical runs path", start.Manifest.ManifestPath)
+	}
+	completed, err := BuildRunCompleteReport(RunCompleteInput{
+		Repo:      repo,
+		Ticket:    46,
+		RunID:     runID,
+		StateRoot: stateRoot,
+		Result:    []byte("recommended_action: approve\n"),
+		Apply:     true,
+	})
+	if err != nil {
+		t.Fatalf("complete through unchanged runs symlink: %v", err)
+	}
+	want := filepath.Join(stateRoot, "runs", runID, "result.md")
+	if !completed.Applied || completed.ResultPath != want {
+		t.Fatalf("complete report = %+v, want result path %q", completed, want)
+	}
+	targetResult := filepath.Join(target, runID, "result.md")
+	if _, err := os.Stat(targetResult); err != nil {
+		t.Fatalf("result not written through runs symlink: %v", err)
+	}
+}

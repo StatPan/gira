@@ -297,6 +297,43 @@ func TestCaptureDetectsLocalChanges(t *testing.T) {
 		}
 	})
 
+	t.Run("trailing carriage-return repository path", func(t *testing.T) {
+		parent := t.TempDir()
+		plainRepo := filepath.Join(parent, "repo")
+		crRepo := filepath.Join(parent, "repo\r")
+		cwd := t.TempDir()
+		for _, repo := range []string{plainRepo, crRepo} {
+			if err := os.Mkdir(repo, 0o700); err != nil {
+				t.Skipf("repository path with carriage return unavailable: %v", err)
+			}
+			if err := os.WriteFile(filepath.Join(repo, "tracked.txt"), []byte("one\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			runTestGit(t, repo, "init", "-b", "main")
+			runTestGit(t, repo, "add", "tracked.txt")
+			runTestGit(t, repo, "commit", "-m", "initial")
+		}
+		stateRoot := filepath.Join(t.TempDir(), "state")
+		expected, err := Capture(Options{WorkDir: crRepo, Cwd: cwd, StateRoot: stateRoot, Prompt: []byte("prompt")})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if expected.WorkDirTopLevel != mustPhysical(t, crRepo) {
+			t.Fatalf("top level = %q, want trailing-CR repo %q", expected.WorkDirTopLevel, mustPhysical(t, crRepo))
+		}
+		if err := os.WriteFile(filepath.Join(crRepo, "tracked.txt"), []byte("two\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		current, err := Capture(Options{WorkDir: crRepo, Cwd: cwd, StateRoot: stateRoot, Prompt: []byte("prompt")})
+		if err != nil {
+			t.Fatal(err)
+		}
+		mismatches := Compare(expected, current, CompareOptions{})
+		if !hasMismatch(mismatches, "workdir_diff_sha256 preview=") {
+			t.Fatalf("tracked edit in trailing-CR repo not detected: %v", mismatches)
+		}
+	})
+
 	t.Run("assume unchanged and skip worktree flags fail closed", func(t *testing.T) {
 		repo, cwd := newBindingRepo(t)
 		stateRoot := filepath.Join(t.TempDir(), "state")

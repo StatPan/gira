@@ -270,3 +270,42 @@ func TestReadRunResult(t *testing.T) {
 		t.Fatalf("result = %q", result)
 	}
 }
+
+func TestEnsureVerifiedStorageDirsCreatesMissingAndRejectsSymlink(t *testing.T) {
+	base := t.TempDir()
+	stateRoot := filepath.Join(base, "state")
+	runsDir := filepath.Join(stateRoot, "runs")
+	if err := ensureVerifiedStorageDirs(stateRoot, runsDir); err != nil {
+		t.Fatalf("ensureVerifiedStorageDirs create: %v", err)
+	}
+	for _, dir := range []string{stateRoot, runsDir} {
+		info, err := os.Lstat(dir)
+		if err != nil {
+			t.Fatalf("lstat %s: %v", dir, err)
+		}
+		if !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
+			t.Fatalf("%s is not a physical directory: %v", dir, info.Mode())
+		}
+	}
+	callerDir := t.TempDir()
+	linkedRoot := filepath.Join(base, "linked-state")
+	if err := os.Symlink(callerDir, linkedRoot); err != nil {
+		t.Skipf("symlink unavailable: %v", err)
+	}
+	if err := ensureVerifiedStorageDirs(linkedRoot, filepath.Join(linkedRoot, "runs")); err == nil || !strings.Contains(err.Error(), "not a physical directory") {
+		t.Fatalf("symlinked state root error = %v, want physical directory refusal", err)
+	}
+	if _, err := os.Lstat(filepath.Join(callerDir, "runs")); !os.IsNotExist(err) {
+		t.Fatalf("symlink refusal created runs under caller target: %v", err)
+	}
+	stateRoot2 := filepath.Join(base, "state2")
+	if err := os.Mkdir(stateRoot2, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(callerDir, filepath.Join(stateRoot2, "runs")); err != nil {
+		t.Fatal(err)
+	}
+	if err := ensureVerifiedStorageDirs(stateRoot2, filepath.Join(stateRoot2, "runs")); err == nil || !strings.Contains(err.Error(), "not a physical directory") {
+		t.Fatalf("symlinked runs dir error = %v, want physical directory refusal", err)
+	}
+}

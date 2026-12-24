@@ -109,6 +109,42 @@ func TestRunStartVerifyLocalMatchExecutes(t *testing.T) {
 	}
 }
 
+func TestRunStartVerifyLocalCreatesMissingPhysicalStateRoot(t *testing.T) {
+	execCalls := installRunStartPreviewStubs(t, previewBinding())
+	workDir, _ := newVerifyLocalRepo(t)
+	stateRoot := filepath.Join(t.TempDir(), "missing-state")
+	previewPath, preview := previewVerifyLocal(t, stateRoot, workDir)
+	if preview.LocalBinding == nil {
+		t.Fatalf("preview missing local_binding")
+	}
+	code, stdout, stderr := applyVerifyLocal(t, stateRoot, workDir, previewPath, "--verify-local")
+	if code != 0 {
+		t.Fatalf("verified apply could not create missing state root: code=%d stderr=%s", code, stderr)
+	}
+	if len(*execCalls) != 1 {
+		t.Fatalf("exec calls = %d, want 1", len(*execCalls))
+	}
+	var applied gira.RunStartReport
+	if err := json.Unmarshal([]byte(stdout), &applied); err != nil {
+		t.Fatalf("decode apply: %v\n%s", err, stdout)
+	}
+	if applied.LocalBinding == nil {
+		t.Fatalf("applied report missing local_binding")
+	}
+	for _, dir := range []string{applied.LocalBinding.StateRoot, applied.LocalBinding.RunsDir} {
+		info, err := os.Lstat(dir)
+		if err != nil {
+			t.Fatalf("lstat %s: %v", dir, err)
+		}
+		if !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
+			t.Fatalf("%s is not a physical directory: %v", dir, info.Mode())
+		}
+	}
+	if _, err := os.Stat(applied.Manifest.ManifestPath); err != nil {
+		t.Fatalf("manifest not written under created state root: %v", err)
+	}
+}
+
 func TestRunStartVerifyLocalMismatchesRefuseWithoutWriteOrExec(t *testing.T) {
 	cases := []struct {
 		name         string
@@ -497,12 +533,10 @@ func TestRunStartVerifyLocalExistingRunsSymlinkRoundTrip(t *testing.T) {
 	if preview.LocalBinding.RunsDir != physicalTarget {
 		t.Fatalf("preview runs_dir = %q, want physical symlink target %q", preview.LocalBinding.RunsDir, physicalTarget)
 	}
-	code, stdout, stderr := applyVerifyLocal(t, stateRoot, workDir, previewPath, "--verify-local")
+	code, stdout, stderr := runStartPreviewTest(t, "run", "start", "1069", "--repo", "StatPan/gira", "--role", "reviewer",
+		"--state-root", stateRoot, "--workdir", workDir, "--from-preview", previewPath, "--apply", "--json", "--verify-local")
 	if code != 0 {
 		t.Fatalf("unchanged runs symlink round-trip failed: code=%d stderr=%s", code, stderr)
-	}
-	if len(*execCalls) != 1 {
-		t.Fatalf("exec calls = %d, want 1", len(*execCalls))
 	}
 	if _, err := os.Stat(filepath.Join(target, preview.Manifest.RunID, "manifest.json")); err != nil {
 		t.Fatalf("manifest was not written under the previewed physical runs target: %v", err)
@@ -513,6 +547,30 @@ func TestRunStartVerifyLocalExistingRunsSymlinkRoundTrip(t *testing.T) {
 	}
 	if applied.Manifest.RunID != preview.Manifest.RunID || applied.LocalBinding == nil || applied.LocalBinding.RunsDir != physicalTarget {
 		t.Fatalf("apply result = %+v", applied)
+	}
+	completed, err := gira.BuildRunCompleteReport(gira.RunCompleteInput{
+		Repo:      gira.RepoRef{Owner: "StatPan", Name: "gira"},
+		Ticket:    1069,
+		RunID:     preview.Manifest.RunID,
+		StateRoot: stateRoot,
+		Result:    []byte("review result through unchanged runs symlink\n"),
+		Apply:     true,
+	})
+	if err != nil {
+		t.Fatalf("complete verified run through unchanged runs symlink: %v", err)
+	}
+	wantResultPath := filepath.Join(physicalTarget, preview.Manifest.RunID, "result.md")
+	if !completed.Applied || completed.ResultPath != wantResultPath {
+		t.Fatalf("complete report = %+v, want result path %q", completed, wantResultPath)
+	}
+	if _, err := os.Stat(wantResultPath); err != nil {
+		t.Fatalf("result was not written under the previewed physical runs target: %v", err)
+	}
+	if strings.TrimSpace(stdout) == "" {
+		t.Fatalf("apply stdout unexpectedly empty")
+	}
+	if len(*execCalls) != 0 {
+		t.Fatalf("exec calls = %d, want 0", len(*execCalls))
 	}
 }
 

@@ -192,6 +192,11 @@ func BuildRunStartReport(input RunStartInput) (RunStartReport, error) {
 	if !isSafeRunID(runID) {
 		return RunStartReport{}, fmt.Errorf("run id must contain only letters, digits, dot, underscore, or dash")
 	}
+	if input.Apply && localBinding != nil {
+		if err := ensureVerifiedStorageDirs(localBinding.StateRoot, localBinding.RunsDir); err != nil {
+			return RunStartReport{}, fmt.Errorf("verify local storage: %v; nothing was written or executed", err)
+		}
+	}
 	if input.Apply {
 		allocatedRunID, err := allocateRunID(runsRoot, runID, input.Repo, input.Ticket, now, customRunID)
 		if err != nil {
@@ -537,6 +542,59 @@ func selectRunManifest(input RunSelectInput) (*RunManifest, []RunManifest, error
 		return &selected, matches, nil
 	}
 	return nil, matches, fmt.Errorf("select a run with --latest, --id, or --ticket")
+}
+
+func ensureVerifiedStorageDirs(stateRoot, runsDir string) error {
+	if !filepath.IsAbs(stateRoot) || !filepath.IsAbs(runsDir) {
+		return fmt.Errorf("verified storage paths must be absolute (state_root=%q runs_dir=%q)", stateRoot, runsDir)
+	}
+	if err := ensurePhysicalDir(stateRoot); err != nil {
+		return err
+	}
+	return ensurePhysicalDir(runsDir)
+}
+
+// ensurePhysicalDir creates missing path components one at a time and refuses
+// any symlink or non-directory component, so a symlink inserted after capture
+// cannot redirect run state writes to another directory.
+func ensurePhysicalDir(path string) error {
+	volume := filepath.VolumeName(path)
+	current := volume + string(os.PathSeparator)
+	if volume == "" {
+		current = string(os.PathSeparator)
+	}
+	for _, part := range strings.Split(path[len(volume):], string(os.PathSeparator)) {
+		if part == "" || part == "." {
+			continue
+		}
+		if part == ".." {
+			return fmt.Errorf("verified state path %q contains ..", path)
+		}
+		candidate := filepath.Join(current, part)
+		info, err := os.Lstat(candidate)
+		if err != nil {
+			if !os.IsNotExist(err) {
+				return fmt.Errorf("inspect verified state path %q: %w", candidate, err)
+			}
+			if err := os.Mkdir(candidate, 0o700); err != nil {
+				if !os.IsExist(err) {
+					return fmt.Errorf("create verified state directory %q: %w", candidate, err)
+				}
+				info, err = os.Lstat(candidate)
+				if err != nil {
+					return fmt.Errorf("inspect verified state path %q: %w", candidate, err)
+				}
+			} else {
+				current = candidate
+				continue
+			}
+		}
+		if info.Mode()&os.ModeSymlink != 0 || !info.IsDir() {
+			return fmt.Errorf("verified state path %q is not a physical directory", candidate)
+		}
+		current = candidate
+	}
+	return nil
 }
 
 func expandRunStateRootPath(path string) string {

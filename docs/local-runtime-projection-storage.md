@@ -152,10 +152,16 @@ repository top level with config-independent options and ignores inherited
 skip-worktree index flags fail closed because git diff can hide their edits.
 State-root paths are resolved physically before lexical normalization,
 including after `~` expansion, so symlink retargeting, a missing component
-before `..`, and a state-root or runs retarget are rejected. An unchanged
-existing runs symlink is valid because the binding records its physical
-target, and allocation and manifest paths use that verified physical runs
-directory rather than re-resolving the symlink. A preview without
+before `..`, and a state-root or runs retarget are rejected. Instruction files
+are read before the git and storage snapshots, so a HEAD, tracked-file, or
+storage change made while an instruction read is blocked is included in the
+captured binding and fails the comparison instead of being hidden. Allocation
+and manifest paths use the verified physical runs directory rather than
+re-resolving the symlink; storage directories are checked component by
+component before allocation and symlinks inserted in a previously missing
+path are refused. An unchanged existing runs symlink is valid because the
+binding records its physical target, and a verified run started through that
+symlink can be completed through the same state root. A preview without
 `local_binding` keeps the earlier remote-binding behavior.
 
 External copy checks can reuse the same logic by importing

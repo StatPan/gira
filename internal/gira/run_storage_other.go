@@ -143,6 +143,22 @@ func (d *anchoredDir) rejectSymlink(name string) error {
 	return nil
 }
 
+func lockRunDirectoryPath(path string) (func(), error) {
+	lockPath := filepath.Join(path, ".gira-run.lock")
+	file, err := os.OpenFile(lockPath, os.O_RDWR|os.O_CREATE, 0o600)
+	if err != nil {
+		return nil, fmt.Errorf("open run directory lock: %w", err)
+	}
+	if err := lockRunDirectoryFile(file); err != nil {
+		_ = file.Close()
+		return nil, fmt.Errorf("lock run directory: %w", err)
+	}
+	return func() {
+		unlockRunDirectoryFile(file)
+		_ = file.Close()
+	}, nil
+}
+
 func (d *anchoredDir) lock() (func(), error) {
 	if err := d.checkRoot(); err != nil {
 		return nil, err

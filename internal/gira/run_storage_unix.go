@@ -142,6 +142,37 @@ func (d *anchoredDir) close() error {
 	return err
 }
 
+func lockRunDirectoryPath(path string) (func(), error) {
+	dir, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	info, err := dir.Stat()
+	if err != nil {
+		_ = dir.Close()
+		return nil, err
+	}
+	if !info.IsDir() {
+		_ = dir.Close()
+		return nil, fmt.Errorf("run directory lock path %q is not a directory", path)
+	}
+	fd := int(dir.Fd())
+	for {
+		err = unix.Flock(fd, unix.LOCK_EX)
+		if !errors.Is(err, unix.EINTR) {
+			break
+		}
+	}
+	if err != nil {
+		_ = dir.Close()
+		return nil, err
+	}
+	return func() {
+		_ = unix.Flock(fd, unix.LOCK_UN)
+		_ = dir.Close()
+	}, nil
+}
+
 func (d *anchoredDir) lock() (func(), error) {
 	fd, err := d.dirFD()
 	if err != nil {

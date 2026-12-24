@@ -209,8 +209,8 @@ func BuildRunCompleteReport(input RunCompleteInput) (RunCompleteReport, error) {
 	// Reconcile launcher state before accepting a new result. A run whose
 	// launcher already wrote result.md is complete even if its manifest still
 	// says running; run status uses the same rule.
-	refreshed, _, err := refreshRunManifest(manifest, now, func(m RunManifest) (bool, bool, string, string, error) {
-		return inspectRunResultInDir(m, runDirHandle)
+	refreshed, _, err := refreshRunManifest(manifest, now, func(m RunManifest, requireSeal bool) (bool, bool, string, string, error) {
+		return inspectRunResultInDir(m, runDirHandle, requireSeal)
 	})
 	if err != nil {
 		return RunCompleteReport{}, err

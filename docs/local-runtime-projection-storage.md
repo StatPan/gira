@@ -192,7 +192,10 @@ during the final direct scan or between the persisted metadata and consistency
 scans, or a tracked or index-only edit during the last instruction scan cannot
 return a stale binding. Final pointer checks re-resolve the original workdir
 expression, not only the resolved physical path, so retargeting a workdir
-symlink during capture fails closed.
+symlink during capture fails closed. The CLI preserves the original workdir
+expression through preview validation and passes it to the pre-write capture,
+so retargeting a CLI workdir symlink during capture cannot slip past using an
+already-resolved physical path.
 Uninitialized submodules keep their gitlink entry without failing the binding;
 the persisted binding digest includes tracked worktree metadata and
 initialized submodule HEADs but excludes raw main and submodule index
@@ -224,10 +227,12 @@ during validation or after startup is not removed. After the executor exits,
 the supervisor removes an empty result reservation by the same quarantine
 check; for a nonempty result it syncs the reserved descriptor and writes a
 hidden result seal containing the result inode identity, size, and SHA-256 in
-the run directory. Status refresh, collection, receipts, and completion verify
-that seal before accepting the result, so a same-inode rewrite after supervisor
-exit and before the first refresh is rejected instead of becoming the
-authoritative verdict. Verified prompt intake reads and checks the prompt digest once, then
+the run directory. Verified executor manifests mark the running manifest as requiring a
+supervisor seal; status refresh, collection, receipts, and completion verify
+that seal before accepting a nonempty result once the executor has exited, and
+a missing seal fails closed rather than accepting an unsealed same-inode
+rewrite. A same-inode rewrite after supervisor exit and before the first
+refresh is therefore rejected instead of becoming the authoritative verdict. Verified prompt intake reads and checks the prompt digest once, then
 serves the executor from a private unlinked snapshot descriptor so rewriting
 the prompt inode after verification cannot change stdin. Verified event and
 stderr logs are created exclusively and retained as descriptors so pre-existing
@@ -258,11 +263,16 @@ of silently skipping candidates. It normalizes
 the selected manifest's paths to the selected physical run directory rather
 than trusting stored absolute paths. Status refresh, result collection, and
 receipt generation keep that handle open and verify the path still names the
-pinned directory, so renaming a run directory or deleting and recreating it at
-the same path (even with inode reuse) is rejected; status refresh rereads the
-persisted manifest under a directory lock and checks repo, ticket, and run ID
-before writing, completion, receipt persistence, and the launcher transition
-take the same lock, and collection refuses an empty result reservation.
+pinned directory, and status refresh verifies it again after acquiring the
+directory lock, so renaming a run directory or deleting and recreating it at
+the same path (even with inode reuse or during lock contention) is rejected;
+status refresh rereads the persisted manifest under a directory lock and
+checks repo, ticket, and run ID before writing, completion, receipt
+persistence, and the launcher transition take the same lock, and collection
+refuses an empty result reservation. Ordinary non-verified manifests lock the
+run directory path for the launcher transition, and the launcher reloads the
+persisted manifest under that lock so a concurrently completed run is refused
+instead of overwritten with stale prepared state.
 Completion rechecks after acquiring the lock that the held run-directory handle
 still matches its physical pathname and that the accepted manifest path still
 resolves there. Receipt generation persists a refreshed completion identity and
@@ -282,7 +292,10 @@ and completion refuse a result pathname whose identity or persisted digest
 differs, so replacement regular files or same-inode rewrites cannot be
 consumed. Refresh checks executor liveness before inspecting the result, keeps
 partial nonempty output in running state while the process lives, and records
-the final digest and a missing result identity only after exit. Completion creates the result
+the final digest and a missing result identity only after exit. Already
+completed legacy manifests without identity or digest are also inspected so a
+receipt or status transition establishes and persists those ownership fields
+instead of allowing repeated receipts to consume different rewritten verdicts. Completion creates the result
 exclusively, records its identity and digest, syncs and closes it before
 publishing, keeps a guard descriptor open over the same inode, checks the
 guard content digest before revalidating the directory entry, repeats both

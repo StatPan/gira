@@ -104,7 +104,17 @@ Added:
   accepts verified physical runs paths, current lexical paths, or legacy
   lexical state-root paths whose symlinks still resolve to the selected state
   root. The same capture/compare logic is exposed in `pkg/runbinding` for
-  external copy checks.
+  external copy checks. The launcher preserves the original workdir expression
+  so revalidation after acquiring the transition lock resolves that expression
+  again instead of trusting the already-resolved path. Verified launches mark
+  the running manifest so results written without the supervisor seal are
+  refused once the executor exits; refresh fills missing result identity and
+  digest for legacy completed manifests so receipts and status consumers pin
+  the established baseline, and receipt generation persists that refresh under
+  the run lock. Ordinary non-verified launches also take a run-directory lock,
+  reload the manifest, and refuse runs completed concurrently before starting,
+  and status refresh revalidates the selected run-directory handle and path
+  after acquiring the lock so a renamed or replaced directory fails closed.
 
 Changed:
 

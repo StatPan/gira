@@ -812,3 +812,47 @@ func TestBuildReviewReceiptPersistsCompletionBeforePosting(t *testing.T) {
 		t.Fatalf("posted receipts = %d, want 1", len(runner.posts))
 	}
 }
+
+func TestBuildReviewReceiptEstablishesLegacyCompletedIdentity(t *testing.T) {
+	stateRoot := t.TempDir()
+	runID := "review-legacy-completed"
+	manifest := writeReviewerRunFixture(t, stateRoot, runID, "reviewer", "```json\n{\"recommended_action\":\"approve\"}\n```\n")
+	headSHA := strings.Repeat("a", 40)
+	baseSHA := strings.Repeat("b", 40)
+	status := reviewReceiptTestStatus(headSHA, baseSHA)
+	runner := &reviewReceiptTestRunner{login: "review-bot"}
+	input := ReviewReceiptInput{
+		Repo:              RepoRef{Owner: "StatPan", Name: "gira"},
+		Ticket:            7,
+		RunID:             runID,
+		StateRoot:         stateRoot,
+		ImplementerID:     "implementer-run",
+		ImplementerRunRef: "worker://implementer-run",
+		Apply:             true,
+	}
+	if _, err := BuildReviewReceiptReport(input, &status, runner); err != nil {
+		t.Fatalf("legacy completed receipt apply: %v", err)
+	}
+	storedBytes, err := os.ReadFile(manifest.ManifestPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var stored RunManifest
+	if err := json.Unmarshal(storedBytes, &stored); err != nil {
+		t.Fatal(err)
+	}
+	if stored.Status != "completed" || stored.ResultIdentity == "" || stored.ResultSHA256 == "" {
+		t.Fatalf("legacy completed receipt did not establish ownership: %+v", stored)
+	}
+	if err := os.WriteFile(manifest.ResultPath, []byte("```json\n{\"recommended_action\":\"request_changes\"}\n```\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	input.Apply = false
+	input.DryRun = true
+	if _, err := BuildReviewReceiptReport(input, &status, runner); err == nil {
+		t.Fatal("rewritten legacy result was accepted for a second receipt")
+	}
+	if len(runner.posts) != 1 {
+		t.Fatalf("posted receipts = %d, want 1", len(runner.posts))
+	}
+}

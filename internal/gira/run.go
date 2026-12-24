@@ -23,53 +23,55 @@ const (
 )
 
 type RunManifest struct {
-	SchemaVersion  string   `json:"schema_version"`
-	RunID          string   `json:"run_id"`
-	Name           string   `json:"name,omitempty"`
-	Repo           string   `json:"repo"`
-	Ticket         int      `json:"ticket,omitempty"`
-	Role           string   `json:"role,omitempty"`
-	Profile        string   `json:"profile,omitempty"`
-	Executor       string   `json:"executor"`
-	Status         string   `json:"status"`
-	StartedAt      string   `json:"started_at"`
-	FinishedAt     string   `json:"finished_at,omitempty"`
-	WorkDir        string   `json:"work_dir,omitempty"`
-	ManifestPath   string   `json:"manifest_path,omitempty"`
-	PromptPath     string   `json:"prompt_path,omitempty"`
-	EventLogPath   string   `json:"event_log_path,omitempty"`
-	StderrLogPath  string   `json:"stderr_log_path,omitempty"`
-	ResultPath     string   `json:"result_path,omitempty"`
-	PullRequest    int      `json:"pull_request,omitempty"`
-	HeadSHA        string   `json:"head_sha,omitempty"`
-	BaseRef        string   `json:"base_ref,omitempty"`
-	BaseSHA        string   `json:"base_sha,omitempty"`
-	Command        []string `json:"command,omitempty"`
-	CommandSummary string   `json:"command_summary,omitempty"`
-	PID            int      `json:"pid,omitempty"`
-	LastObservedAt string   `json:"last_observed_at,omitempty"`
-	PublicSafe     bool     `json:"public_safe"`
-	PrivateStorage bool     `json:"private_storage"`
-	SafeSummary    string   `json:"safe_summary,omitempty"`
-	ResultIdentity string   `json:"result_identity,omitempty"`
-	ResultSHA256   string   `json:"result_sha256,omitempty"`
-	storage        *runStorageAnchor
-	runDirInfo     os.FileInfo
-	runDir         *anchoredDir
+	SchemaVersion      string   `json:"schema_version"`
+	RunID              string   `json:"run_id"`
+	Name               string   `json:"name,omitempty"`
+	Repo               string   `json:"repo"`
+	Ticket             int      `json:"ticket,omitempty"`
+	Role               string   `json:"role,omitempty"`
+	Profile            string   `json:"profile,omitempty"`
+	Executor           string   `json:"executor"`
+	Status             string   `json:"status"`
+	StartedAt          string   `json:"started_at"`
+	FinishedAt         string   `json:"finished_at,omitempty"`
+	WorkDir            string   `json:"work_dir,omitempty"`
+	ManifestPath       string   `json:"manifest_path,omitempty"`
+	PromptPath         string   `json:"prompt_path,omitempty"`
+	EventLogPath       string   `json:"event_log_path,omitempty"`
+	StderrLogPath      string   `json:"stderr_log_path,omitempty"`
+	ResultPath         string   `json:"result_path,omitempty"`
+	PullRequest        int      `json:"pull_request,omitempty"`
+	HeadSHA            string   `json:"head_sha,omitempty"`
+	BaseRef            string   `json:"base_ref,omitempty"`
+	BaseSHA            string   `json:"base_sha,omitempty"`
+	Command            []string `json:"command,omitempty"`
+	CommandSummary     string   `json:"command_summary,omitempty"`
+	PID                int      `json:"pid,omitempty"`
+	LastObservedAt     string   `json:"last_observed_at,omitempty"`
+	PublicSafe         bool     `json:"public_safe"`
+	PrivateStorage     bool     `json:"private_storage"`
+	SafeSummary        string   `json:"safe_summary,omitempty"`
+	ResultIdentity     string   `json:"result_identity,omitempty"`
+	ResultSHA256       string   `json:"result_sha256,omitempty"`
+	ResultSealRequired bool     `json:"result_seal_required,omitempty"`
+	storage            *runStorageAnchor
+	runDirInfo         os.FileInfo
+	runDir             *anchoredDir
 }
 
 type RunStartInput struct {
-	Repo      RepoRef
-	Ticket    int
-	Role      string
-	Profile   string
-	Name      string
-	StateRoot string
-	WorkDir   string
-	Prompt    []byte
-	DryRun    bool
-	Apply     bool
-	Exec      bool
+	Repo              RepoRef
+	Ticket            int
+	Role              string
+	Profile           string
+	Name              string
+	StateRoot         string
+	WorkDir           string
+	WorkDirExpression string
+	Prompt            []byte
+	DryRun            bool
+	Apply             bool
+	Exec              bool
 	// ExecRequested carries CLI --exec intent into preflight without marking
 	// the initial manifest status as running.
 	ExecRequested bool
@@ -159,6 +161,10 @@ func BuildRunStartReport(input RunStartInput) (RunStartReport, error) {
 	if input.DryRun && input.ExpectedLocalBinding != nil {
 		return RunStartReport{}, fmt.Errorf("local binding verification requires --apply")
 	}
+	captureWorkDir := input.WorkDir
+	if strings.TrimSpace(input.WorkDirExpression) != "" {
+		captureWorkDir = input.WorkDirExpression
+	}
 	if input.Apply && (input.VerifyLocal || input.ExpectedLocalBinding != nil) {
 		if input.ExpectedLocalBinding == nil {
 			return RunStartReport{}, fmt.Errorf("--verify-local requires a preview with local_binding; re-run the preview with --verify-local")
@@ -166,12 +172,12 @@ func BuildRunStartReport(input RunStartInput) (RunStartReport, error) {
 		if err := runbinding.Validate(*input.ExpectedLocalBinding); err != nil {
 			return RunStartReport{}, fmt.Errorf("invalid preview local_binding: %w", err)
 		}
-		// Capture resolves the original state-root expression again after the
-		// final lookup, so retargeting a state-root symlink while capture is
-		// reading instructions is compared rather than masked by an earlier
-		// resolution.
+		// Capture resolves the original state-root and workdir expressions
+		// again after the final lookup, so retargeting either symlink while
+		// capture is reading instructions is compared rather than masked by an
+		// earlier resolution.
 		current, err := runbinding.Capture(runbinding.Options{
-			WorkDir:   input.WorkDir,
+			WorkDir:   captureWorkDir,
 			StateRoot: stateRootExpr,
 			Prompt:    input.Prompt,
 		})
@@ -185,7 +191,7 @@ func BuildRunStartReport(input RunStartInput) (RunStartReport, error) {
 	}
 	if input.DryRun && input.VerifyLocal {
 		current, err := runbinding.Capture(runbinding.Options{
-			WorkDir:   input.WorkDir,
+			WorkDir:   captureWorkDir,
 			StateRoot: stateRootExpr,
 			Prompt:    input.Prompt,
 		})
@@ -403,35 +409,49 @@ func WriteRunManifest(manifest RunManifest) error {
 	return nil
 }
 
-// LockRunManifest locks the verified run directory for a manifest state
-// transition. Non-verified manifests return a no-op unlock.
+// LockRunManifest locks the run directory for a manifest state transition.
+// Verified manifests use the anchored handle; ordinary manifests lock the
+// directory path so launchers serialize with completion and status updates.
 func LockRunManifest(manifest RunManifest) (func(), error) {
-	if manifest.storage == nil || manifest.storage.dir == nil {
-		return func() {}, nil
+	if manifest.storage != nil && manifest.storage.dir != nil {
+		return manifest.storage.dir.lock()
 	}
-	return manifest.storage.dir.lock()
+	if strings.TrimSpace(manifest.ManifestPath) == "" {
+		return nil, fmt.Errorf("run manifest path is required for locking")
+	}
+	return lockRunDirectoryPath(filepath.Dir(manifest.ManifestPath))
 }
 
-// ReloadLockedRunManifest reads the persisted manifest from the verified
-// anchored run directory while the caller holds LockRunManifest.
+// ReloadLockedRunManifest reads the persisted manifest while the caller holds
+// LockRunManifest and verifies its run identity against the in-memory copy.
 func ReloadLockedRunManifest(manifest RunManifest) (RunManifest, error) {
-	if manifest.storage == nil || manifest.storage.dir == nil {
-		return manifest, nil
-	}
-	if err := manifest.storage.verifyPath(); err != nil {
-		return RunManifest{}, err
-	}
-	file, err := manifest.storage.dir.openRead("manifest.json")
-	if err != nil {
-		return RunManifest{}, fmt.Errorf("open persisted run manifest: %w", err)
-	}
-	data, readErr := io.ReadAll(file)
-	closeErr := file.Close()
-	if readErr != nil {
-		return RunManifest{}, fmt.Errorf("read persisted run manifest: %w", readErr)
-	}
-	if closeErr != nil {
-		return RunManifest{}, fmt.Errorf("close persisted run manifest: %w", closeErr)
+	var data []byte
+	if manifest.storage != nil && manifest.storage.dir != nil {
+		if err := manifest.storage.verifyPath(); err != nil {
+			return RunManifest{}, err
+		}
+		file, err := manifest.storage.dir.openRead("manifest.json")
+		if err != nil {
+			return RunManifest{}, fmt.Errorf("open persisted run manifest: %w", err)
+		}
+		readData, readErr := io.ReadAll(file)
+		closeErr := file.Close()
+		if readErr != nil {
+			return RunManifest{}, fmt.Errorf("read persisted run manifest: %w", readErr)
+		}
+		if closeErr != nil {
+			return RunManifest{}, fmt.Errorf("close persisted run manifest: %w", closeErr)
+		}
+		data = readData
+	} else {
+		if strings.TrimSpace(manifest.ManifestPath) == "" {
+			return RunManifest{}, fmt.Errorf("run manifest path is required for reload")
+		}
+		readData, err := os.ReadFile(manifest.ManifestPath)
+		if err != nil {
+			return RunManifest{}, fmt.Errorf("read persisted run manifest: %w", err)
+		}
+		data = readData
 	}
 	var current RunManifest
 	if err := json.Unmarshal(data, &current); err != nil {
@@ -446,6 +466,9 @@ func ReloadLockedRunManifest(manifest RunManifest) (RunManifest, error) {
 	if manifest.Ticket > 0 && current.Ticket != manifest.Ticket {
 		return RunManifest{}, fmt.Errorf("persisted run manifest ticket #%d does not match #%d", current.Ticket, manifest.Ticket)
 	}
+	current.storage = manifest.storage
+	current.runDir = manifest.runDir
+	current.runDirInfo = manifest.runDirInfo
 	return current, nil
 }
 
@@ -508,11 +531,15 @@ func BuildRunStatusReport(input RunSelectInput) (RunStatusReport, error) {
 func refreshAndPersistSelectedRunManifest(manifest RunManifest, now time.Time) (RunManifest, error) {
 	var refreshed RunManifest
 	err := withRunDir(manifest, func(runDir *anchoredDir) error {
+		afterSelectedRunVerifyBeforeLock()
 		unlock, err := runDir.lock()
 		if err != nil {
 			return fmt.Errorf("lock selected run directory: %w", err)
 		}
 		defer unlock()
+		if err := verifySelectedRunPath(manifest); err != nil {
+			return fmt.Errorf("selected run directory changed while waiting for lock: %w", err)
+		}
 		manifestFile, err := runDir.openRead("manifest.json")
 		if err != nil {
 			return fmt.Errorf("open selected run manifest: %w", err)
@@ -565,22 +592,23 @@ func refreshAndPersistSelectedRunManifest(manifest RunManifest, now time.Time) (
 
 // Test hooks used by package tests to simulate result/liveness races.
 var (
-	runProcessRunning      = processRunning
-	afterRunResultInspect  = func() {}
-	afterSelectOpenRunsDir = func() {}
+	runProcessRunning                = processRunning
+	afterRunResultInspect            = func() {}
+	afterSelectOpenRunsDir           = func() {}
+	afterSelectedRunVerifyBeforeLock = func() {}
 )
 
 func RefreshRunManifest(manifest RunManifest, now time.Time) (RunManifest, bool, error) {
 	return refreshRunManifest(manifest, now, inspectRunResult)
 }
 
-func refreshRunManifest(manifest RunManifest, now time.Time, inspect func(RunManifest) (bool, bool, string, string, error)) (RunManifest, bool, error) {
+func refreshRunManifest(manifest RunManifest, now time.Time, inspect func(RunManifest, bool) (bool, bool, string, string, error)) (RunManifest, bool, error) {
 	if now.IsZero() {
 		now = time.Now().UTC()
 	}
 	if manifest.Status != "running" {
-		if manifest.Status == "completed" && (manifest.ResultIdentity != "" || manifest.ResultSHA256 != "") {
-			exists, hasContent, digest, identity, err := inspect(manifest)
+		if manifest.Status == "completed" {
+			exists, hasContent, digest, identity, err := inspect(manifest, manifest.ResultSealRequired)
 			if err != nil {
 				return manifest, false, fmt.Errorf("verify completed run result: %w", err)
 			}
@@ -590,17 +618,23 @@ func refreshRunManifest(manifest RunManifest, now time.Time, inspect func(RunMan
 			if manifest.ResultSHA256 != "" && digest != manifest.ResultSHA256 {
 				return manifest, false, fmt.Errorf("completed run result changed after completion")
 			}
+			changed := false
 			if manifest.ResultIdentity == "" && identity != "" {
 				manifest.ResultIdentity = identity
-				return manifest, true, nil
+				changed = true
 			}
+			if manifest.ResultSHA256 == "" {
+				manifest.ResultSHA256 = digest
+				changed = true
+			}
+			return manifest, changed, nil
 		}
 		return manifest, false, nil
 	}
 	refreshed := manifest
 	refreshed.LastObservedAt = now.Format(time.RFC3339)
 	processAlive := manifest.PID > 0 && runProcessRunning(manifest.PID)
-	exists, hasContent, digest, identity, err := inspect(manifest)
+	exists, hasContent, digest, identity, err := inspect(manifest, manifest.ResultSealRequired && !processAlive)
 	afterRunResultInspect()
 	if err != nil {
 		return manifest, false, fmt.Errorf("verify running run result: %w", err)
@@ -847,6 +881,9 @@ func readRunResultBytes(manifest RunManifest) ([]byte, error) {
 		if err != nil {
 			return fmt.Errorf("read run result seal: %w", err)
 		}
+		if seal == nil && manifest.ResultSealRequired {
+			return fmt.Errorf("verified executor result is missing supervisor seal")
+		}
 		if err := verifyRunResultSeal(seal, identity, info.Size(), sha256HexBytes(readData)); err != nil {
 			return err
 		}
@@ -862,7 +899,7 @@ func readRunResultBytes(manifest RunManifest) ([]byte, error) {
 	return data, nil
 }
 
-func inspectRunResultInDir(manifest RunManifest, runDir *anchoredDir) (bool, bool, string, string, error) {
+func inspectRunResultInDir(manifest RunManifest, runDir *anchoredDir, requireSeal bool) (bool, bool, string, string, error) {
 	seal, sealErr := readRunResultSeal(runDir)
 	if sealErr != nil {
 		return false, false, "", "", fmt.Errorf("read run result seal: %w", sealErr)
@@ -896,18 +933,21 @@ func inspectRunResultInDir(manifest RunManifest, runDir *anchoredDir) (bool, boo
 		return false, false, "", "", closeErr
 	}
 	digest := sha256HexBytes(data)
+	if seal == nil && requireSeal && info.Size() > 0 {
+		return false, false, "", "", fmt.Errorf("verified executor result is missing supervisor seal")
+	}
 	if err := verifyRunResultSeal(seal, identity, info.Size(), digest); err != nil {
 		return false, false, "", "", err
 	}
 	return true, len(strings.TrimSpace(string(data))) > 0, digest, identity, nil
 }
 
-func inspectRunResult(manifest RunManifest) (bool, bool, string, string, error) {
+func inspectRunResult(manifest RunManifest, requireSeal bool) (bool, bool, string, string, error) {
 	var exists, hasContent bool
 	var digest, identity string
 	err := withRunDir(manifest, func(runDir *anchoredDir) error {
 		var inspectErr error
-		exists, hasContent, digest, identity, inspectErr = inspectRunResultInDir(manifest, runDir)
+		exists, hasContent, digest, identity, inspectErr = inspectRunResultInDir(manifest, runDir, requireSeal)
 		return inspectErr
 	})
 	if err != nil {

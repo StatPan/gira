@@ -4820,21 +4820,22 @@ func runRunStart(args []string, stdout io.Writer, stderr io.Writer) int {
 	prompt = append(prompt, '\n')
 	promptSummary := gira.SummarizeTicketHandoffPrompt(handoff)
 	runInput := gira.RunStartInput{
-		Repo:          repo,
-		Ticket:        *ticket,
-		Role:          *role,
-		Profile:       *profile,
-		Name:          *name,
-		RunID:         *runID,
-		StateRoot:     *stateRoot,
-		WorkDir:       *workDir,
-		Prompt:        prompt,
-		DryRun:        *dryRun,
-		Apply:         *apply,
-		ExecRequested: *execRun,
-		VerifyLocal:   *verifyLocal,
-		SafeSummary:   fmt.Sprintf("local Codex run for %s#%d role=%s", repo.FullName(), *ticket, strings.TrimSpace(*role)),
-		PromptSummary: &promptSummary,
+		Repo:              repo,
+		Ticket:            *ticket,
+		Role:              *role,
+		Profile:           *profile,
+		Name:              *name,
+		RunID:             *runID,
+		StateRoot:         *stateRoot,
+		WorkDir:           *workDir,
+		WorkDirExpression: *workDir,
+		Prompt:            prompt,
+		DryRun:            *dryRun,
+		Apply:             *apply,
+		ExecRequested:     *execRun,
+		VerifyLocal:       *verifyLocal,
+		SafeSummary:       fmt.Sprintf("local Codex run for %s#%d role=%s", repo.FullName(), *ticket, strings.TrimSpace(*role)),
+		PromptSummary:     &promptSummary,
 	}
 	if fromPreviewSet && previewReport.LocalBinding != nil {
 		runInput.ExpectedLocalBinding = previewReport.LocalBinding
@@ -4869,6 +4870,7 @@ func runRunStart(args []string, stdout io.Writer, stderr io.Writer) int {
 		}
 		runInput.WorkDir = resolvedWorkDir
 	}
+	beforeRunStartBuild()
 	report, err := gira.BuildRunStartReport(runInput)
 	if err != nil {
 		fmt.Fprintf(stderr, "%v\n", err)
@@ -4906,6 +4908,7 @@ func runRunStart(args []string, stdout io.Writer, stderr io.Writer) int {
 		publishStarted := func(pid int, started gira.RunManifest) error {
 			started.Status = "running"
 			started.PID = pid
+			started.ResultSealRequired = gira.HasVerifiedRunStorage(started)
 			started.FillStoredResultIdentity()
 			if err := writeRunningRunManifest(started); err != nil {
 				return err
@@ -5223,6 +5226,8 @@ type runProcessPublisher func(pid int, manifest gira.RunManifest) error
 var startRunProcess func(gira.RunManifest, runProcessPublisher) (int, error) = startRunProcessImpl
 
 var beforeRunStartTransitionLock = func() {}
+
+var beforeRunStartBuild = func() {}
 
 var writeRunningRunManifest = func(manifest gira.RunManifest) error {
 	return gira.WriteRunManifest(manifest)

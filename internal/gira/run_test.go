@@ -902,3 +902,94 @@ func TestRunSelectionUsesPinnedRunsHandleWhenPathReplaced(t *testing.T) {
 		t.Fatal("selection accepted runs root replaced after opening its handle")
 	}
 }
+
+func TestRefreshRunManifestRequiresSupervisorSealForVerifiedExecutor(t *testing.T) {
+	stateRoot := t.TempDir()
+	start, err := BuildRunStartReport(RunStartInput{
+		Repo:      RepoRef{Owner: "StatPan", Name: "gira"},
+		Ticket:    1071,
+		RunID:     "missing-seal-run",
+		StateRoot: stateRoot,
+		WorkDir:   t.TempDir(),
+		Apply:     true,
+		Exec:      true,
+		PID:       999999,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(start.Manifest.ResultPath, []byte("unsealed verdict\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	manifest := start.Manifest
+	manifest.ResultSealRequired = true
+	if refreshed, _, err := RefreshRunManifest(manifest, time.Now().UTC()); err == nil || refreshed.Status == "completed" || !strings.Contains(err.Error(), "missing supervisor seal") {
+		t.Fatalf("unsealed verified result refresh = status %q err %v, want seal requirement refusal", refreshed.Status, err)
+	}
+	if result, err := ReadRunResult(manifest); err == nil || !strings.Contains(err.Error(), "missing supervisor seal") {
+		t.Fatalf("unsealed verified result read = %q err %v, want seal requirement refusal", result, err)
+	}
+}
+
+func TestRefreshLegacyCompletedManifestEstablishesIdentityAndDigest(t *testing.T) {
+	stateRoot := t.TempDir()
+	start, err := BuildRunStartReport(RunStartInput{
+		Repo:      RepoRef{Owner: "StatPan", Name: "gira"},
+		Ticket:    1071,
+		RunID:     "legacy-completed-run",
+		StateRoot: stateRoot,
+		WorkDir:   t.TempDir(),
+		Apply:     true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(start.Manifest.ResultPath, []byte("legacy verdict\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	manifest := start.Manifest
+	manifest.Status = "completed"
+	refreshed, changed, err := RefreshRunManifest(manifest, time.Now().UTC())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !changed || refreshed.ResultIdentity == "" || refreshed.ResultSHA256 != sha256HexBytes([]byte("legacy verdict\n")) {
+		t.Fatalf("legacy completed refresh = %+v changed=%v, want identity and digest established", refreshed, changed)
+	}
+}
+
+func TestStatusRefreshRejectsReplacedSelectedDirectoryAfterLock(t *testing.T) {
+	stateRoot := t.TempDir()
+	start, err := BuildRunStartReport(RunStartInput{
+		Repo:      RepoRef{Owner: "StatPan", Name: "gira"},
+		Ticket:    1071,
+		RunID:     "status-lock-replace",
+		StateRoot: stateRoot,
+		WorkDir:   t.TempDir(),
+		Apply:     true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	selected, _, err := selectRunManifest(RunSelectInput{RunID: start.Manifest.RunID, StateRoot: stateRoot})
+	if err != nil || selected == nil {
+		t.Fatalf("selectRunManifest: %v %+v", err, selected)
+	}
+	defer selected.CloseSelectedRun()
+	runDir := filepath.Dir(selected.ManifestPath)
+	movedDir := runDir + "-moved"
+	oldHook := afterSelectedRunVerifyBeforeLock
+	t.Cleanup(func() { afterSelectedRunVerifyBeforeLock = oldHook })
+	afterSelectedRunVerifyBeforeLock = func() {
+		afterSelectedRunVerifyBeforeLock = func() {}
+		if err := os.Rename(runDir, movedDir); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.MkdirAll(runDir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if refreshed, err := refreshAndPersistSelectedRunManifest(*selected, time.Now().UTC()); err == nil {
+		t.Fatalf("status refresh returned detached manifest after path replacement: %+v", refreshed)
+	}
+}

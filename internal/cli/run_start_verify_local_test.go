@@ -978,3 +978,87 @@ func TestRunStartVerifyLocalPublishFailureStopsExecutor(t *testing.T) {
 		t.Fatalf("failed publication left result reservation: %v", err)
 	}
 }
+
+func TestRunStartVerifyLocalWorkdirSymlinkRetargetBeforeCaptureRefuses(t *testing.T) {
+	if !gira.VerifiedExecutorSupported() {
+		t.Skip("verified executor requires /proc fd path support")
+	}
+	execCalls := installRunStartPreviewStubs(t, previewBinding())
+	workDirA, stateRoot := newVerifyLocalRepo(t)
+	workDirB, _ := newVerifyLocalRepo(t)
+	link := filepath.Join(t.TempDir(), "workdir-link")
+	if err := os.Symlink(workDirA, link); err != nil {
+		t.Skipf("symlink unavailable: %v", err)
+	}
+	previewPath, preview := previewVerifyLocal(t, stateRoot, link)
+	if preview.LocalBinding == nil || preview.LocalBinding.WorkDir != workDirA {
+		t.Fatalf("preview did not bind physical workdir A: %+v", preview.LocalBinding)
+	}
+	oldHook := beforeRunStartBuild
+	t.Cleanup(func() { beforeRunStartBuild = oldHook })
+	beforeRunStartBuild = func() {
+		beforeRunStartBuild = func() {}
+		if err := os.Remove(link); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(workDirB, link); err != nil {
+			t.Fatal(err)
+		}
+	}
+	code, stdout, stderr := applyVerifyLocal(t, stateRoot, link, previewPath, "--verify-local")
+	if code == 0 {
+		t.Fatalf("apply accepted workdir symlink retarget before capture: stdout=%s", stdout)
+	}
+	if !strings.Contains(stderr, "run start local binding mismatch") || !strings.Contains(stderr, "work_dir preview=") {
+		t.Fatalf("stderr missing workdir binding mismatch: %s", stderr)
+	}
+	assertNoRunState(t, stateRoot, *execCalls)
+}
+
+func TestRunStartOrdinaryLauncherRefusesRunCompletedBeforeLock(t *testing.T) {
+	execCalls := installRunStartPreviewStubs(t, previewBinding())
+	workDir := t.TempDir()
+	stateRoot := t.TempDir()
+	previewPath, preview := makeRunStartPreview(t, stateRoot, workDir)
+	oldHook := beforeRunStartTransitionLock
+	t.Cleanup(func() { beforeRunStartTransitionLock = oldHook })
+	completed := false
+	beforeRunStartTransitionLock = func() {
+		if completed {
+			return
+		}
+		completed = true
+		if _, err := gira.BuildRunCompleteReport(gira.RunCompleteInput{
+			Repo:      gira.RepoRef{Owner: "StatPan", Name: "gira"},
+			Ticket:    1069,
+			RunID:     preview.Manifest.RunID,
+			StateRoot: stateRoot,
+			Result:    []byte("completed before ordinary launch\n"),
+			Apply:     true,
+		}); err != nil {
+			t.Fatalf("complete ordinary run before launch: %v", err)
+		}
+	}
+	code, stdout, stderr := runStartPreviewTest(t, "run", "start", "1069", "--repo", "StatPan/gira", "--role", "reviewer",
+		"--state-root", stateRoot, "--workdir", workDir, "--from-preview", previewPath, "--apply", "--exec", "--json")
+	if code == 0 {
+		t.Fatalf("ordinary launcher executed completed run: stdout=%s", stdout)
+	}
+	if !strings.Contains(stderr, "already completed") {
+		t.Fatalf("stderr missing completed refusal: %s", stderr)
+	}
+	if len(*execCalls) != 0 {
+		t.Fatalf("ordinary launch exec calls = %d, want 0", len(*execCalls))
+	}
+	manifestBytes, err := os.ReadFile(preview.Manifest.ManifestPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var persisted gira.RunManifest
+	if err := json.Unmarshal(manifestBytes, &persisted); err != nil {
+		t.Fatal(err)
+	}
+	if persisted.Status != "completed" || persisted.ResultSHA256 == "" {
+		t.Fatalf("ordinary launcher overwrote completed manifest: %+v", persisted)
+	}
+}

@@ -90,6 +90,11 @@ func BuildRunCompleteReport(input RunCompleteInput) (RunCompleteReport, error) {
 		return RunCompleteReport{}, fmt.Errorf("open run directory %q: %w", runID, err)
 	}
 	defer runDirHandle.close()
+	unlockRunDir, err := runDirHandle.lock()
+	if err != nil {
+		return RunCompleteReport{}, fmt.Errorf("lock run directory: %w", err)
+	}
+	defer unlockRunDir()
 	manifestFile, err := runDirHandle.openRead("manifest.json")
 	if err != nil {
 		if os.IsNotExist(err) {
@@ -227,11 +232,6 @@ func BuildRunCompleteReport(input RunCompleteInput) (RunCompleteReport, error) {
 	if input.DryRun {
 		return report, nil
 	}
-	updatedManifestData, err := json.MarshalIndent(manifest, "", "  ")
-	if err != nil {
-		return RunCompleteReport{}, fmt.Errorf("encode run manifest: %w", err)
-	}
-	updatedManifestData = append(updatedManifestData, '\n')
 	file, err := runDirHandle.createExclusive("result.md")
 	if err != nil {
 		if os.IsExist(err) {
@@ -244,6 +244,14 @@ func BuildRunCompleteReport(input RunCompleteInput) (RunCompleteReport, error) {
 		_ = file.Close()
 		return RunCompleteReport{}, fmt.Errorf("inspect run result: %w", err)
 	}
+	manifest.ResultIdentity = fileSystemIdentity(resultInfo)
+	updatedManifestData, err := json.MarshalIndent(manifest, "", "  ")
+	if err != nil {
+		_ = file.Close()
+		_ = runDirHandle.removeIfOwned("result.md", resultInfo)
+		return RunCompleteReport{}, fmt.Errorf("encode run manifest: %w", err)
+	}
+	updatedManifestData = append(updatedManifestData, '\n')
 	fileClosed := false
 	rollback := func(cause error, guard *os.File) error {
 		removeErr := runDirHandle.removeIfOwned("result.md", resultInfo)
@@ -264,7 +272,7 @@ func BuildRunCompleteReport(input RunCompleteInput) (RunCompleteReport, error) {
 		}
 		return errors.Join(append([]error{cause}, extra...)...)
 	}
-	verifyResultEntry := func() error {
+	verifyResultEntry := func(guard *os.File) error {
 		current, err := runDirHandle.openRead("result.md")
 		if err != nil {
 			return fmt.Errorf("verify run result path: %w", err)
@@ -279,6 +287,21 @@ func BuildRunCompleteReport(input RunCompleteInput) (RunCompleteReport, error) {
 		}
 		if !os.SameFile(resultInfo, info) || info.Size() != int64(len(input.Result)) {
 			return fmt.Errorf("run result was replaced before completion was published")
+		}
+		if guard != nil {
+			if _, err := guard.Seek(0, io.SeekStart); err != nil {
+				return fmt.Errorf("rewind run result guard: %w", err)
+			}
+			guarded, readErr := io.ReadAll(guard)
+			if readErr != nil {
+				return fmt.Errorf("read run result guard: %w", readErr)
+			}
+			if len(guarded) != len(input.Result) || sha256.Sum256(guarded) != digest {
+				return fmt.Errorf("run result contents changed before completion was published")
+			}
+			if _, err := guard.Seek(0, io.SeekStart); err != nil {
+				return fmt.Errorf("rewind run result guard: %w", err)
+			}
 		}
 		return nil
 	}
@@ -304,10 +327,12 @@ func BuildRunCompleteReport(input RunCompleteInput) (RunCompleteReport, error) {
 	if err := file.Close(); err != nil {
 		return RunCompleteReport{}, rollback(fmt.Errorf("close run result: %w", err), guard)
 	}
-	if err := verifyResultEntry(); err != nil {
+	if err := verifyResultEntry(guard); err != nil {
 		return RunCompleteReport{}, rollback(err, guard)
 	}
-	if err := runDirHandle.writeFileAtomic("manifest.json", updatedManifestData); err != nil {
+	if err := runDirHandle.writeFileAtomicChecked("manifest.json", updatedManifestData, func() error {
+		return verifyResultEntry(guard)
+	}); err != nil {
 		return RunCompleteReport{}, rollback(fmt.Errorf("write run manifest: %w", err), guard)
 	}
 	_ = guard.Close()

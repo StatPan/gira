@@ -138,6 +138,13 @@ func (d *anchoredDir) rejectSymlink(name string) error {
 	return nil
 }
 
+func (d *anchoredDir) lock() (func(), error) {
+	if err := d.checkRoot(); err != nil {
+		return nil, err
+	}
+	return func() {}, nil
+}
+
 func (d *anchoredDir) mkdir(name string) error {
 	if err := d.checkRoot(); err != nil {
 		return err
@@ -199,6 +206,10 @@ func (d *anchoredDir) writeFile(name string, data []byte, exclusive bool) error 
 }
 
 func (d *anchoredDir) writeFileAtomic(name string, data []byte) error {
+	return d.writeFileAtomicChecked(name, data, nil)
+}
+
+func (d *anchoredDir) writeFileAtomicChecked(name string, data []byte, beforeRename func() error) error {
 	if err := d.checkRoot(); err != nil {
 		return err
 	}
@@ -216,9 +227,20 @@ func (d *anchoredDir) writeFileAtomic(name string, data []byte) error {
 			_ = d.root.Remove(tmpName)
 			return writeErr
 		}
+		if syncErr := file.Sync(); syncErr != nil {
+			_ = file.Close()
+			_ = d.root.Remove(tmpName)
+			return syncErr
+		}
 		if closeErr := file.Close(); closeErr != nil {
 			_ = d.root.Remove(tmpName)
 			return closeErr
+		}
+		if beforeRename != nil {
+			if checkErr := beforeRename(); checkErr != nil {
+				_ = d.root.Remove(tmpName)
+				return checkErr
+			}
 		}
 		if renameErr := d.root.Rename(tmpName, name); renameErr != nil {
 			_ = d.root.Remove(tmpName)

@@ -17,10 +17,11 @@ import (
 // component-relative and do not follow symlinks, so replacing the runs or run
 // directory pathname after verification cannot redirect private writes.
 type runStorageAnchor struct {
-	dir          *anchoredDir
-	workDir      *anchoredDir
-	path         string
-	promptSHA256 string
+	dir            *anchoredDir
+	workDir        *anchoredDir
+	path           string
+	promptSHA256   string
+	resultIdentity string
 }
 
 func (a *runStorageAnchor) Close() error {
@@ -246,6 +247,7 @@ func PrepareRunExecutor(manifest RunManifest, command []string) (*PreparedExecut
 		_ = manifest.storage.dir.removeIfMatches("result.md", resultInfo)
 		return nil, fmt.Errorf("inspect anchored run result: %w", err)
 	}
+	manifest.storage.resultIdentity = fileSystemIdentity(resultInfo)
 	dirClone, err := manifest.storage.dir.cloneHandle()
 	if err != nil {
 		_ = resultFile.Close()

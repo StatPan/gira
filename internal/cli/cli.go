@@ -4910,6 +4910,9 @@ func runRunStatus(args []string, stdout io.Writer, stderr io.Writer) int {
 	if report.handled {
 		return 0
 	}
+	if report.status.Manifest != nil {
+		defer func() { _ = report.status.Manifest.CloseSelectedRun() }()
+	}
 	if report.jsonOutput {
 		out, err := json.MarshalIndent(report.status, "", "  ")
 		if err != nil {
@@ -4935,6 +4938,7 @@ func runRunCollect(args []string, stdout io.Writer, stderr io.Writer) int {
 		fmt.Fprint(stderr, "no matching local run result\n")
 		return 1
 	}
+	defer func() { _ = report.status.Manifest.CloseSelectedRun() }()
 	result, err := gira.ReadRunResult(*report.status.Manifest)
 	if err != nil {
 		fmt.Fprintf(stderr, "%v\n", err)

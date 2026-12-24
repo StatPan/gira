@@ -101,6 +101,7 @@ func BuildReviewReceiptReport(input ReviewReceiptInput, status *DevPRStatusResul
 	if manifest == nil {
 		return ReviewReceiptReport{}, fmt.Errorf("reviewer run %q was not found for ticket #%d", runID, input.Ticket)
 	}
+	defer func() { _ = manifest.CloseSelectedRun() }()
 	refreshed, _ := RefreshRunManifest(*manifest, time.Now().UTC())
 	manifest = &refreshed
 	ticket := input.Ticket

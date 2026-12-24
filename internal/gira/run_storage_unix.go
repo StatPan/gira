@@ -135,6 +135,31 @@ func (d *anchoredDir) close() error {
 	return err
 }
 
+func (d *anchoredDir) lock() (func(), error) {
+	fd, err := d.dirFD()
+	if err != nil {
+		return nil, err
+	}
+	lockFD, err := unix.Openat(fd, ".", unix.O_RDONLY|unix.O_DIRECTORY|unix.O_CLOEXEC, 0)
+	if err != nil {
+		return nil, &os.PathError{Op: "openat", Path: d.path, Err: err}
+	}
+	for {
+		err = unix.Flock(lockFD, unix.LOCK_EX)
+		if !errors.Is(err, unix.EINTR) {
+			break
+		}
+	}
+	if err != nil {
+		_ = unix.Close(lockFD)
+		return nil, err
+	}
+	return func() {
+		_ = unix.Flock(lockFD, unix.LOCK_UN)
+		_ = unix.Close(lockFD)
+	}, nil
+}
+
 func (d *anchoredDir) mkdir(name string) error {
 	fd, err := d.dirFD()
 	if err != nil {
@@ -194,36 +219,54 @@ func (d *anchoredDir) writeFile(name string, data []byte, exclusive bool) error 
 }
 
 func (d *anchoredDir) writeFileAtomic(name string, data []byte) error {
+	return d.writeFileAtomicChecked(name, data, nil)
+}
+
+func (d *anchoredDir) writeFileAtomicChecked(name string, data []byte, beforeRename func() error) error {
 	fd, err := d.dirFD()
 	if err != nil {
 		return err
 	}
+	var lastErr error
 	for attempt := 0; attempt < 5; attempt++ {
 		tmpName := fmt.Sprintf(".%s.tmp.%d.%d", name, os.Getpid(), time.Now().UnixNano()+int64(attempt))
-		flags := unix.O_WRONLY | unix.O_CREAT | unix.O_EXCL | unix.O_NOFOLLOW | unix.O_CLOEXEC
-		fileFD, openErr := unix.Openat(fd, tmpName, flags, 0o600)
-		if openErr != nil {
-			if openErr == unix.EEXIST {
+		fileFD, err := unix.Openat(fd, tmpName, unix.O_WRONLY|unix.O_CREAT|unix.O_EXCL|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0o600)
+		if err != nil {
+			if errors.Is(err, unix.EEXIST) {
 				continue
 			}
-			return &os.PathError{Op: "openat", Path: filepath.Join(d.path, tmpName), Err: openErr}
+			return &os.PathError{Op: "openat", Path: filepath.Join(d.path, tmpName), Err: err}
 		}
 		file := os.NewFile(uintptr(fileFD), filepath.Join(d.path, tmpName))
-		_, writeErr := file.Write(data)
-		closeErr := file.Close()
-		if writeErr != nil {
+		if _, writeErr := file.Write(data); writeErr != nil {
+			_ = file.Close()
 			_ = unix.Unlinkat(fd, tmpName, 0)
 			return writeErr
 		}
-		if closeErr != nil {
+		if syncErr := file.Sync(); syncErr != nil {
+			_ = file.Close()
+			_ = unix.Unlinkat(fd, tmpName, 0)
+			return syncErr
+		}
+		if closeErr := file.Close(); closeErr != nil {
 			_ = unix.Unlinkat(fd, tmpName, 0)
 			return closeErr
 		}
+		if beforeRename != nil {
+			if checkErr := beforeRename(); checkErr != nil {
+				_ = unix.Unlinkat(fd, tmpName, 0)
+				return checkErr
+			}
+		}
 		if renameErr := unix.Renameat(fd, tmpName, fd, name); renameErr != nil {
 			_ = unix.Unlinkat(fd, tmpName, 0)
-			return &os.PathError{Op: "renameat", Path: filepath.Join(d.path, name), Err: renameErr}
+			lastErr = renameErr
+			continue
 		}
 		return nil
+	}
+	if lastErr != nil {
+		return lastErr
 	}
 	return fmt.Errorf("could not allocate a temporary file for %q", filepath.Join(d.path, name))
 }

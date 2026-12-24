@@ -736,3 +736,18 @@ func TestCaptureDetectsTrackedEditDuringLastInstructionCheck(t *testing.T) {
 		t.Fatalf("tracked edit during last instruction scan error = %v, want tracked-change refusal", err)
 	}
 }
+
+func TestCaptureDetectsIndexOnlyEditDuringLastInstructionCheck(t *testing.T) {
+	repo, cwd := newBindingRepo(t)
+	stateRoot := filepath.Join(t.TempDir(), "state")
+	old := beforeLastInstructionCheck
+	beforeLastInstructionCheck = func() {
+		if _, err := runTestGitAllowFail(repo, "rm", "--cached", "tracked.txt"); err != nil {
+			t.Fatalf("index-only mutation: %v", err)
+		}
+	}
+	t.Cleanup(func() { beforeLastInstructionCheck = old })
+	if _, err := Capture(Options{WorkDir: repo, Cwd: cwd, StateRoot: stateRoot, Prompt: []byte("prompt")}); err == nil || !strings.Contains(err.Error(), "tracked changes changed during capture") {
+		t.Fatalf("index-only change during last instruction check error = %v, want tracked-change refusal", err)
+	}
+}

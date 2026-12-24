@@ -179,11 +179,13 @@ index, tracked entries, tracked worktree contents, and initialized submodule
 indices without spawning git, and revalidates the physical state root, runs
 directory, and workdir identity; instruction files are then rechecked again
 after that direct scan, and tracked worktree metadata (size, modification and
-inode change times, excluding access times) is rehashed after the final
-instruction scan, so a commit or tracked edit made during the final git
-queries, an untracked instruction edit during the direct scan, or a tracked
-edit during the last instruction scan cannot return a stale binding.
-Uninitialized submodules keep their gitlink entry without failing the binding.
+inode change times, excluding access times) plus main and initialized
+submodule index bytes are rehashed after the final instruction scan, so a
+commit or tracked edit made during the final git queries, an untracked
+instruction edit during the direct scan, or a tracked or index-only edit
+during the last instruction scan cannot return a stale binding.
+Uninitialized submodules keep their gitlink entry without failing the binding;
+the persisted binding digest excludes raw submodule index stat-cache bytes.
 Allocation and manifest paths use
 the verified physical runs directory rather than re-resolving the symlink;
 storage directories are created and opened component by component without
@@ -231,19 +233,24 @@ manifest directory name, opens files nonblocking through no-follow handles and
 requires regular files, and unmarshals the entire manifest so trailing data is
 rejected. Run selection opens the physical runs directory and each run directory through
 verified no-follow handles, reads `manifest.json` through that handle,
-records the selected directory's filesystem identity, and normalizes the
-selected manifest's paths to the selected physical run directory rather than
-trusting stored absolute paths. Status refresh, result collection, and receipt
-generation reopen that directory only after matching the recorded identity, so
-renaming a run directory and installing a different real directory at the same
-path is rejected; status refresh writes the manifest through the anchored
-handle and collection refuses an empty result reservation. An existing result
-entry, including an empty reservation, is reported consistently by completion
-dry-run and apply so concurrent completion cannot displace an active
-executor's reservation. Completion creates the result exclusively, syncs and
-closes it before publishing the manifest, keeps a guard descriptor open over
-the same inode to verify the result entry still matches it on success and
-during rollback, and removes only the result entry that still matches the
+retains the selected run-directory handle, and normalizes the selected
+manifest's paths to the selected physical run directory rather than trusting
+stored absolute paths. Status refresh, result collection, and receipt
+generation keep that handle open and verify the path still names the pinned
+directory, so renaming a run directory or deleting and recreating it at the
+same path (even with inode reuse) is rejected; status refresh writes the
+manifest through the anchored handle under a directory lock that completion
+also takes, and collection refuses an empty result reservation. An existing
+result entry, including an empty reservation, is reported consistently by
+completion dry-run and apply so concurrent completion cannot displace an
+active executor's reservation. Verified executor manifests record the
+reserved result file's filesystem identity, and status, collection, receipt,
+and completion refuse a result pathname whose identity differs, so replacement
+regular files cannot be consumed while the executor writes the original inode.
+Completion creates the result exclusively, records its identity, syncs and
+closes it before publishing, keeps a guard descriptor open over the same inode
+to verify both entry identity and content digest before manifest publication
+and on rollback, and removes only the result entry that still matches the
 created descriptor (using atomic quarantine on Unix and handle-relative
 link-based restoration on the non-Unix fallback); rollback never deletes a
 replacement result. The manifest is replaced with a newly created file rather

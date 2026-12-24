@@ -638,3 +638,42 @@ func TestSelectedRunRejectsRealDirectoryReplacement(t *testing.T) {
 		t.Fatalf("replacement run directory manifest was overwritten:\n%s", after)
 	}
 }
+
+func TestSelectedRunRejectsDeletedAndRecreatedDirectory(t *testing.T) {
+	stateRoot := t.TempDir()
+	start, err := BuildRunStartReport(RunStartInput{
+		Repo:      RepoRef{Owner: "StatPan", Name: "gira"},
+		Ticket:    123,
+		Role:      "reviewer",
+		RunID:     "selected-recreate-run",
+		StateRoot: stateRoot,
+		WorkDir:   t.TempDir(),
+		Apply:     true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(start.Manifest.ResultPath, []byte("own result\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	selected, _, err := selectRunManifest(RunSelectInput{RunID: start.Manifest.RunID, StateRoot: stateRoot})
+	if err != nil || selected == nil {
+		t.Fatalf("selectRunManifest: %v", err)
+	}
+	runDir := filepath.Dir(selected.ManifestPath)
+	if err := os.RemoveAll(runDir); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(runDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(runDir, "result.md"), []byte("replacement result\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if result, err := ReadRunResult(*selected); err == nil {
+		t.Fatalf("recreated run directory result was read as %q", result)
+	}
+	if err := writeSelectedRunManifest(*selected); err == nil {
+		t.Fatal("recreated run directory accepted manifest write")
+	}
+}

@@ -50,8 +50,10 @@ type RunManifest struct {
 	PublicSafe     bool     `json:"public_safe"`
 	PrivateStorage bool     `json:"private_storage"`
 	SafeSummary    string   `json:"safe_summary,omitempty"`
+	ResultIdentity string   `json:"result_identity,omitempty"`
 	storage        *runStorageAnchor
 	runDirInfo     os.FileInfo
+	runDir         *anchoredDir
 }
 
 type RunStartInput struct {
@@ -379,6 +381,9 @@ func WriteRunManifest(manifest RunManifest) error {
 	if strings.TrimSpace(manifest.ManifestPath) == "" {
 		return fmt.Errorf("manifest path is required")
 	}
+	if manifest.storage != nil && manifest.ResultIdentity == "" {
+		manifest.ResultIdentity = manifest.storage.resultIdentity
+	}
 	data, err := json.MarshalIndent(manifest, "", "  ")
 	if err != nil {
 		return fmt.Errorf("encode run manifest: %w", err)
@@ -397,23 +402,17 @@ func WriteRunManifest(manifest RunManifest) error {
 }
 
 func writeSelectedRunManifest(manifest RunManifest) error {
-	if manifest.storage != nil {
-		return WriteRunManifest(manifest)
-	}
-	runDir, err := openRunDirForManifest(manifest)
-	if err != nil {
-		return fmt.Errorf("open selected run directory: %w", err)
-	}
-	defer runDir.close()
-	if manifest.ManifestPath != filepath.Join(runDir.path, "manifest.json") {
-		return fmt.Errorf("run manifest path %q does not match selected run directory %q", manifest.ManifestPath, runDir.path)
-	}
-	data, err := json.MarshalIndent(manifest, "", "  ")
-	if err != nil {
-		return fmt.Errorf("encode run manifest: %w", err)
-	}
-	data = append(data, '\n')
-	return runDir.writeFileAtomic("manifest.json", data)
+	return withRunDir(manifest, func(runDir *anchoredDir) error {
+		if manifest.ManifestPath != filepath.Join(runDir.path, "manifest.json") {
+			return fmt.Errorf("run manifest path %q does not match selected run directory %q", manifest.ManifestPath, runDir.path)
+		}
+		data, err := json.MarshalIndent(manifest, "", "  ")
+		if err != nil {
+			return fmt.Errorf("encode run manifest: %w", err)
+		}
+		data = append(data, '\n')
+		return runDir.writeFileAtomic("manifest.json", data)
+	})
 }
 
 // CloseRunStorage releases the verified run-directory handle, if any.
@@ -433,22 +432,72 @@ func BuildRunStatusReport(input RunSelectInput) (RunStatusReport, error) {
 	}
 	next := "run is ready for collection"
 	if manifest != nil {
-		refreshed, changed := RefreshRunManifest(*manifest, time.Now().UTC())
-		if changed {
-			if err := writeSelectedRunManifest(refreshed); err != nil {
-				return RunStatusReport{}, err
-			}
-			for i := range matches {
-				if matches[i].RunID == refreshed.RunID {
-					matches[i] = refreshed
-					break
-				}
-			}
-			manifest = &refreshed
+		refreshed, err := refreshAndPersistSelectedRunManifest(*manifest, time.Now().UTC())
+		if err != nil {
+			return RunStatusReport{}, err
 		}
+		for i := range matches {
+			if matches[i].RunID == refreshed.RunID {
+				matches[i] = refreshed
+				break
+			}
+		}
+		manifest = &refreshed
 		next = fmt.Sprintf("gira run collect --id %s", manifest.RunID)
 	}
 	return RunStatusReport{SchemaVersion: RunStatusReportVersion, Manifest: manifest, Matches: matches, NextStep: next}, nil
+}
+
+func refreshAndPersistSelectedRunManifest(manifest RunManifest, now time.Time) (RunManifest, error) {
+	var refreshed RunManifest
+	err := withRunDir(manifest, func(runDir *anchoredDir) error {
+		unlock, err := runDir.lock()
+		if err != nil {
+			return fmt.Errorf("lock selected run directory: %w", err)
+		}
+		defer unlock()
+		manifestFile, err := runDir.openRead("manifest.json")
+		if err != nil {
+			return fmt.Errorf("open selected run manifest: %w", err)
+		}
+		data, readErr := io.ReadAll(manifestFile)
+		closeErr := manifestFile.Close()
+		if readErr != nil {
+			return fmt.Errorf("read selected run manifest: %w", readErr)
+		}
+		if closeErr != nil {
+			return fmt.Errorf("close selected run manifest: %w", closeErr)
+		}
+		var current RunManifest
+		if err := json.Unmarshal(data, &current); err != nil {
+			return fmt.Errorf("read selected run manifest: %w", err)
+		}
+		if current.RunID != manifest.RunID {
+			return fmt.Errorf("selected run manifest run_id %q does not match %q", current.RunID, manifest.RunID)
+		}
+		current.ManifestPath = manifest.ManifestPath
+		current.ResultPath = manifest.ResultPath
+		current.runDir = manifest.runDir
+		current.runDirInfo = manifest.runDirInfo
+		updated, changed := RefreshRunManifest(current, now)
+		refreshed = updated
+		if !changed {
+			return nil
+		}
+		encoded, err := json.MarshalIndent(refreshed, "", "  ")
+		if err != nil {
+			return fmt.Errorf("encode run manifest: %w", err)
+		}
+		encoded = append(encoded, '\n')
+		if err := runDir.writeFileAtomic("manifest.json", encoded); err != nil {
+			return fmt.Errorf("write run manifest: %w", err)
+		}
+		return nil
+	})
+	if err != nil {
+		return RunManifest{}, err
+	}
+	return refreshed, nil
 }
 
 func RefreshRunManifest(manifest RunManifest, now time.Time) (RunManifest, bool) {
@@ -619,34 +668,113 @@ func openRunDirForManifest(manifest RunManifest) (*anchoredDir, error) {
 	return runDir, nil
 }
 
-func readRunResultBytes(manifest RunManifest) ([]byte, error) {
+func verifySelectedRunPath(manifest RunManifest) error {
+	if manifest.runDir == nil {
+		return nil
+	}
+	runDirPath := filepath.Dir(manifest.ManifestPath)
+	current, err := openVerifiedExistingDirPath(runDirPath)
+	if err != nil {
+		return fmt.Errorf("selected run directory %q is no longer available: %w", runDirPath, err)
+	}
+	defer current.close()
+	pinnedInfo, err := manifest.runDir.identityInfo()
+	if err != nil {
+		return fmt.Errorf("inspect selected run directory: %w", err)
+	}
+	currentInfo, err := current.identityInfo()
+	if err != nil {
+		return fmt.Errorf("inspect selected run directory path: %w", err)
+	}
+	if !os.SameFile(pinnedInfo, currentInfo) {
+		return fmt.Errorf("selected run directory %q changed after selection", runDirPath)
+	}
+	return nil
+}
+
+func withRunDir(manifest RunManifest, fn func(*anchoredDir) error) error {
+	if manifest.runDir != nil {
+		if err := verifySelectedRunPath(manifest); err != nil {
+			return err
+		}
+		return fn(manifest.runDir)
+	}
 	runDir, err := openRunDirForManifest(manifest)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	defer runDir.close()
-	file, err := runDir.openRead("result.md")
+	return fn(runDir)
+}
+
+func checkResultIdentity(manifest RunManifest, info os.FileInfo) error {
+	if manifest.ResultIdentity == "" {
+		return nil
+	}
+	current := fileSystemIdentity(info)
+	if current == "" || current != manifest.ResultIdentity {
+		return fmt.Errorf("run result file identity changed after launcher reservation")
+	}
+	return nil
+}
+
+func readRunResultBytes(manifest RunManifest) ([]byte, error) {
+	var data []byte
+	err := withRunDir(manifest, func(runDir *anchoredDir) error {
+		file, err := runDir.openRead("result.md")
+		if err != nil {
+			return err
+		}
+		info, statErr := file.Stat()
+		if statErr != nil {
+			_ = file.Close()
+			return statErr
+		}
+		if err := checkResultIdentity(manifest, info); err != nil {
+			_ = file.Close()
+			return err
+		}
+		readData, readErr := io.ReadAll(file)
+		closeErr := file.Close()
+		if readErr != nil {
+			return readErr
+		}
+		if closeErr != nil {
+			return closeErr
+		}
+		data = readData
+		return nil
+	})
 	if err != nil {
 		return nil, err
-	}
-	data, readErr := io.ReadAll(file)
-	closeErr := file.Close()
-	if readErr != nil {
-		return nil, readErr
-	}
-	if closeErr != nil {
-		return nil, closeErr
 	}
 	return data, nil
 }
 
 func runResultHasContent(manifest RunManifest) bool {
-	runDir, err := openRunDirForManifest(manifest)
-	if err != nil {
-		return false
-	}
-	defer runDir.close()
-	hasContent, err := runDir.resultHasContent("result.md")
+	hasContent := false
+	err := withRunDir(manifest, func(runDir *anchoredDir) error {
+		file, err := runDir.openRead("result.md")
+		if err != nil {
+			if os.IsNotExist(err) {
+				return nil
+			}
+			return err
+		}
+		info, statErr := file.Stat()
+		closeErr := file.Close()
+		if statErr != nil {
+			return statErr
+		}
+		if closeErr != nil {
+			return closeErr
+		}
+		if err := checkResultIdentity(manifest, info); err != nil {
+			return err
+		}
+		hasContent = info.Size() > 0
+		return nil
+	})
 	return err == nil && hasContent
 }
 
@@ -689,7 +817,13 @@ func selectRunManifest(input RunSelectInput) (*RunManifest, []RunManifest, error
 		}
 		return nil, nil, fmt.Errorf("read run root: %w", err)
 	}
-	var matches []RunManifest
+	var manifests []RunManifest
+	dirs := map[string]*anchoredDir{}
+	closeAll := func() {
+		for _, dir := range dirs {
+			_ = dir.close()
+		}
+	}
 	for _, entry := range entries {
 		if !entry.IsDir() || !isSafeRunID(entry.Name()) {
 			continue
@@ -709,44 +843,71 @@ func selectRunManifest(input RunSelectInput) (*RunManifest, []RunManifest, error
 		data, readErr := io.ReadAll(manifestFile)
 		fileCloseErr := manifestFile.Close()
 		runDirInfo, identityErr := runDirHandle.identityInfo()
-		dirCloseErr := runDirHandle.close()
-		if readErr != nil || fileCloseErr != nil || identityErr != nil || dirCloseErr != nil {
+		if readErr != nil || fileCloseErr != nil || identityErr != nil {
+			_ = runDirHandle.close()
 			continue
 		}
 		var manifest RunManifest
 		if err := json.Unmarshal(data, &manifest); err != nil {
+			_ = runDirHandle.close()
 			continue
 		}
 		if manifest.RunID != entry.Name() {
+			_ = runDirHandle.close()
 			continue
 		}
 		if strings.TrimSpace(input.RunID) != "" && manifest.RunID != strings.TrimSpace(input.RunID) {
+			_ = runDirHandle.close()
 			continue
 		}
 		if input.Ticket > 0 && manifest.Ticket != input.Ticket {
+			_ = runDirHandle.close()
 			continue
 		}
 		if repoRefIsSet(input.Repo) && !strings.EqualFold(manifest.Repo, input.Repo.FullName()) {
+			_ = runDirHandle.close()
 			continue
 		}
 		runDirPath := filepath.Join(physicalRunsRoot, entry.Name())
 		manifest.ManifestPath = filepath.Join(runDirPath, "manifest.json")
 		manifest.ResultPath = filepath.Join(runDirPath, "result.md")
 		manifest.runDirInfo = runDirInfo
-		matches = append(matches, manifest)
+		manifests = append(manifests, manifest)
+		dirs[entry.Name()] = runDirHandle
 	}
-	sortRunManifests(matches)
-	if len(matches) == 0 {
+	sortRunManifests(manifests)
+	if len(manifests) == 0 {
+		closeAll()
 		return nil, nil, nil
 	}
-	selected := matches[0]
-	if strings.TrimSpace(input.RunID) != "" {
-		return &selected, matches, nil
+	selectedIndex := 0
+	if strings.TrimSpace(input.RunID) == "" && !input.Latest && !(input.Ticket > 0) && !repoRefIsSet(input.Repo) {
+		closeAll()
+		return nil, manifests, fmt.Errorf("select a run with --latest, --id, or --ticket")
 	}
-	if input.Latest || input.Ticket > 0 || repoRefIsSet(input.Repo) {
-		return &selected, matches, nil
+	selectedID := manifests[selectedIndex].RunID
+	for id, dir := range dirs {
+		if id == selectedID {
+			manifests[selectedIndex].runDir = dir
+			delete(dirs, id)
+			continue
+		}
+		_ = dir.close()
+		delete(dirs, id)
 	}
-	return nil, matches, fmt.Errorf("select a run with --latest, --id, or --ticket")
+	selected := manifests[selectedIndex]
+	return &selected, manifests, nil
+}
+
+// CloseSelectedRun releases the verified directory handle retained by a
+// selected manifest. It is safe to call more than once.
+func (m *RunManifest) CloseSelectedRun() error {
+	if m == nil || m.runDir == nil {
+		return nil
+	}
+	err := m.runDir.close()
+	m.runDir = nil
+	return err
 }
 
 func expandRunStateRootPath(path string) string {

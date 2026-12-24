@@ -427,6 +427,15 @@ func hashMetadataPath(h hash.Hash, fullPath string, recursive bool) error {
 func directTrackedMetadataDigest(topLevelPath string, entriesOutput []byte) (string, error) {
 	h := sha256.New()
 	writeDigestChunk(h, "entries\x00", entriesOutput)
+	if gitDir, err := resolveGitDir(topLevelPath); err == nil {
+		if indexData, readErr := os.ReadFile(filepath.Join(gitDir, "index")); readErr == nil {
+			writeDigestChunk(h, "index\x00", indexData)
+		} else if !os.IsNotExist(readErr) {
+			return "", fmt.Errorf("read git index metadata: %w", readErr)
+		}
+	} else {
+		return "", fmt.Errorf("resolve git directory metadata: %w", err)
+	}
 	for _, raw := range bytes.Split(entriesOutput, []byte{0}) {
 		if len(raw) == 0 {
 			continue
@@ -443,6 +452,17 @@ func directTrackedMetadataDigest(topLevelPath string, entriesOutput []byte) (str
 		recursive := len(fields) >= 1 && fields[0] == "160000"
 		if err := hashMetadataPath(h, fullPath, recursive); err != nil {
 			return "", fmt.Errorf("stat tracked path %q: %w", path, err)
+		}
+		if recursive {
+			if subGitDir, gitErr := resolveGitDir(fullPath); gitErr == nil {
+				if subIndex, readErr := os.ReadFile(filepath.Join(subGitDir, "index")); readErr == nil {
+					writeDigestChunk(h, "subindex\x00", subIndex)
+				} else if !os.IsNotExist(readErr) {
+					return "", fmt.Errorf("read submodule index metadata %q: %w", path, readErr)
+				}
+			} else if !os.IsNotExist(gitErr) {
+				return "", fmt.Errorf("resolve submodule git directory metadata %q: %w", path, gitErr)
+			}
 		}
 	}
 	return hex.EncodeToString(h.Sum(nil)), nil

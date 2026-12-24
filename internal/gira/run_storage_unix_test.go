@@ -656,3 +656,65 @@ func TestRunCompleteRejectsFIFOWithoutBlocking(t *testing.T) {
 		})
 	}
 }
+
+func TestVerifiedRunResultIdentityRejectsReplacementRegularFile(t *testing.T) {
+	if !VerifiedExecutorSupported() {
+		t.Skip("verified executor requires /proc fd path support")
+	}
+	if _, err := exec.LookPath("sh"); err != nil {
+		t.Skipf("sh unavailable: %v", err)
+	}
+	stateRoot := t.TempDir()
+	runsDir := filepath.Join(stateRoot, "runs")
+	runID := "identity-run"
+	runDirPath := filepath.Join(runsDir, runID)
+	if err := os.MkdirAll(runDirPath, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	runDirHandle, err := openVerifiedExistingDirPath(runDirPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer runDirHandle.close()
+	resultPath := filepath.Join(runDirPath, "result.md")
+	manifestPath := filepath.Join(runDirPath, "manifest.json")
+	anchor := &runStorageAnchor{dir: runDirHandle, path: runDirPath}
+	manifest := RunManifest{
+		SchemaVersion:  RunManifestSchemaVersion,
+		RunID:          runID,
+		Repo:           "StatPan/gira",
+		Ticket:         1071,
+		Role:           "reviewer",
+		Status:         "running",
+		PID:            os.Getpid(),
+		ManifestPath:   manifestPath,
+		ResultPath:     resultPath,
+		PrivateStorage: true,
+		storage:        anchor,
+	}
+	prepared, err := PrepareRunExecutor(manifest, []string{"sh", "-c", "exit 0", "sh", resultPath})
+	if err != nil {
+		t.Fatalf("PrepareRunExecutor: %v", err)
+	}
+	defer prepared.Abort()
+	defer prepared.ReleaseResult()
+	if err := WriteRunManifest(manifest); err != nil {
+		t.Fatal(err)
+	}
+	manifest.ResultIdentity = anchor.resultIdentity
+	if manifest.ResultIdentity == "" {
+		t.Fatal("verified result identity was not recorded")
+	}
+	if err := os.Remove(resultPath); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(resultPath, []byte("replacement verdict\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if refreshed, _ := RefreshRunManifest(manifest, time.Now().UTC()); refreshed.Status == "completed" {
+		t.Fatalf("replaced result marked run completed: %+v", refreshed)
+	}
+	if result, err := ReadRunResult(manifest); err == nil || !strings.Contains(err.Error(), "identity changed") {
+		t.Fatalf("replaced result read = %q err=%v, want identity refusal", result, err)
+	}
+}

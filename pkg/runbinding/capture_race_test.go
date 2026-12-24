@@ -18,6 +18,7 @@ func withCaptureHooks(t *testing.T, instructionHook, headHook func()) {
 	beforeFinalRuntimeRecheck = func() {}
 	afterFinalRuntimeRecheck = func() {}
 	beforeLastInstructionCheck = func() {}
+	beforeFinalDirectState = func() {}
 	if instructionHook != nil {
 		afterInstructionSnapshot = instructionHook
 	}
@@ -32,6 +33,7 @@ func withCaptureHooks(t *testing.T, instructionHook, headHook func()) {
 		beforeFinalRuntimeRecheck = func() {}
 		afterFinalRuntimeRecheck = func() {}
 		beforeLastInstructionCheck = func() {}
+		beforeFinalDirectState = func() {}
 	})
 }
 
@@ -749,5 +751,22 @@ func TestCaptureDetectsIndexOnlyEditDuringLastInstructionCheck(t *testing.T) {
 	t.Cleanup(func() { beforeLastInstructionCheck = old })
 	if _, err := Capture(Options{WorkDir: repo, Cwd: cwd, StateRoot: stateRoot, Prompt: []byte("prompt")}); err == nil || !strings.Contains(err.Error(), "tracked changes changed during capture") {
 		t.Fatalf("index-only change during last instruction check error = %v, want tracked-change refusal", err)
+	}
+}
+
+func TestCaptureDetectsMetadataChangeDuringFinalDirectStateCheck(t *testing.T) {
+	repo, cwd := newBindingRepo(t)
+	stateRoot := filepath.Join(t.TempDir(), "state")
+	hook := func() {
+		future := time.Now().Add(2 * time.Hour)
+		if err := os.Chtimes(filepath.Join(repo, "tracked.txt"), future, future); err != nil {
+			t.Fatal(err)
+		}
+	}
+	old := beforeFinalDirectState
+	beforeFinalDirectState = hook
+	t.Cleanup(func() { beforeFinalDirectState = old })
+	if _, err := Capture(Options{WorkDir: repo, Cwd: cwd, StateRoot: stateRoot, Prompt: []byte("prompt")}); err == nil || !strings.Contains(err.Error(), "tracked changes changed during capture") {
+		t.Fatalf("metadata change during final direct state check error = %v, want tracked-change refusal", err)
 	}
 }

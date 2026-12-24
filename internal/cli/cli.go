@@ -4876,6 +4876,27 @@ func runRunStart(args []string, stdout io.Writer, stderr io.Writer) int {
 	}
 	defer func() { _ = report.Manifest.CloseRunStorage() }()
 	if *execRun {
+		beforeRunStartTransitionLock()
+		unlockRun, err := gira.LockRunManifest(report.Manifest)
+		if err != nil {
+			fmt.Fprintf(stderr, "lock run manifest: %v\n", err)
+			return 1
+		}
+		unlocked := false
+		defer func() {
+			if !unlocked {
+				unlockRun()
+			}
+		}()
+		current, err := gira.ReloadLockedRunManifest(report.Manifest)
+		if err != nil {
+			fmt.Fprintf(stderr, "%v\n", err)
+			return 1
+		}
+		if strings.EqualFold(strings.TrimSpace(current.Status), "completed") {
+			fmt.Fprintf(stderr, "run start: run %s is already completed; refusing to execute or overwrite it\n", report.Manifest.RunID)
+			return 1
+		}
 		pid, err := startRunProcess(report.Manifest)
 		if err != nil {
 			fmt.Fprintf(stderr, "start run process: %v\n", err)
@@ -4884,10 +4905,13 @@ func runRunStart(args []string, stdout io.Writer, stderr io.Writer) int {
 		report.Exec = true
 		report.Manifest.Status = "running"
 		report.Manifest.PID = pid
+		report.Manifest.FillStoredResultIdentity()
 		if err := gira.WriteRunManifest(report.Manifest); err != nil {
 			fmt.Fprintf(stderr, "%v\n", err)
 			return 1
 		}
+		unlockRun()
+		unlocked = true
 	}
 	if *jsonOutput {
 		out, err := json.MarshalIndent(report, "", "  ")
@@ -5182,6 +5206,8 @@ func selectRunFromFlags(commandName string, args []string, stdout io.Writer, std
 }
 
 var startRunProcess = startRunProcessImpl
+
+var beforeRunStartTransitionLock = func() {}
 
 func startRunProcessImpl(manifest gira.RunManifest) (int, error) {
 	if len(manifest.Command) == 0 {

@@ -798,3 +798,98 @@ func TestRunCompleteRefusesAbandonedEmptyReservationConsistently(t *testing.T) {
 		t.Fatalf("refused completion changed result to %q", stored)
 	}
 }
+
+func TestRunCompletePreservesResultChangedInPlaceBeforePublish(t *testing.T) {
+	repo := RepoRef{Owner: "StatPan", Name: "gira"}
+	stateRoot := t.TempDir()
+	runID := "complete-rollback-inplace"
+	start, err := BuildRunStartReport(RunStartInput{
+		Repo:      repo,
+		Ticket:    1071,
+		Role:      "reviewer",
+		RunID:     runID,
+		StateRoot: stateRoot,
+		WorkDir:   t.TempDir(),
+		Prompt:    []byte("{}\n"),
+		Apply:     true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	const original = "original result\n"
+	const changed = "tampered result\n"
+	oldHook := afterRunCompleteGuardCheck
+	afterRunCompleteGuardCheck = func() {
+		afterRunCompleteGuardCheck = func() {}
+		if err := os.WriteFile(start.Manifest.ResultPath, []byte(changed), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Cleanup(func() { afterRunCompleteGuardCheck = oldHook })
+	if _, err := BuildRunCompleteReport(RunCompleteInput{
+		Repo:      repo,
+		Ticket:    1071,
+		RunID:     runID,
+		StateRoot: stateRoot,
+		Result:    []byte(original),
+		Apply:     true,
+	}); err == nil || !strings.Contains(err.Error(), "contents changed before completion was published") {
+		t.Fatalf("in-place result change error = %v, want publication refusal", err)
+	}
+	stored, err := os.ReadFile(start.Manifest.ResultPath)
+	if err != nil {
+		t.Fatalf("changed result was removed despite rollback: %v", err)
+	}
+	if string(stored) != changed {
+		t.Fatalf("changed result content = %q, want preserved %q", stored, changed)
+	}
+}
+
+func TestRunCompletePreservesReplacementResultBeforePublish(t *testing.T) {
+	repo := RepoRef{Owner: "StatPan", Name: "gira"}
+	stateRoot := t.TempDir()
+	runID := "complete-rollback-replaced"
+	start, err := BuildRunStartReport(RunStartInput{
+		Repo:      repo,
+		Ticket:    1071,
+		Role:      "reviewer",
+		RunID:     runID,
+		StateRoot: stateRoot,
+		WorkDir:   t.TempDir(),
+		Prompt:    []byte("{}\n"),
+		Apply:     true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	const replacement = "replacement result\n"
+	oldHook := afterRunCompleteGuardCheck
+	afterRunCompleteGuardCheck = func() {
+		afterRunCompleteGuardCheck = func() {}
+		temp := filepath.Join(t.TempDir(), "replacement.md")
+		if err := os.WriteFile(temp, []byte(replacement), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Rename(temp, start.Manifest.ResultPath); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Cleanup(func() { afterRunCompleteGuardCheck = oldHook })
+	if _, err := BuildRunCompleteReport(RunCompleteInput{
+		Repo:      repo,
+		Ticket:    1071,
+		RunID:     runID,
+		StateRoot: stateRoot,
+		Result:    []byte("original result\n"),
+		Apply:     true,
+	}); err == nil {
+		t.Fatal("replaced result was published as completed")
+	}
+	stored, err := os.ReadFile(start.Manifest.ResultPath)
+	if err != nil {
+		t.Fatalf("replacement result was removed despite rollback: %v", err)
+	}
+	if string(stored) != replacement {
+		t.Fatalf("replacement result content = %q, want preserved %q", stored, replacement)
+	}
+}

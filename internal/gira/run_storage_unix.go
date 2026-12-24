@@ -4,9 +4,11 @@ package gira
 
 import (
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -15,6 +17,10 @@ import (
 
 	"golang.org/x/sys/unix"
 )
+
+func isFDExhaustion(err error) bool {
+	return errors.Is(err, unix.EMFILE) || errors.Is(err, unix.ENFILE)
+}
 
 type anchoredDir struct {
 	file *os.File
@@ -405,6 +411,58 @@ func (d *anchoredDir) removeIfMatchesChecked(name string, expected os.FileInfo, 
 	removeErr := unix.Unlinkat(fd, quarantine, 0)
 	_ = current.Close()
 	return removeErr
+}
+
+func (d *anchoredDir) removeIfOwnedDigest(name string, expected os.FileInfo, digest [32]byte, size int) error {
+	if expected == nil {
+		return nil
+	}
+	fd, err := d.dirFD()
+	if err != nil {
+		return err
+	}
+	var random [16]byte
+	if _, err := rand.Read(random[:]); err != nil {
+		return err
+	}
+	quarantine := ".gira-cleanup-" + hex.EncodeToString(random[:])
+	if err := unix.Renameat(fd, name, fd, quarantine); err != nil {
+		if errors.Is(err, fs.ErrNotExist) || errors.Is(err, unix.ENOENT) {
+			return nil
+		}
+		return err
+	}
+	restore := func(cause error) error {
+		if restoreErr := renameNoReplaceFD(fd, quarantine, name); restoreErr != nil {
+			return errors.Join(cause, fmt.Errorf("restore quarantined %q entry from %q: %w", name, quarantine, restoreErr))
+		}
+		return cause
+	}
+	current, err := d.openRead(quarantine)
+	if err != nil {
+		return restore(err)
+	}
+	info, statErr := current.Stat()
+	if statErr != nil {
+		_ = current.Close()
+		return restore(statErr)
+	}
+	if !os.SameFile(expected, info) || info.Size() != int64(size) {
+		_ = current.Close()
+		return restore(fmt.Errorf("result entry %q changed before removal; preserved existing content", name))
+	}
+	data, readErr := io.ReadAll(current)
+	closeErr := current.Close()
+	if readErr != nil {
+		return restore(readErr)
+	}
+	if closeErr != nil {
+		return restore(closeErr)
+	}
+	if sha256.Sum256(data) != digest {
+		return restore(fmt.Errorf("result entry %q content changed before removal; preserved existing content", name))
+	}
+	return unix.Unlinkat(fd, quarantine, 0)
 }
 
 func (d *anchoredDir) cloneHandle() (*os.File, error) {

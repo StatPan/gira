@@ -180,10 +180,12 @@ indices without spawning git, and revalidates the physical state root, runs
 directory, and workdir identity; instruction files are then rechecked again
 after that direct scan, and tracked worktree metadata (size, modification and
 inode change times, excluding access times) plus main and initialized
-submodule index bytes are rehashed after the final instruction scan, so a
-commit or tracked edit made during the final git queries, an untracked
-instruction edit during the direct scan, or a tracked or index-only edit
-during the last instruction scan cannot return a stale binding.
+submodule index bytes is captured before the final direct content scan and
+rehashed after the final instruction scan, so a commit or tracked edit made
+during the final git queries, an untracked instruction edit during the direct
+scan, a metadata-only edit during the final direct scan, or a tracked or
+index-only edit during the last instruction scan cannot return a stale
+binding.
 Uninitialized submodules keep their gitlink entry without failing the binding;
 the persisted binding digest excludes raw submodule index stat-cache bytes.
 Allocation and manifest paths use
@@ -232,29 +234,37 @@ Run completion requires a safe run ID (rejecting `.` and `..`), matches the
 manifest directory name, opens files nonblocking through no-follow handles and
 requires regular files, and unmarshals the entire manifest so trailing data is
 rejected. Run selection opens the physical runs directory and each run directory through
-verified no-follow handles, reads `manifest.json` through that handle,
-retains the selected run-directory handle, and normalizes the selected
-manifest's paths to the selected physical run directory rather than trusting
-stored absolute paths. Status refresh, result collection, and receipt
-generation keep that handle open and verify the path still names the pinned
-directory, so renaming a run directory or deleting and recreating it at the
-same path (even with inode reuse) is rejected; status refresh writes the
-manifest through the anchored handle under a directory lock that completion
-also takes, and collection refuses an empty result reservation. An existing
-result entry, including an empty reservation, is reported consistently by
-completion dry-run and apply so concurrent completion cannot displace an
-active executor's reservation. Verified executor manifests record the
-reserved result file's filesystem identity, and status, collection, receipt,
-and completion refuse a result pathname whose identity differs, so replacement
-regular files cannot be consumed while the executor writes the original inode.
-Completion creates the result exclusively, records its identity, syncs and
-closes it before publishing, keeps a guard descriptor open over the same inode
-to verify both entry identity and content digest before manifest publication
-and on rollback, and removes only the result entry that still matches the
-created descriptor (using atomic quarantine on Unix and handle-relative
-link-based restoration on the non-Unix fallback); rollback never deletes a
-replacement result. The manifest is replaced with a newly created file rather
-than truncating a potentially hard-linked inode. It accepts only exact
+verified no-follow handles, reads `manifest.json` through that handle, retains
+only the current best candidate's run-directory handle, and propagates
+descriptor exhaustion instead of silently skipping candidates. It normalizes
+the selected manifest's paths to the selected physical run directory rather
+than trusting stored absolute paths. Status refresh, result collection, and
+receipt generation keep that handle open and verify the path still names the
+pinned directory, so renaming a run directory or deleting and recreating it at
+the same path (even with inode reuse) is rejected; status refresh rereads the
+persisted manifest under a directory lock and checks repo, ticket, and run ID
+before writing, completion takes the same lock, and collection refuses an
+empty result reservation. The `--exec` launcher transition also holds that
+lock, rereads the persisted manifest, refuses to start a run already marked
+completed, and publishes the running PID and recorded result identity under
+the same lock. An existing result entry, including an empty reservation, is
+reported consistently by completion dry-run and apply so concurrent completion
+cannot displace an active executor's reservation. Verified executor manifests
+record the reserved result file's filesystem identity; completion and
+completion-refresh manifests persist both that identity and the result content
+SHA-256, and status, collection, receipt, and completion refuse a result
+pathname whose identity or persisted digest differs, so replacement regular
+files or same-inode rewrites cannot be consumed. Completion creates the result
+exclusively, records its identity and digest, syncs and closes it before
+publishing, keeps a guard descriptor open over the same inode, checks the
+guard content digest before revalidating the directory entry, repeats both
+checks immediately before manifest rename, and on rollback removes only the
+result entry that still matches the created descriptor's identity, size, and
+content digest (using atomic quarantine on Unix and handle-relative
+link-based restoration on the non-Unix fallback); rollback preserves and
+reports a same-inode edited or replaced result instead of deleting it. The
+manifest is replaced with a newly created file rather than truncating a
+potentially hard-linked inode. It accepts only exact
 independently constructed path spellings: physical runs paths, current
 lexical paths, or a verified legacy lexical state-root spelling whose symlinks
 still resolve to the selected physical state root and runs directory, and

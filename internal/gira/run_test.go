@@ -397,9 +397,9 @@ func TestRunResultRefreshAndReadRejectSymlinkReplacement(t *testing.T) {
 		ManifestPath: filepath.Join(runDir, "manifest.json"),
 		ResultPath:   filepath.Join(runDir, "result.md"),
 	}
-	refreshed, _ := RefreshRunManifest(manifest, time.Now().UTC())
-	if refreshed.Status == "completed" {
-		t.Fatalf("symlinked result marked run completed: %+v", refreshed)
+	refreshed, _, refreshErr := RefreshRunManifest(manifest, time.Now().UTC())
+	if refreshErr == nil || refreshed.Status == "completed" {
+		t.Fatalf("symlinked result refresh = status %q err %v, want refusal", refreshed.Status, refreshErr)
 	}
 	if result, err := ReadRunResult(manifest); err == nil {
 		t.Fatalf("symlinked result was consumed as %q", result)
@@ -620,9 +620,9 @@ func TestSelectedRunRejectsRealDirectoryReplacement(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(runDir, "result.md"), []byte("foreign result\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	refreshed, _ := RefreshRunManifest(*selected, time.Now().UTC())
-	if refreshed.Status == "completed" {
-		t.Fatalf("replacement run directory result marked selected run completed: %+v", refreshed)
+	refreshed, _, refreshErr := RefreshRunManifest(*selected, time.Now().UTC())
+	if refreshErr == nil || refreshed.Status == "completed" {
+		t.Fatalf("replacement run directory refresh = status %q err %v, want refusal", refreshed.Status, refreshErr)
 	}
 	if result, err := ReadRunResult(*selected); err == nil {
 		t.Fatalf("replacement run directory result was read as %q", result)
@@ -675,5 +675,89 @@ func TestSelectedRunRejectsDeletedAndRecreatedDirectory(t *testing.T) {
 	}
 	if err := writeSelectedRunManifest(*selected); err == nil {
 		t.Fatal("recreated run directory accepted manifest write")
+	}
+}
+
+func TestCompletedRunRejectsChangedResultDigest(t *testing.T) {
+	repo := RepoRef{Owner: "StatPan", Name: "gira"}
+	stateRoot := t.TempDir()
+	runID := "completed-digest-run"
+	start, err := BuildRunStartReport(RunStartInput{
+		Repo:      repo,
+		Ticket:    1071,
+		Role:      "reviewer",
+		RunID:     runID,
+		StateRoot: stateRoot,
+		WorkDir:   t.TempDir(),
+		Apply:     true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	const original = "verdict ok\n"
+	const changed = "verdict no\n"
+	if _, err := BuildRunCompleteReport(RunCompleteInput{
+		Repo:      repo,
+		Ticket:    1071,
+		RunID:     runID,
+		StateRoot: stateRoot,
+		Result:    []byte(original),
+		Apply:     true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	selected, _, err := selectRunManifest(RunSelectInput{RunID: runID, StateRoot: stateRoot})
+	if err != nil || selected == nil {
+		t.Fatalf("selectRunManifest: %v %+v", err, selected)
+	}
+	defer selected.CloseSelectedRun()
+	if selected.ResultIdentity == "" || selected.ResultSHA256 == "" {
+		t.Fatalf("completed manifest missing result identity/digest: %+v", selected)
+	}
+	if err := os.WriteFile(start.Manifest.ResultPath, []byte(changed), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := RefreshRunManifest(*selected, time.Now().UTC()); err == nil || !strings.Contains(err.Error(), "changed after completion") {
+		t.Fatalf("same-inode changed completed result refresh error = %v, want digest refusal", err)
+	}
+	if result, err := ReadRunResult(*selected); err == nil || !strings.Contains(err.Error(), "digest changed after completion") {
+		t.Fatalf("same-inode changed completed result read = %q err %v, want digest refusal", result, err)
+	}
+	if report, err := BuildRunStatusReport(RunSelectInput{RunID: runID, StateRoot: stateRoot}); err == nil {
+		t.Fatalf("status accepted changed completed result: %+v", report)
+	}
+}
+
+func TestRefreshRejectsChangedPersistedManifestBinding(t *testing.T) {
+	repo := RepoRef{Owner: "StatPan", Name: "gira"}
+	stateRoot := t.TempDir()
+	runID := "refresh-binding-run"
+	if _, err := BuildRunStartReport(RunStartInput{
+		Repo:      repo,
+		Ticket:    1071,
+		Role:      "reviewer",
+		RunID:     runID,
+		StateRoot: stateRoot,
+		WorkDir:   t.TempDir(),
+		Apply:     true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	selected, _, err := selectRunManifest(RunSelectInput{RunID: runID, StateRoot: stateRoot})
+	if err != nil || selected == nil {
+		t.Fatalf("selectRunManifest: %v %+v", err, selected)
+	}
+	defer selected.CloseSelectedRun()
+	persisted := *selected
+	persisted.Ticket = 999
+	data, err := json.MarshalIndent(persisted, "", "  ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(selected.ManifestPath, append(data, '\n'), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if refreshed, err := refreshAndPersistSelectedRunManifest(*selected, time.Now().UTC()); err == nil {
+		t.Fatalf("refresh accepted changed manifest binding: %+v", refreshed)
 	}
 }

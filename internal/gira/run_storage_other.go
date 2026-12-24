@@ -4,14 +4,18 @@ package gira
 
 import (
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
 	"time"
 )
+
+func isFDExhaustion(error) bool { return false }
 
 type anchoredDir struct {
 	root *os.Root
@@ -420,6 +424,61 @@ func (d *anchoredDir) removeIfMatchesChecked(name string, expected os.FileInfo, 
 	_ = current.Close()
 	return removeErr
 }
+
+func (d *anchoredDir) removeIfOwnedDigest(name string, expected os.FileInfo, digest [32]byte, size int) error {
+	if expected == nil {
+		return nil
+	}
+	if err := d.checkRoot(); err != nil {
+		return err
+	}
+	var random [16]byte
+	if _, err := rand.Read(random[:]); err != nil {
+		return err
+	}
+	quarantine := ".gira-cleanup-" + hex.EncodeToString(random[:])
+	if err := d.root.Rename(name, quarantine); err != nil {
+		if os.IsNotExist(err) {
+			return nil
+		}
+		return err
+	}
+	restore := func(cause error) error {
+		if linkErr := d.root.Link(quarantine, name); linkErr != nil {
+			return errors.Join(cause, fmt.Errorf("restore quarantined %q entry from %q: %w", name, quarantine, linkErr))
+		}
+		if removeErr := d.root.Remove(quarantine); removeErr != nil {
+			return errors.Join(cause, fmt.Errorf("remove quarantine %q: %w", quarantine, removeErr))
+		}
+		return cause
+	}
+	current, err := d.openRead(quarantine)
+	if err != nil {
+		return restore(err)
+	}
+	info, statErr := current.Stat()
+	if statErr != nil {
+		_ = current.Close()
+		return restore(statErr)
+	}
+	if !os.SameFile(expected, info) || info.Size() != int64(size) {
+		_ = current.Close()
+		return restore(fmt.Errorf("result entry %q changed before removal; preserved existing content", name))
+	}
+	data, readErr := io.ReadAll(current)
+	closeErr := current.Close()
+	if readErr != nil {
+		return restore(readErr)
+	}
+	if closeErr != nil {
+		return restore(closeErr)
+	}
+	if sha256.Sum256(data) != digest {
+		return restore(fmt.Errorf("result entry %q content changed before removal; preserved existing content", name))
+	}
+	return d.root.Remove(quarantine)
+}
+
 func (d *anchoredDir) cloneHandle() (*os.File, error) {
 	return nil, fmt.Errorf("verified directory handle duplication is not supported on this platform")
 }

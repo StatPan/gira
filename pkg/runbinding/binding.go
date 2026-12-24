@@ -42,6 +42,7 @@ var (
 	beforeFinalRuntimeRecheck  = func() {}
 	afterFinalRuntimeRecheck   = func() {}
 	beforeLastInstructionCheck = func() {}
+	beforeFinalDirectState     = func() {}
 )
 
 // FileBinding records one instruction file resolved upward from a source root.
@@ -322,12 +323,13 @@ func Capture(opts Options) (Binding, error) {
 		return Binding{}, fmt.Errorf("instruction files changed during capture; retry")
 	}
 	files = finalInstructionFiles
-	if err := checkDirectState(); err != nil {
-		return Binding{}, err
-	}
 	metadataDigest, err := directTrackedMetadataDigest(topLevelPath, lastEntries)
 	if err != nil {
 		return Binding{}, fmt.Errorf("capture tracked metadata: %w", err)
+	}
+	beforeFinalDirectState()
+	if err := checkDirectState(); err != nil {
+		return Binding{}, err
 	}
 	beforeLastInstructionCheck()
 	lastInstructionFiles, err := readInstructions()

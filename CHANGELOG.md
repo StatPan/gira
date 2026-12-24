@@ -61,9 +61,18 @@ Added:
   lock. Verified executor manifests record result-file identity and result
   consumers reject replaced paths; collection refuses empty reservations.
   Completion consistently refuses existing result entries, syncs/closes the
-  result before publishing, verifies entry identity and content digest
-  immediately before manifest rename and on rollback, and removes only its
-  own created result.
+  result before publishing, checks the guard content digest before
+  revalidating the entry and repeats both immediately before manifest rename,
+  persists result identity and result SHA-256 so completed status and
+  collection reject replacement files and same-inode rewrites, and on
+  rollback removes only an entry matching the created identity, size, and
+  digest so edited or replaced content is preserved and reported. The
+  `--exec` launcher transition now takes the run-directory lock, rereads the
+  persisted manifest, refuses already-completed runs before starting, and
+  publishes the running PID and result identity under that lock. Run metadata
+  baseline is captured before the final direct tracked-content scan, and run
+  selection retains only the current best verified directory handle while
+  propagating descriptor exhaustion.
   Run completion rejects `.`/`..` run IDs, requires manifest directory and
   content agreement, opens regular files nonblocking through no-follow
   handles, atomically replaces the manifest without truncating hard links, and

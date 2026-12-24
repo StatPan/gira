@@ -729,3 +729,102 @@ func TestRunStartVerifyLocalRunsAfterFinalLookup(t *testing.T) {
 		})
 	}
 }
+
+func TestRunStartVerifyLocalRefusesCompletedRunBeforeLaunchTransition(t *testing.T) {
+	if !gira.VerifiedExecutorSupported() {
+		t.Skip("verified executor requires /proc fd path support")
+	}
+	execCalls := installRunStartPreviewStubs(t, previewBinding())
+	workDir, stateRoot := newVerifyLocalRepo(t)
+	previewPath, preview := previewVerifyLocal(t, stateRoot, workDir)
+	oldHook := beforeRunStartTransitionLock
+	t.Cleanup(func() { beforeRunStartTransitionLock = oldHook })
+	completed := false
+	beforeRunStartTransitionLock = func() {
+		if completed {
+			return
+		}
+		completed = true
+		if _, err := gira.BuildRunCompleteReport(gira.RunCompleteInput{
+			Repo:      gira.RepoRef{Owner: "StatPan", Name: "gira"},
+			Ticket:    1069,
+			RunID:     preview.Manifest.RunID,
+			StateRoot: stateRoot,
+			Result:    []byte("completed before launch transition\n"),
+			Apply:     true,
+		}); err != nil {
+			t.Fatalf("complete run before launcher lock: %v", err)
+		}
+	}
+	code, stdout, stderr := applyVerifyLocal(t, stateRoot, workDir, previewPath, "--verify-local")
+	if code == 0 {
+		t.Fatalf("launcher executed completed run: stdout=%s", stdout)
+	}
+	if !strings.Contains(stderr, "already completed") {
+		t.Fatalf("stderr missing completed-run refusal: %s", stderr)
+	}
+	if len(*execCalls) != 0 {
+		t.Fatalf("exec calls = %d, want 0", len(*execCalls))
+	}
+	data, err := os.ReadFile(preview.Manifest.ManifestPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var persisted gira.RunManifest
+	if err := json.Unmarshal(data, &persisted); err != nil {
+		t.Fatal(err)
+	}
+	if persisted.Status != "completed" || persisted.ResultSHA256 == "" {
+		t.Fatalf("persisted manifest was overwritten after completion: %+v", persisted)
+	}
+	result, err := os.ReadFile(preview.Manifest.ResultPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(result) != "completed before launch transition\n" {
+		t.Fatalf("recorded result was overwritten: %q", result)
+	}
+}
+
+func TestRunStartVerifyLocalExecReportsStoredResultIdentity(t *testing.T) {
+	if !gira.VerifiedExecutorSupported() {
+		t.Skip("verified executor requires /proc fd path support")
+	}
+	installRunStartPreviewStubs(t, previewBinding())
+	baseStart := startRunProcess
+	startRunProcess = func(manifest gira.RunManifest) (int, error) {
+		prepared, err := gira.PrepareRunExecutor(manifest, manifest.Command)
+		if err != nil {
+			t.Fatalf("PrepareRunExecutor: %v", err)
+		}
+		prepared.CloseParent()
+		prepared.ReleaseResult()
+		_ = prepared.WaitStarted()
+		return 4242, nil
+	}
+	t.Cleanup(func() { startRunProcess = baseStart })
+	workDir, stateRoot := newVerifyLocalRepo(t)
+	previewPath, _ := previewVerifyLocal(t, stateRoot, workDir)
+	code, stdout, stderr := applyVerifyLocal(t, stateRoot, workDir, previewPath, "--verify-local")
+	if code != 0 {
+		t.Fatalf("verified apply exit=%d stderr=%s", code, stderr)
+	}
+	var applied gira.RunStartReport
+	if err := json.Unmarshal([]byte(stdout), &applied); err != nil {
+		t.Fatalf("decode apply: %v\n%s", err, stdout)
+	}
+	if applied.Manifest.ResultIdentity == "" {
+		t.Fatalf("apply report omitted stored result identity: %+v", applied.Manifest)
+	}
+	data, err := os.ReadFile(applied.Manifest.ManifestPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var persisted gira.RunManifest
+	if err := json.Unmarshal(data, &persisted); err != nil {
+		t.Fatal(err)
+	}
+	if persisted.ResultIdentity != applied.Manifest.ResultIdentity {
+		t.Fatalf("persisted result identity = %q, report = %q", persisted.ResultIdentity, applied.Manifest.ResultIdentity)
+	}
+}

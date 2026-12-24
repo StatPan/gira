@@ -4,6 +4,7 @@ package gira
 
 import (
 	"encoding/json"
+	"fmt"
 	"io"
 	"os"
 	"os/exec"
@@ -711,10 +712,61 @@ func TestVerifiedRunResultIdentityRejectsReplacementRegularFile(t *testing.T) {
 	if err := os.WriteFile(resultPath, []byte("replacement verdict\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if refreshed, _ := RefreshRunManifest(manifest, time.Now().UTC()); refreshed.Status == "completed" {
-		t.Fatalf("replaced result marked run completed: %+v", refreshed)
+	if refreshed, _, refreshErr := RefreshRunManifest(manifest, time.Now().UTC()); refreshErr == nil || refreshed.Status == "completed" {
+		t.Fatalf("replaced result refresh = status %q err %v, want identity refusal", refreshed.Status, refreshErr)
 	}
 	if result, err := ReadRunResult(manifest); err == nil || !strings.Contains(err.Error(), "identity changed") {
 		t.Fatalf("replaced result read = %q err=%v, want identity refusal", result, err)
+	}
+}
+
+func TestSelectRunManifestKeepsOnlyBestHandleUnderFDLimit(t *testing.T) {
+	var limit syscall.Rlimit
+	if err := syscall.Getrlimit(syscall.RLIMIT_NOFILE, &limit); err != nil {
+		t.Skipf("getrlimit unavailable: %v", err)
+	}
+	if limit.Cur < 64 {
+		t.Skipf("soft fd limit too low for selection stress: %d", limit.Cur)
+	}
+	stateRoot := t.TempDir()
+	workDir := t.TempDir()
+	repo := RepoRef{Owner: "StatPan", Name: "gira"}
+	const runCount = 80
+	base := time.Date(2026, 12, 25, 3, 4, 5, 0, time.UTC)
+	for i := 0; i < runCount; i++ {
+		runID := fmt.Sprintf("fd-run-%03d", i)
+		if _, err := BuildRunStartReport(RunStartInput{
+			Repo:      repo,
+			Ticket:    1071,
+			Role:      "reviewer",
+			RunID:     runID,
+			StateRoot: stateRoot,
+			WorkDir:   workDir,
+			Prompt:    []byte("{}\n"),
+			Apply:     true,
+			Now:       base.Add(time.Duration(i) * time.Minute),
+		}); err != nil {
+			t.Fatalf("create run %d: %v", i, err)
+		}
+	}
+	restricted := limit
+	restricted.Cur = 48
+	if restricted.Cur > restricted.Max {
+		restricted.Cur = restricted.Max
+	}
+	if err := syscall.Setrlimit(syscall.RLIMIT_NOFILE, &restricted); err != nil {
+		t.Skipf("setrlimit unavailable: %v", err)
+	}
+	t.Cleanup(func() { _ = syscall.Setrlimit(syscall.RLIMIT_NOFILE, &limit) })
+	selected, matches, err := selectRunManifest(RunSelectInput{StateRoot: stateRoot, Latest: true})
+	if err != nil {
+		t.Fatalf("selectRunManifest under fd limit: %v", err)
+	}
+	if selected == nil || selected.RunID != fmt.Sprintf("fd-run-%03d", runCount-1) {
+		t.Fatalf("selected = %+v, want newest run", selected)
+	}
+	defer selected.CloseSelectedRun()
+	if len(matches) != runCount {
+		t.Fatalf("matches = %d, want %d", len(matches), runCount)
 	}
 }

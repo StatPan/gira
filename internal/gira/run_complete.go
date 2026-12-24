@@ -19,6 +19,10 @@ const RunCompleteReportSchemaVersion = "gira-run-complete-report/v1"
 
 const maxRunResultBytes = 1 << 20
 
+// afterRunCompleteGuardCheck is a no-op production hook used by tests to
+// mutate the result during publication verification.
+var afterRunCompleteGuardCheck = func() {}
+
 type RunCompleteInput struct {
 	Repo      RepoRef
 	Ticket    int
@@ -189,7 +193,10 @@ func BuildRunCompleteReport(input RunCompleteInput) (RunCompleteReport, error) {
 	// Reconcile launcher state before accepting a new result. A run whose
 	// launcher already wrote result.md is complete even if its manifest still
 	// says running; run status uses the same rule.
-	refreshed, _ := RefreshRunManifest(manifest, now)
+	refreshed, _, err := RefreshRunManifest(manifest, now)
+	if err != nil {
+		return RunCompleteReport{}, err
+	}
 	manifest = refreshed
 	statusBefore := strings.ToLower(strings.TrimSpace(manifest.Status))
 	switch statusBefore {
@@ -245,6 +252,8 @@ func BuildRunCompleteReport(input RunCompleteInput) (RunCompleteReport, error) {
 		return RunCompleteReport{}, fmt.Errorf("inspect run result: %w", err)
 	}
 	manifest.ResultIdentity = fileSystemIdentity(resultInfo)
+	manifest.ResultSHA256 = report.ResultSHA256
+	report.Manifest = manifest
 	updatedManifestData, err := json.MarshalIndent(manifest, "", "  ")
 	if err != nil {
 		_ = file.Close()
@@ -254,7 +263,12 @@ func BuildRunCompleteReport(input RunCompleteInput) (RunCompleteReport, error) {
 	updatedManifestData = append(updatedManifestData, '\n')
 	fileClosed := false
 	rollback := func(cause error, guard *os.File) error {
-		removeErr := runDirHandle.removeIfOwned("result.md", resultInfo)
+		var removeErr error
+		if guard != nil {
+			removeErr = runDirHandle.removeIfOwnedDigest("result.md", resultInfo, digest, len(input.Result))
+		} else {
+			removeErr = runDirHandle.removeIfOwned("result.md", resultInfo)
+		}
 		var extra []error
 		if !fileClosed {
 			fileClosed = true
@@ -273,21 +287,6 @@ func BuildRunCompleteReport(input RunCompleteInput) (RunCompleteReport, error) {
 		return errors.Join(append([]error{cause}, extra...)...)
 	}
 	verifyResultEntry := func(guard *os.File) error {
-		current, err := runDirHandle.openRead("result.md")
-		if err != nil {
-			return fmt.Errorf("verify run result path: %w", err)
-		}
-		info, statErr := current.Stat()
-		closeErr := current.Close()
-		if statErr != nil {
-			return fmt.Errorf("inspect run result path: %w", statErr)
-		}
-		if closeErr != nil {
-			return fmt.Errorf("close run result verification: %w", closeErr)
-		}
-		if !os.SameFile(resultInfo, info) || info.Size() != int64(len(input.Result)) {
-			return fmt.Errorf("run result was replaced before completion was published")
-		}
 		if guard != nil {
 			if _, err := guard.Seek(0, io.SeekStart); err != nil {
 				return fmt.Errorf("rewind run result guard: %w", err)
@@ -302,6 +301,22 @@ func BuildRunCompleteReport(input RunCompleteInput) (RunCompleteReport, error) {
 			if _, err := guard.Seek(0, io.SeekStart); err != nil {
 				return fmt.Errorf("rewind run result guard: %w", err)
 			}
+			afterRunCompleteGuardCheck()
+		}
+		current, err := runDirHandle.openRead("result.md")
+		if err != nil {
+			return fmt.Errorf("verify run result path: %w", err)
+		}
+		info, statErr := current.Stat()
+		closeErr := current.Close()
+		if statErr != nil {
+			return fmt.Errorf("inspect run result path: %w", statErr)
+		}
+		if closeErr != nil {
+			return fmt.Errorf("close run result verification: %w", closeErr)
+		}
+		if !os.SameFile(resultInfo, info) || info.Size() != int64(len(input.Result)) {
+			return fmt.Errorf("run result was replaced before completion was published")
 		}
 		return nil
 	}

@@ -146,7 +146,22 @@ func (d *anchoredDir) lock() (func(), error) {
 	if err := d.checkRoot(); err != nil {
 		return nil, err
 	}
-	return func() {}, nil
+	const lockName = ".gira-run.lock"
+	if err := d.rejectSymlink(lockName); err != nil {
+		return nil, err
+	}
+	file, err := d.root.OpenFile(lockName, os.O_RDWR|os.O_CREATE, 0o600)
+	if err != nil {
+		return nil, fmt.Errorf("open run directory lock: %w", err)
+	}
+	if err := lockRunDirectoryFile(file); err != nil {
+		_ = file.Close()
+		return nil, fmt.Errorf("lock run directory: %w", err)
+	}
+	return func() {
+		unlockRunDirectoryFile(file)
+		_ = file.Close()
+	}, nil
 }
 
 func (d *anchoredDir) mkdir(name string) error {

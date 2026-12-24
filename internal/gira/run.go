@@ -561,12 +561,16 @@ func refreshAndPersistSelectedRunManifest(manifest RunManifest, now time.Time) (
 }
 
 func RefreshRunManifest(manifest RunManifest, now time.Time) (RunManifest, bool, error) {
+	return refreshRunManifest(manifest, now, inspectRunResult)
+}
+
+func refreshRunManifest(manifest RunManifest, now time.Time, inspect func(RunManifest) (bool, bool, string, error)) (RunManifest, bool, error) {
 	if now.IsZero() {
 		now = time.Now().UTC()
 	}
 	if manifest.Status != "running" {
 		if manifest.Status == "completed" && (manifest.ResultIdentity != "" || manifest.ResultSHA256 != "") {
-			exists, hasContent, digest, err := inspectRunResult(manifest)
+			exists, hasContent, digest, err := inspect(manifest)
 			if err != nil {
 				return manifest, false, fmt.Errorf("verify completed run result: %w", err)
 			}
@@ -581,17 +585,18 @@ func RefreshRunManifest(manifest RunManifest, now time.Time) (RunManifest, bool,
 	}
 	refreshed := manifest
 	refreshed.LastObservedAt = now.Format(time.RFC3339)
-	exists, hasContent, digest, err := inspectRunResult(manifest)
+	exists, hasContent, digest, err := inspect(manifest)
 	if err != nil {
 		return manifest, false, fmt.Errorf("verify running run result: %w", err)
 	}
-	if exists && hasContent {
+	processAlive := manifest.PID > 0 && processRunning(manifest.PID)
+	if exists && hasContent && !processAlive {
 		refreshed.Status = "completed"
 		refreshed.ResultSHA256 = digest
 		refreshed.FinishedAt = refreshed.LastObservedAt
 		return refreshed, true, nil
 	}
-	if manifest.PID > 0 && !processRunning(manifest.PID) {
+	if manifest.PID > 0 && !processAlive {
 		refreshed.Status = "exited"
 		refreshed.FinishedAt = refreshed.LastObservedAt
 		return refreshed, true, nil
@@ -831,41 +836,46 @@ func readRunResultBytes(manifest RunManifest) ([]byte, error) {
 	return data, nil
 }
 
+func inspectRunResultInDir(manifest RunManifest, runDir *anchoredDir) (bool, bool, string, error) {
+	file, err := runDir.openRead("result.md")
+	if err != nil {
+		if os.IsNotExist(err) {
+			return false, false, "", nil
+		}
+		return false, false, "", err
+	}
+	info, statErr := file.Stat()
+	if statErr != nil {
+		_ = file.Close()
+		return false, false, "", statErr
+	}
+	if err := checkResultIdentity(manifest, info); err != nil {
+		_ = file.Close()
+		return false, false, "", err
+	}
+	data, readErr := io.ReadAll(file)
+	closeErr := file.Close()
+	if readErr != nil {
+		return false, false, "", readErr
+	}
+	if closeErr != nil {
+		return false, false, "", closeErr
+	}
+	return true, len(strings.TrimSpace(string(data))) > 0, sha256HexBytes(data), nil
+}
+
 func inspectRunResult(manifest RunManifest) (bool, bool, string, error) {
-	exists := false
-	hasContent := false
-	digest := ""
+	var exists, hasContent bool
+	var digest string
 	err := withRunDir(manifest, func(runDir *anchoredDir) error {
-		file, err := runDir.openRead("result.md")
-		if err != nil {
-			if os.IsNotExist(err) {
-				return nil
-			}
-			return err
-		}
-		info, statErr := file.Stat()
-		if statErr != nil {
-			_ = file.Close()
-			return statErr
-		}
-		if err := checkResultIdentity(manifest, info); err != nil {
-			_ = file.Close()
-			return err
-		}
-		data, readErr := io.ReadAll(file)
-		closeErr := file.Close()
-		if readErr != nil {
-			return readErr
-		}
-		if closeErr != nil {
-			return closeErr
-		}
-		exists = true
-		hasContent = len(strings.TrimSpace(string(data))) > 0
-		digest = sha256HexBytes(data)
-		return nil
+		var inspectErr error
+		exists, hasContent, digest, inspectErr = inspectRunResultInDir(manifest, runDir)
+		return inspectErr
 	})
-	return exists, hasContent, digest, err
+	if err != nil {
+		return false, false, "", err
+	}
+	return exists, hasContent, digest, nil
 }
 
 func ReadRunResult(manifest RunManifest) (string, error) {
@@ -1231,6 +1241,32 @@ func ResolveRunWorkDir(path string) (string, error) {
 		return "", fmt.Errorf("resolve workdir %q: not a directory", path)
 	}
 	return filepath.Clean(resolved), nil
+}
+
+// RevalidateRunLocalBinding recaptures a bound run's local state using the
+// original state-root/workdir expressions and prompt. It is used after waiting
+// for the launch transition lock and before execution so local changes made
+// after record creation cannot be executed.
+func RevalidateRunLocalBinding(binding runbinding.Binding, stateRoot, workDir string, prompt []byte) error {
+	if err := runbinding.Validate(binding); err != nil {
+		return fmt.Errorf("invalid run local_binding: %w", err)
+	}
+	stateRootExpr, err := runStateRootExpression(stateRoot)
+	if err != nil {
+		return err
+	}
+	current, err := runbinding.Capture(runbinding.Options{
+		WorkDir:   workDir,
+		StateRoot: stateRootExpr,
+		Prompt:    prompt,
+	})
+	if err != nil {
+		return fmt.Errorf("verify local binding before execution: %v; execution refused", err)
+	}
+	if mismatches := runbinding.Compare(binding, current, runbinding.CompareOptions{}); len(mismatches) > 0 {
+		return fmt.Errorf("run start local binding mismatch: %s; execution refused, re-run the preview for the current local state", strings.Join(mismatches, "; "))
+	}
+	return nil
 }
 
 // ValidateRunStartPreview compares the live run start input against a parsed

@@ -165,10 +165,12 @@ verified again before the binding is returned. A HEAD, tracked-file, instruction
 storage change made during capture therefore fails instead of being hidden.
 The tracked diff is computed against the captured HEAD commit and binds both
 worktree changes and staged index changes, so restoring working-tree bytes
-after staging does not hide an index change; the binding digest also includes
-a direct hash of tracked entry metadata and worktree file contents, so a
-same-size tracked edit hidden from git by stat-cache settings is still
-detected between preview and apply. It explicitly disables submodule ignoring,
+after staging does not hide an index change; the persisted binding digest also
+includes a direct hash of tracked entry contents, tracked worktree metadata
+(size, mode, modification and inode change times, excluding access times), and
+initialized submodule HEADs without raw index stat-cache bytes, so a same-size
+tracked edit hidden from git by stat-cache settings or a metadata-only change
+such as an mtime rewrite is still detected between preview and apply. It explicitly disables submodule ignoring,
 forces short submodule output regardless of `diff.submodule`, and fails closed
 on dirty submodule working trees whose different contents would otherwise
 share the same dirty marker; dirty submodules, including renamed submodule
@@ -179,15 +181,18 @@ index, tracked entries, tracked worktree contents, and initialized submodule
 indices without spawning git, and revalidates the physical state root, runs
 directory, and workdir identity; instruction files are then rechecked again
 after that direct scan, and tracked worktree metadata (size, modification and
-inode change times, excluding access times) plus main and initialized
-submodule index bytes is captured before the final direct content scan and
-rehashed after the final instruction scan, so a commit or tracked edit made
-during the final git queries, an untracked instruction edit during the direct
-scan, a metadata-only edit during the final direct scan, or a tracked or
-index-only edit during the last instruction scan cannot return a stale
-binding.
+inode change times, excluding access times), initialized submodule HEADs, plus
+main and initialized submodule index bytes is captured before the final direct
+content scan and rehashed after the final instruction scan; the initial
+persisted binding metadata is also rehashed at the end, so a commit, submodule
+HEAD move to another same-tree commit, tracked edit made during the final git
+queries, an untracked instruction edit during the direct scan, a metadata-only
+edit during the final direct scan, or a tracked or index-only edit during the
+last instruction scan cannot return a stale binding.
 Uninitialized submodules keep their gitlink entry without failing the binding;
-the persisted binding digest excludes raw submodule index stat-cache bytes.
+the persisted binding digest includes tracked worktree metadata and
+initialized submodule HEADs but excludes raw main and submodule index
+stat-cache bytes.
 Allocation and manifest paths use
 the verified physical runs directory rather than re-resolving the symlink;
 storage directories are created and opened component by component without
@@ -225,7 +230,9 @@ Platforms whose executor prerequisites are unavailable fail verified `--exec`
 preflight closed before any write. The
 non-Unix storage fallback uses `os.Root` handle-relative operations, checks
 opened directory identity against the inspected component, and rejects
-symlinked components. Replacing a verified storage pathname with a symlink after capture
+symlinked components; its manifest transition lock uses a hidden
+`.gira-run.lock` file with an exclusive Windows `LockFileEx` lock, and other
+non-Unix platforms fail closed rather than running unlocked transitions. Replacing a verified storage pathname with a symlink after capture
 therefore cannot redirect private writes. An unchanged existing runs symlink
 is valid because the binding records its physical target, and a verified run
 started through that symlink can be completed through the same state root.
@@ -264,7 +271,20 @@ content digest (using atomic quarantine on Unix and handle-relative
 link-based restoration on the non-Unix fallback); rollback preserves and
 reports a same-inode edited or replaced result instead of deleting it. The
 manifest is replaced with a newly created file rather than truncating a
-potentially hard-linked inode. It accepts only exact
+potentially hard-linked inode. Completion reuses its pinned physical
+run-directory handle for legacy lexical state-root symlink manifests,
+including running manifests whose launcher exited without output, so refresh
+does not fail by re-traversing the accepted symlink. While a running manifest
+still names a live PID, partial nonempty result output keeps the run running
+without persisting an early digest; only an exited process marks the result
+completed and records its final SHA-256. Before `--exec` starts a verified
+executor, the launcher rereads the manifest under the transition lock, refuses
+a completed run, and recaptures the full local binding so changes made while
+waiting for the lock prevent execution. Completion rollback always verifies
+the created result by identity, size, and content digest, including before a
+guard descriptor exists, so a concurrent append or same-inode rewrite is
+preserved instead of deleted, and publication verifies the guard digest both
+before and after path entry revalidation. It accepts only exact
 independently constructed path spellings: physical runs paths, current
 lexical paths, or a verified legacy lexical state-root spelling whose symlinks
 still resolve to the selected physical state root and runs directory, and

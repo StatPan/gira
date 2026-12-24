@@ -42,9 +42,14 @@ Added:
   config-independent diff and Git configuration overrides, submodule ignoring
   disabled, short submodule output, and structured dirty-submodule detection
   including renamed records, and ends with a no-subprocess pass that reads
-  HEAD directly from git files, rehashes the index and tracked worktree
-  contents, and revalidates storage and workdir identity so commits or edits
-  during the final git queries cannot return a stale binding. Verified
+  HEAD directly from git files, rehashes the index, tracked worktree
+  contents, initialized submodule HEADs, and tracked metadata, and
+  revalidates storage and workdir identity so commits, submodule HEAD drift,
+  or edits during the final git queries cannot return a stale binding. The
+  persisted binding digest includes tracked worktree metadata (size, mode,
+  mtime and inode change) and initialized submodule HEADs without raw index
+  stat-cache bytes, so metadata-only changes between preview and apply are
+  rejected. Verified
   allocation/writes, manifest/log openings, prompt verification, and execution
   use no-follow directory handles; the prompt is snapshotted to an unlinked
   descriptor, the verified workdir handle supplies the child's working
@@ -68,11 +73,20 @@ Added:
   rollback removes only an entry matching the created identity, size, and
   digest so edited or replaced content is preserved and reported. The
   `--exec` launcher transition now takes the run-directory lock, rereads the
-  persisted manifest, refuses already-completed runs before starting, and
-  publishes the running PID and result identity under that lock. Run metadata
-  baseline is captured before the final direct tracked-content scan, and run
-  selection retains only the current best verified directory handle while
-  propagating descriptor exhaustion.
+  persisted manifest, refuses already-completed runs before starting,
+  recaptures the full local binding so changes made while waiting for the lock
+  prevent execution, and publishes the running PID and result identity under
+  that lock. Running manifests keep partial result output in running state
+  while the launcher PID is alive and record the final digest only after exit;
+  legacy lexical state-root symlink manifests reuse the pinned completion
+  directory handle during running refresh. Publication verifies the guard
+  digest before and after entry revalidation, rollback always verifies
+  identity, size, and content digest (preserving appended or rewritten results
+  even before guard establishment), and non-Unix transitions use a hidden
+  run-directory lock file with exclusive Windows LockFileEx locking. Run
+  metadata baseline is captured before the final direct tracked-content scan,
+  and run selection retains only the current best verified directory handle
+  while propagating descriptor exhaustion.
   Run completion rejects `.`/`..` run IDs, requires manifest directory and
   content agreement, opens regular files nonblocking through no-follow
   handles, atomically replaces the manifest without truncating hard links, and

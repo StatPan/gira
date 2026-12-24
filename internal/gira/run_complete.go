@@ -19,9 +19,12 @@ const RunCompleteReportSchemaVersion = "gira-run-complete-report/v1"
 
 const maxRunResultBytes = 1 << 20
 
-// afterRunCompleteGuardCheck is a no-op production hook used by tests to
-// mutate the result during publication verification.
-var afterRunCompleteGuardCheck = func() {}
+// afterRunCompleteGuardCheck and afterRunCompleteResultSync are no-op
+// production hooks used by tests to mutate the result at publication points.
+var (
+	afterRunCompleteGuardCheck = func() {}
+	afterRunCompleteResultSync = func() {}
+)
 
 type RunCompleteInput struct {
 	Repo      RepoRef
@@ -193,7 +196,9 @@ func BuildRunCompleteReport(input RunCompleteInput) (RunCompleteReport, error) {
 	// Reconcile launcher state before accepting a new result. A run whose
 	// launcher already wrote result.md is complete even if its manifest still
 	// says running; run status uses the same rule.
-	refreshed, _, err := RefreshRunManifest(manifest, now)
+	refreshed, _, err := refreshRunManifest(manifest, now, func(m RunManifest) (bool, bool, string, error) {
+		return inspectRunResultInDir(m, runDirHandle)
+	})
 	if err != nil {
 		return RunCompleteReport{}, err
 	}
@@ -251,24 +256,21 @@ func BuildRunCompleteReport(input RunCompleteInput) (RunCompleteReport, error) {
 		_ = file.Close()
 		return RunCompleteReport{}, fmt.Errorf("inspect run result: %w", err)
 	}
+	cleanupDigest := digest
+	cleanupSize := len(input.Result)
 	manifest.ResultIdentity = fileSystemIdentity(resultInfo)
 	manifest.ResultSHA256 = report.ResultSHA256
 	report.Manifest = manifest
 	updatedManifestData, err := json.MarshalIndent(manifest, "", "  ")
 	if err != nil {
 		_ = file.Close()
-		_ = runDirHandle.removeIfOwned("result.md", resultInfo)
+		_ = runDirHandle.removeIfOwnedDigest("result.md", resultInfo, sha256.Sum256(nil), 0)
 		return RunCompleteReport{}, fmt.Errorf("encode run manifest: %w", err)
 	}
 	updatedManifestData = append(updatedManifestData, '\n')
 	fileClosed := false
 	rollback := func(cause error, guard *os.File) error {
-		var removeErr error
-		if guard != nil {
-			removeErr = runDirHandle.removeIfOwnedDigest("result.md", resultInfo, digest, len(input.Result))
-		} else {
-			removeErr = runDirHandle.removeIfOwned("result.md", resultInfo)
-		}
+		removeErr := runDirHandle.removeIfOwnedDigest("result.md", resultInfo, cleanupDigest, cleanupSize)
 		var extra []error
 		if !fileClosed {
 			fileClosed = true
@@ -286,21 +288,30 @@ func BuildRunCompleteReport(input RunCompleteInput) (RunCompleteReport, error) {
 		}
 		return errors.Join(append([]error{cause}, extra...)...)
 	}
+	verifyGuardDigest := func(guard *os.File) error {
+		if guard == nil {
+			return nil
+		}
+		if _, err := guard.Seek(0, io.SeekStart); err != nil {
+			return fmt.Errorf("rewind run result guard: %w", err)
+		}
+		guarded, readErr := io.ReadAll(guard)
+		if readErr != nil {
+			return fmt.Errorf("read run result guard: %w", readErr)
+		}
+		if len(guarded) != len(input.Result) || sha256.Sum256(guarded) != digest {
+			return fmt.Errorf("run result contents changed before completion was published")
+		}
+		if _, err := guard.Seek(0, io.SeekStart); err != nil {
+			return fmt.Errorf("rewind run result guard: %w", err)
+		}
+		return nil
+	}
 	verifyResultEntry := func(guard *os.File) error {
+		if err := verifyGuardDigest(guard); err != nil {
+			return err
+		}
 		if guard != nil {
-			if _, err := guard.Seek(0, io.SeekStart); err != nil {
-				return fmt.Errorf("rewind run result guard: %w", err)
-			}
-			guarded, readErr := io.ReadAll(guard)
-			if readErr != nil {
-				return fmt.Errorf("read run result guard: %w", readErr)
-			}
-			if len(guarded) != len(input.Result) || sha256.Sum256(guarded) != digest {
-				return fmt.Errorf("run result contents changed before completion was published")
-			}
-			if _, err := guard.Seek(0, io.SeekStart); err != nil {
-				return fmt.Errorf("rewind run result guard: %w", err)
-			}
 			afterRunCompleteGuardCheck()
 		}
 		current, err := runDirHandle.openRead("result.md")
@@ -318,14 +329,24 @@ func BuildRunCompleteReport(input RunCompleteInput) (RunCompleteReport, error) {
 		if !os.SameFile(resultInfo, info) || info.Size() != int64(len(input.Result)) {
 			return fmt.Errorf("run result was replaced before completion was published")
 		}
-		return nil
+		return verifyGuardDigest(guard)
 	}
-	if _, err := file.Write(input.Result); err != nil {
-		return RunCompleteReport{}, rollback(fmt.Errorf("write run result: %w", err), nil)
+	written, writeErr := file.Write(input.Result)
+	if writeErr != nil {
+		if written < 0 {
+			written = 0
+		}
+		if written > len(input.Result) {
+			written = len(input.Result)
+		}
+		cleanupSize = written
+		cleanupDigest = sha256.Sum256(input.Result[:written])
+		return RunCompleteReport{}, rollback(fmt.Errorf("write run result: %w", writeErr), nil)
 	}
 	if err := file.Sync(); err != nil {
 		return RunCompleteReport{}, rollback(fmt.Errorf("sync run result: %w", err), nil)
 	}
+	afterRunCompleteResultSync()
 	guard, err := runDirHandle.openRead("result.md")
 	if err != nil {
 		return RunCompleteReport{}, rollback(fmt.Errorf("verify run result path: %w", err), nil)

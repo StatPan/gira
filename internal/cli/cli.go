@@ -4897,6 +4897,12 @@ func runRunStart(args []string, stdout io.Writer, stderr io.Writer) int {
 			fmt.Fprintf(stderr, "run start: run %s is already completed; refusing to execute or overwrite it\n", report.Manifest.RunID)
 			return 1
 		}
+		if report.LocalBinding != nil {
+			if err := gira.RevalidateRunLocalBinding(*report.LocalBinding, *stateRoot, *workDir, prompt); err != nil {
+				fmt.Fprintf(stderr, "%v\n", err)
+				return 1
+			}
+		}
 		pid, err := startRunProcess(report.Manifest)
 		if err != nil {
 			fmt.Fprintf(stderr, "start run process: %v\n", err)

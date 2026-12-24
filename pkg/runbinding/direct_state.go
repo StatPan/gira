@@ -328,11 +328,23 @@ func directTrackedStateDigest(topLevelPath string, entriesOutput []byte) (string
 	return hashDirectTrackedState(topLevelPath, entriesOutput, true)
 }
 
-// directTrackedBindingDigest hashes the tracked entry metadata and worktree
-// contents without index stat-cache bytes, so it can be persisted in a binding
-// without false mismatches from index refresh metadata.
+// directTrackedBindingDigest hashes the tracked entry contents and worktree
+// metadata without index stat-cache bytes, so it can be persisted in a binding
+// without false mismatches from index refresh metadata while still detecting
+// metadata-only worktree changes such as mtime rewrites.
 func directTrackedBindingDigest(topLevelPath string, entriesOutput []byte) (string, error) {
-	return hashDirectTrackedState(topLevelPath, entriesOutput, false)
+	stateDigest, err := hashDirectTrackedState(topLevelPath, entriesOutput, false)
+	if err != nil {
+		return "", err
+	}
+	metadataDigest, err := directTrackedBindingMetadataDigest(topLevelPath, entriesOutput)
+	if err != nil {
+		return "", err
+	}
+	h := sha256.New()
+	writeDigestChunk(h, "state\x00", []byte(stateDigest))
+	writeDigestChunk(h, "metadata\x00", []byte(metadataDigest))
+	return hex.EncodeToString(h.Sum(nil)), nil
 }
 
 func metadataStructSignature(value reflect.Value) string {
@@ -420,21 +432,19 @@ func hashMetadataPath(h hash.Hash, fullPath string, recursive bool) error {
 	})
 }
 
-// directTrackedMetadataDigest re-stats tracked worktree paths and submodule
-// contents without reading file data. It is used after the final instruction
-// read to detect content changes that would only be visible through metadata
-// (size, modification or inode change time).
-func directTrackedMetadataDigest(topLevelPath string, entriesOutput []byte) (string, error) {
+func trackedMetadataDigest(topLevelPath string, entriesOutput []byte, includeIndexes bool) (string, error) {
 	h := sha256.New()
 	writeDigestChunk(h, "entries\x00", entriesOutput)
-	if gitDir, err := resolveGitDir(topLevelPath); err == nil {
-		if indexData, readErr := os.ReadFile(filepath.Join(gitDir, "index")); readErr == nil {
-			writeDigestChunk(h, "index\x00", indexData)
-		} else if !os.IsNotExist(readErr) {
-			return "", fmt.Errorf("read git index metadata: %w", readErr)
+	if includeIndexes {
+		if gitDir, err := resolveGitDir(topLevelPath); err == nil {
+			if indexData, readErr := os.ReadFile(filepath.Join(gitDir, "index")); readErr == nil {
+				writeDigestChunk(h, "index\x00", indexData)
+			} else if !os.IsNotExist(readErr) {
+				return "", fmt.Errorf("read git index metadata: %w", readErr)
+			}
+		} else {
+			return "", fmt.Errorf("resolve git directory metadata: %w", err)
 		}
-	} else {
-		return "", fmt.Errorf("resolve git directory metadata: %w", err)
 	}
 	for _, raw := range bytes.Split(entriesOutput, []byte{0}) {
 		if len(raw) == 0 {
@@ -455,10 +465,18 @@ func directTrackedMetadataDigest(topLevelPath string, entriesOutput []byte) (str
 		}
 		if recursive {
 			if subGitDir, gitErr := resolveGitDir(fullPath); gitErr == nil {
-				if subIndex, readErr := os.ReadFile(filepath.Join(subGitDir, "index")); readErr == nil {
-					writeDigestChunk(h, "subindex\x00", subIndex)
-				} else if !os.IsNotExist(readErr) {
-					return "", fmt.Errorf("read submodule index metadata %q: %w", path, readErr)
+				subHead, headErr := resolveHeadDirect(fullPath)
+				if headErr != nil {
+					writeDigestChunk(h, "subhead-error\x00", []byte(headErr.Error()))
+				} else {
+					writeDigestChunk(h, "subhead\x00", []byte(subHead))
+				}
+				if includeIndexes {
+					if subIndex, readErr := os.ReadFile(filepath.Join(subGitDir, "index")); readErr == nil {
+						writeDigestChunk(h, "subindex\x00", subIndex)
+					} else if !os.IsNotExist(readErr) {
+						return "", fmt.Errorf("read submodule index metadata %q: %w", path, readErr)
+					}
 				}
 			} else if !os.IsNotExist(gitErr) {
 				return "", fmt.Errorf("resolve submodule git directory metadata %q: %w", path, gitErr)
@@ -466,4 +484,20 @@ func directTrackedMetadataDigest(topLevelPath string, entriesOutput []byte) (str
 		}
 	}
 	return hex.EncodeToString(h.Sum(nil)), nil
+}
+
+// directTrackedMetadataDigest re-stats tracked worktree paths, initialized
+// submodule HEADs, and submodule contents without reading file data. It is
+// used after the final instruction read to detect content or HEAD changes that
+// would only be visible through metadata (size, modification, inode change, or
+// commit identity).
+func directTrackedMetadataDigest(topLevelPath string, entriesOutput []byte) (string, error) {
+	return trackedMetadataDigest(topLevelPath, entriesOutput, true)
+}
+
+// directTrackedBindingMetadataDigest omits index stat-cache bytes from the
+// persisted metadata digest while retaining worktree metadata and submodule
+// HEADs.
+func directTrackedBindingMetadataDigest(topLevelPath string, entriesOutput []byte) (string, error) {
+	return trackedMetadataDigest(topLevelPath, entriesOutput, false)
 }

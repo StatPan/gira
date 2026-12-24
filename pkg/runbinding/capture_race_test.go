@@ -770,3 +770,77 @@ func TestCaptureDetectsMetadataChangeDuringFinalDirectStateCheck(t *testing.T) {
 		t.Fatalf("metadata change during final direct state check error = %v, want tracked-change refusal", err)
 	}
 }
+
+func TestCaptureDetectsTrackedMetadataChangeBetweenCaptures(t *testing.T) {
+	repo, cwd := newBindingRepo(t)
+	stateRoot := filepath.Join(t.TempDir(), "state")
+	expected, err := Capture(Options{WorkDir: repo, Cwd: cwd, StateRoot: stateRoot, Prompt: []byte("prompt")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	future := time.Now().Add(2 * time.Hour)
+	if err := os.Chtimes(filepath.Join(repo, "tracked.txt"), future, future); err != nil {
+		t.Fatal(err)
+	}
+	current, err := Capture(Options{WorkDir: repo, Cwd: cwd, StateRoot: stateRoot, Prompt: []byte("prompt")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if mismatches := Compare(expected, current, CompareOptions{}); !hasMismatch(mismatches, "workdir_diff_sha256 preview=") {
+		t.Fatalf("mtime-only tracked change mismatches = %v", mismatches)
+	}
+}
+
+func TestCaptureDetectsSubmoduleHeadDriftAfterFinalContentScan(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git unavailable")
+	}
+	subRepo := t.TempDir()
+	runTestGit(t, subRepo, "init", "-b", "main")
+	if err := os.WriteFile(filepath.Join(subRepo, "a.txt"), []byte("one\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	runTestGit(t, subRepo, "add", "a.txt")
+	runTestGit(t, subRepo, "commit", "-m", "sub base")
+	firstCommit := runTestGit(t, subRepo, "rev-parse", "HEAD")
+	runTestGit(t, subRepo, "commit", "--allow-empty", "-m", "same tree second commit")
+	secondCommit := runTestGit(t, subRepo, "rev-parse", "HEAD")
+	if firstCommit == secondCommit {
+		t.Fatal("same-tree commits unexpectedly identical")
+	}
+	repo, cwd := newBindingRepo(t)
+	if _, err := runTestGitAllowFail(repo, "-c", "protocol.file.allow=always", "submodule", "add", subRepo, "sub"); err != nil {
+		t.Skipf("submodule add unavailable: %v", err)
+	}
+	runTestGit(t, repo, "commit", "-m", "add submodule")
+	stateRoot := filepath.Join(t.TempDir(), "state")
+	oldHook := beforeLastInstructionCheck
+	beforeLastInstructionCheck = func() {
+		beforeLastInstructionCheck = func() {}
+		subGitDir, err := resolveGitDir(filepath.Join(repo, "sub"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(subGitDir, "HEAD"), []byte(firstCommit+"\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Cleanup(func() { beforeLastInstructionCheck = oldHook })
+	if _, err := Capture(Options{WorkDir: repo, Cwd: cwd, StateRoot: stateRoot, Prompt: []byte("prompt")}); err == nil || !strings.Contains(err.Error(), "tracked changes changed during capture") {
+		t.Fatalf("submodule HEAD drift error = %v, want tracked-change refusal", err)
+	}
+}
+
+func TestCaptureStatusParserSkipsRenameSourcePathname(t *testing.T) {
+	repo, _ := newBindingRepo(t)
+	original := "1 M. Sxxx"
+	if err := os.WriteFile(filepath.Join(repo, original), []byte("rename me\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	runTestGit(t, repo, "add", original)
+	runTestGit(t, repo, "commit", "-m", "add rename source")
+	runTestGit(t, repo, "mv", original, "renamed.txt")
+	if err := rejectDirtySubmodulesStatus(repo); err != nil {
+		t.Fatalf("rename source pathname misread as dirty submodule: %v", err)
+	}
+}

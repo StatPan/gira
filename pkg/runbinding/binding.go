@@ -187,6 +187,10 @@ func Capture(opts Options) (Binding, error) {
 	if err != nil {
 		return Binding{}, fmt.Errorf("capture direct tracked binding: %w", err)
 	}
+	initialBindingMetadataDigest, err := directTrackedBindingMetadataDigest(topLevelPath, initialEntries)
+	if err != nil {
+		return Binding{}, fmt.Errorf("capture tracked binding metadata: %w", err)
+	}
 	combinedDiffDigest := combineTrackedDigests(diffDigest, directBindingDigest)
 	stateRoot, err := ResolveTargetPath(opts.StateRoot)
 	if err != nil {
@@ -347,6 +351,13 @@ func Capture(opts Options) (Binding, error) {
 	if metadataAfterInstructions != metadataDigest {
 		return Binding{}, fmt.Errorf("tracked changes changed during capture; retry")
 	}
+	finalBindingMetadataDigest, err := directTrackedBindingMetadataDigest(topLevelPath, lastEntries)
+	if err != nil {
+		return Binding{}, fmt.Errorf("recheck tracked binding metadata: %w", err)
+	}
+	if finalBindingMetadataDigest != initialBindingMetadataDigest {
+		return Binding{}, fmt.Errorf("tracked changes changed during capture; retry")
+	}
 	if err := checkDirectPointers(); err != nil {
 		return Binding{}, err
 	}
@@ -434,11 +445,19 @@ func rejectDirtySubmodulesStatus(topLevelPath string) error {
 	if err != nil {
 		return fmt.Errorf("inspect submodule working trees: %w", err)
 	}
+	skipRenameSource := false
 	for _, record := range bytes.Split(output, []byte{0}) {
+		if skipRenameSource {
+			skipRenameSource = false
+			continue
+		}
 		if len(record) == 0 {
 			continue
 		}
 		parts := strings.SplitN(string(record), " ", 4)
+		if len(parts) > 0 && parts[0] == "2" {
+			skipRenameSource = true
+		}
 		if len(parts) < 3 || (parts[0] != "1" && parts[0] != "2") || !strings.HasPrefix(parts[2], "S") {
 			continue
 		}

@@ -893,3 +893,166 @@ func TestRunCompletePreservesReplacementResultBeforePublish(t *testing.T) {
 		t.Fatalf("replacement result content = %q, want preserved %q", stored, replacement)
 	}
 }
+
+func TestRunCompletePreservesResultAppendedBeforeGuard(t *testing.T) {
+	repo := RepoRef{Owner: "StatPan", Name: "gira"}
+	stateRoot := t.TempDir()
+	runID := "complete-append-before-guard"
+	start, err := BuildRunStartReport(RunStartInput{
+		Repo:      repo,
+		Ticket:    1071,
+		Role:      "reviewer",
+		RunID:     runID,
+		StateRoot: stateRoot,
+		WorkDir:   t.TempDir(),
+		Prompt:    []byte("{}\n"),
+		Apply:     true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	const original = "original result\n"
+	const appended = "appended result\n"
+	oldHook := afterRunCompleteResultSync
+	afterRunCompleteResultSync = func() {
+		afterRunCompleteResultSync = func() {}
+		file, err := os.OpenFile(start.Manifest.ResultPath, os.O_WRONLY|os.O_APPEND, 0o600)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := file.WriteString(appended); err != nil {
+			_ = file.Close()
+			t.Fatal(err)
+		}
+		if err := file.Close(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Cleanup(func() { afterRunCompleteResultSync = oldHook })
+	if _, err := BuildRunCompleteReport(RunCompleteInput{
+		Repo:      repo,
+		Ticket:    1071,
+		RunID:     runID,
+		StateRoot: stateRoot,
+		Result:    []byte(original),
+		Apply:     true,
+	}); err == nil {
+		t.Fatal("appended result was published as completed")
+	}
+	stored, err := os.ReadFile(start.Manifest.ResultPath)
+	if err != nil {
+		t.Fatalf("appended result was removed despite rollback: %v", err)
+	}
+	if string(stored) != original+appended {
+		t.Fatalf("appended result content = %q, want preserved %q", stored, original+appended)
+	}
+}
+
+func TestRunCompleteRejectsEqualSizeRewriteOnSecondGuardCheck(t *testing.T) {
+	repo := RepoRef{Owner: "StatPan", Name: "gira"}
+	stateRoot := t.TempDir()
+	runID := "complete-second-guard-rewrite"
+	start, err := BuildRunStartReport(RunStartInput{
+		Repo:      repo,
+		Ticket:    1071,
+		Role:      "reviewer",
+		RunID:     runID,
+		StateRoot: stateRoot,
+		WorkDir:   t.TempDir(),
+		Prompt:    []byte("{}\n"),
+		Apply:     true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	const original = "original result\n"
+	const changed = "tampered result\n"
+	if len(original) != len(changed) {
+		t.Fatalf("test fixture lengths differ: %d vs %d", len(original), len(changed))
+	}
+	oldHook := afterRunCompleteGuardCheck
+	calls := 0
+	afterRunCompleteGuardCheck = func() {
+		calls++
+		if calls != 2 {
+			return
+		}
+		if err := os.WriteFile(start.Manifest.ResultPath, []byte(changed), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Cleanup(func() { afterRunCompleteGuardCheck = oldHook })
+	if _, err := BuildRunCompleteReport(RunCompleteInput{
+		Repo:      repo,
+		Ticket:    1071,
+		RunID:     runID,
+		StateRoot: stateRoot,
+		Result:    []byte(original),
+		Apply:     true,
+	}); err == nil || !strings.Contains(err.Error(), "contents changed before completion was published") {
+		t.Fatalf("second guard rewrite error = %v, want publication refusal", err)
+	}
+	stored, err := os.ReadFile(start.Manifest.ResultPath)
+	if err != nil {
+		t.Fatalf("rewritten result was removed despite rollback: %v", err)
+	}
+	if string(stored) != changed {
+		t.Fatalf("rewritten result content = %q, want preserved %q", stored, changed)
+	}
+}
+
+func TestRunCompleteRefreshesRunningLegacySymlinkWithPinnedDirectory(t *testing.T) {
+	stateTarget := t.TempDir()
+	stateLink := filepath.Join(t.TempDir(), "state-link")
+	if err := os.Symlink(stateTarget, stateLink); err != nil {
+		t.Skipf("symlink unavailable: %v", err)
+	}
+	repo := RepoRef{Owner: "StatPan", Name: "gira"}
+	runID := "legacy-running-state-symlink"
+	legacyRunDir := filepath.Join(stateLink, "runs", runID)
+	if err := os.MkdirAll(legacyRunDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	manifest := RunManifest{
+		SchemaVersion:  RunManifestSchemaVersion,
+		RunID:          runID,
+		Repo:           repo.FullName(),
+		Ticket:         46,
+		Role:           "reviewer",
+		Executor:       "codex",
+		Status:         "running",
+		PID:            999999,
+		StartedAt:      "2026-12-01T00:00:00Z",
+		ManifestPath:   filepath.Join(legacyRunDir, "manifest.json"),
+		PromptPath:     filepath.Join(legacyRunDir, "prompt.json"),
+		EventLogPath:   filepath.Join(legacyRunDir, "events.jsonl"),
+		StderrLogPath:  filepath.Join(legacyRunDir, "stderr.log"),
+		ResultPath:     filepath.Join(legacyRunDir, "result.md"),
+		PublicSafe:     false,
+		PrivateStorage: true,
+	}
+	data, err := json.MarshalIndent(manifest, "", "  ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(manifest.ManifestPath, append(data, '\n'), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	completed, err := BuildRunCompleteReport(RunCompleteInput{
+		Repo:      repo,
+		Ticket:    46,
+		RunID:     runID,
+		StateRoot: stateLink,
+		Result:    []byte("recommended_action: approve\n"),
+		Apply:     true,
+	})
+	if err != nil {
+		t.Fatalf("complete legacy running symlink manifest: %v", err)
+	}
+	if !completed.Applied || completed.ResultPath != filepath.Join(legacyRunDir, "result.md") {
+		t.Fatalf("complete report = %+v", completed)
+	}
+	if _, err := os.Stat(filepath.Join(stateTarget, "runs", runID, "result.md")); err != nil {
+		t.Fatalf("legacy running completion did not write physical result: %v", err)
+	}
+}

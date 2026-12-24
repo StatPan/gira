@@ -828,3 +828,56 @@ func TestRunStartVerifyLocalExecReportsStoredResultIdentity(t *testing.T) {
 		t.Fatalf("persisted result identity = %q, report = %q", persisted.ResultIdentity, applied.Manifest.ResultIdentity)
 	}
 }
+
+func TestRunStartVerifyLocalRevalidatesBeforeExecAfterLockWait(t *testing.T) {
+	if !gira.VerifiedExecutorSupported() {
+		t.Skip("verified executor requires /proc fd path support")
+	}
+	cases := []struct {
+		name         string
+		wantMismatch string
+		mutate       func(t *testing.T, workDir string)
+	}{
+		{
+			name:         "tracked file edited before launch lock acquired",
+			wantMismatch: "workdir_diff_sha256 preview=",
+			mutate: func(t *testing.T, workDir string) {
+				if err := os.WriteFile(filepath.Join(workDir, "tracked.txt"), []byte("changed during lock wait\n"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			},
+		},
+		{
+			name:         "workdir instruction changed before launch lock acquired",
+			wantMismatch: "instruction_files[workdir:AGENTS.md].sha256 preview=",
+			mutate: func(t *testing.T, workDir string) {
+				if err := os.WriteFile(filepath.Join(workDir, "AGENTS.md"), []byte("# changed during lock wait\n"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			execCalls := installRunStartPreviewStubs(t, previewBinding())
+			workDir, stateRoot := newVerifyLocalRepo(t)
+			previewPath, _ := previewVerifyLocal(t, stateRoot, workDir)
+			oldHook := beforeRunStartTransitionLock
+			t.Cleanup(func() { beforeRunStartTransitionLock = oldHook })
+			beforeRunStartTransitionLock = func() {
+				beforeRunStartTransitionLock = func() {}
+				tc.mutate(t, workDir)
+			}
+			code, stdout, stderr := applyVerifyLocal(t, stateRoot, workDir, previewPath, "--verify-local")
+			if code == 0 {
+				t.Fatalf("request with stale local binding executed: stdout=%s", stdout)
+			}
+			if !strings.Contains(stderr, "run start local binding mismatch") || !strings.Contains(stderr, tc.wantMismatch) {
+				t.Fatalf("stderr missing local binding mismatch: %s", stderr)
+			}
+			if len(*execCalls) != 0 {
+				t.Fatalf("exec calls = %d, want 0", len(*execCalls))
+			}
+		})
+	}
+}

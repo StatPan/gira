@@ -761,3 +761,58 @@ func TestRefreshRejectsChangedPersistedManifestBinding(t *testing.T) {
 		t.Fatalf("refresh accepted changed manifest binding: %+v", refreshed)
 	}
 }
+
+func TestRefreshRunningExecutorKeepsPartialResultUntilExit(t *testing.T) {
+	stateRoot := t.TempDir()
+	start, err := BuildRunStartReport(RunStartInput{
+		Repo:      RepoRef{Owner: "StatPan", Name: "gira"},
+		Ticket:    1071,
+		RunID:     "partial-result-running",
+		StateRoot: stateRoot,
+		WorkDir:   t.TempDir(),
+		Apply:     true,
+		Exec:      true,
+		PID:       os.Getpid(),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(start.Manifest.ResultPath, []byte("partial output\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC()
+	refreshed, _, err := RefreshRunManifest(start.Manifest, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if refreshed.Status != "running" || refreshed.ResultSHA256 != "" {
+		t.Fatalf("live running partial result refresh = %+v, want running without digest", refreshed)
+	}
+	file, err := os.OpenFile(start.Manifest.ResultPath, os.O_WRONLY|os.O_APPEND, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := file.WriteString("final output\n"); err != nil {
+		_ = file.Close()
+		t.Fatal(err)
+	}
+	if err := file.Close(); err != nil {
+		t.Fatal(err)
+	}
+	finished, err := os.ReadFile(start.Manifest.ResultPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := RefreshRunManifest(start.Manifest, now.Add(time.Second)); err != nil {
+		t.Fatalf("live running refresh after append: %v", err)
+	}
+	dead := start.Manifest
+	dead.PID = 999999
+	completed, changed, err := RefreshRunManifest(dead, now.Add(2*time.Second))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !changed || completed.Status != "completed" || completed.ResultSHA256 != sha256HexBytes(finished) {
+		t.Fatalf("finished result refresh = %+v changed=%v, want completed with final digest", completed, changed)
+	}
+}

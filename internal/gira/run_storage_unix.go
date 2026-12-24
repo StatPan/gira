@@ -31,27 +31,23 @@ func openVerifiedExistingDirPath(path string) (*anchoredDir, error) {
 	return walkVerifiedDirPath(path, false)
 }
 
-func verifiedExecutorBindingSupported() bool {
-	_, err := executorShellResultPrerequisites()
-	return err == nil
+func markSupervisorFDsCloseOnExec() {
+	for _, fd := range []int{3, 4, 5} {
+		unix.CloseOnExec(fd)
+	}
 }
 
-func executorShellResultPrerequisites() (string, error) {
+var verifiedExecutorBindingSupported = platformVerifiedExecutorSupported
+
+func platformVerifiedExecutorSupported() bool {
+	return VerifiedExecutorSupported()
+}
+
+// VerifiedExecutorSupported reports whether this platform can bind the
+// verified executor result descriptor through /proc/<pid>/fd.
+func VerifiedExecutorSupported() bool {
 	info, err := os.Stat("/proc/self/fd")
-	if err != nil || !info.IsDir() {
-		if err == nil {
-			err = fmt.Errorf("not a directory")
-		}
-		return "", fmt.Errorf("verified run execution requires /proc fd path support: %w", err)
-	}
-	shellInfo, err := os.Stat("/bin/sh")
-	if err != nil || shellInfo.IsDir() || shellInfo.Mode()&0o111 == 0 {
-		if err == nil {
-			err = fmt.Errorf("not an executable regular file")
-		}
-		return "", fmt.Errorf("verified run execution requires /bin/sh: %w", err)
-	}
-	return "/proc/$$/fd/3", nil
+	return err == nil && info.IsDir()
 }
 
 func walkVerifiedDirPath(path string, create bool) (*anchoredDir, error) {
@@ -255,8 +251,40 @@ func (d *anchoredDir) resultHasContent(name string) (bool, error) {
 	return info.Size() > 0, nil
 }
 
-func (d *anchoredDir) executorShellResultPathTemplate() (string, error) {
-	return executorShellResultPrerequisites()
+func cleanupVerifiedResultDescriptors(resultFile, dirFile *os.File) {
+	if resultFile != nil && dirFile != nil {
+		if info, err := resultFile.Stat(); err == nil && info.Size() == 0 {
+			dir := &anchoredDir{file: dirFile}
+			_ = dir.removeIfMatches("result.md", info)
+			_ = dir.close()
+			dirFile = nil
+		}
+	}
+	if dirFile != nil {
+		_ = dirFile.Close()
+	}
+	if resultFile != nil {
+		_ = resultFile.Close()
+	}
+}
+
+func (d *anchoredDir) removeIfMatches(name string, expected os.FileInfo) error {
+	if expected == nil {
+		return nil
+	}
+	current, err := d.openRead(name)
+	if err != nil {
+		return nil
+	}
+	info, statErr := current.Stat()
+	_ = current.Close()
+	if statErr != nil {
+		return statErr
+	}
+	if !os.SameFile(expected, info) || info.Size() != expected.Size() {
+		return nil
+	}
+	return d.remove(name)
 }
 
 func (d *anchoredDir) cloneHandle() (*os.File, error) {

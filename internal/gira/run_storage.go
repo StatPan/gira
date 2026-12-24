@@ -95,26 +95,61 @@ func allocateRunIDAnchored(runsDir *anchoredDir, initialRunID string, repo RepoR
 	return "", nil, fmt.Errorf("could not allocate unique run id")
 }
 
-// PrepareRunExecutorCommand binds a verified run's executor result write to
-// the anchored run-directory handle. The result file is created exclusively
-// through the handle and passed to a shell that keeps its descriptor open
-// while the command runs; the command receives a per-shell fd path so a
-// launcher that does not forward extra descriptors still writes to the
-// original anchored inode. The abort function closes and removes the empty
-// result file when starting the process fails.
-func PrepareRunExecutorCommand(manifest RunManifest, command []string) (string, []string, []*os.File, func(), error) {
+// VerifiedResultFDToken is replaced by the supervisor process with the
+// per-process /proc descriptor path of the verified result inode.
+const VerifiedResultFDToken = "__GIRA_VERIFIED_RESULT_FD__"
+
+type PreparedExecutor struct {
+	Executable  string
+	Args        []string
+	ExtraFiles  []*os.File
+	ackRead     *os.File
+	parentFiles []*os.File
+	resultInfo  os.FileInfo
+	dir         *anchoredDir
+}
+
+// ResolveRunExecutorExecutable resolves an executor command name through
+// exec.LookPath to an absolute regular executable path.
+func ResolveRunExecutorExecutable(name string) (string, error) {
+	resolved, err := exec.LookPath(name)
+	if err != nil {
+		return "", fmt.Errorf("resolve executor executable %q: %w", name, err)
+	}
+	if !filepath.IsAbs(resolved) {
+		absolute, absErr := filepath.Abs(resolved)
+		if absErr != nil {
+			return "", fmt.Errorf("resolve executor executable %q: %w", name, absErr)
+		}
+		resolved = absolute
+	}
+	info, err := os.Stat(resolved)
+	if err != nil {
+		return "", fmt.Errorf("inspect executor executable %q: %w", resolved, err)
+	}
+	if !info.Mode().IsRegular() {
+		return "", fmt.Errorf("executor executable %q is not a regular file", resolved)
+	}
+	return resolved, nil
+}
+
+// PrepareRunExecutor prepares an executor launch. For a verified run it
+// creates the result reservation exclusively, starts a small supervisor
+// process that keeps the result descriptor open while launching the resolved
+// executable, and reports startup success or failure synchronously.
+func PrepareRunExecutor(manifest RunManifest, command []string) (*PreparedExecutor, error) {
 	if len(command) == 0 {
-		return "", nil, nil, nil, fmt.Errorf("run command is empty")
+		return nil, fmt.Errorf("run command is empty")
 	}
 	if manifest.storage == nil {
-		return command[0], append([]string(nil), command[1:]...), nil, nil, nil
+		return &PreparedExecutor{Executable: command[0], Args: append([]string(nil), command[1:]...)}, nil
 	}
 	if manifest.storage.dir == nil {
-		return "", nil, nil, nil, fmt.Errorf("verified run storage is closed")
+		return nil, fmt.Errorf("verified run storage is closed")
 	}
 	expected := filepath.Join(manifest.storage.path, "result.md")
 	if manifest.ResultPath != expected {
-		return "", nil, nil, nil, fmt.Errorf("verified result path %q does not match %q", manifest.ResultPath, expected)
+		return nil, fmt.Errorf("verified result path %q does not match %q", manifest.ResultPath, expected)
 	}
 	referencesResult := false
 	for _, arg := range command {
@@ -124,66 +159,188 @@ func PrepareRunExecutorCommand(manifest RunManifest, command []string) (string, 
 		}
 	}
 	if !referencesResult {
-		return "", nil, nil, nil, fmt.Errorf("verified run command does not reference result path %q", manifest.ResultPath)
+		return nil, fmt.Errorf("verified run command does not reference result path %q", manifest.ResultPath)
 	}
-	resolvedExecutable, err := exec.LookPath(command[0])
+	if !verifiedExecutorBindingSupported() {
+		return nil, fmt.Errorf("verified run execution is not supported on this platform")
+	}
+	resolvedExecutable, err := ResolveRunExecutorExecutable(command[0])
 	if err != nil {
-		return "", nil, nil, nil, fmt.Errorf("resolve executor executable %q: %w", command[0], err)
+		return nil, err
 	}
-	if !filepath.IsAbs(resolvedExecutable) {
-		absolute, absErr := filepath.Abs(resolvedExecutable)
+	supervisorExecutable, err := os.Executable()
+	if err != nil {
+		return nil, fmt.Errorf("resolve gira executable for verified executor supervisor: %w", err)
+	}
+	if !filepath.IsAbs(supervisorExecutable) {
+		absolute, absErr := filepath.Abs(supervisorExecutable)
 		if absErr != nil {
-			return "", nil, nil, nil, fmt.Errorf("resolve executor executable %q: %w", command[0], absErr)
+			return nil, fmt.Errorf("resolve gira executable for verified executor supervisor: %w", absErr)
 		}
-		resolvedExecutable = absolute
-	}
-	if info, statErr := os.Stat(resolvedExecutable); statErr != nil {
-		return "", nil, nil, nil, fmt.Errorf("inspect executor executable %q: %w", resolvedExecutable, statErr)
-	} else if !info.Mode().IsRegular() {
-		return "", nil, nil, nil, fmt.Errorf("executor executable %q is not a regular file", resolvedExecutable)
-	}
-	resolvedCommand := append([]string(nil), command...)
-	resolvedCommand[0] = resolvedExecutable
-	template, err := manifest.storage.dir.executorShellResultPathTemplate()
-	if err != nil {
-		return "", nil, nil, nil, err
+		supervisorExecutable = absolute
 	}
 	resultFile, err := manifest.storage.dir.createExclusive("result.md")
 	if err != nil {
-		return "", nil, nil, nil, fmt.Errorf("create anchored run result: %w", err)
+		return nil, fmt.Errorf("create anchored run result: %w", err)
+	}
+	resultInfo, err := resultFile.Stat()
+	if err != nil {
+		_ = resultFile.Close()
+		_ = manifest.storage.dir.removeIfMatches("result.md", resultInfo)
+		return nil, fmt.Errorf("inspect anchored run result: %w", err)
 	}
 	dirClone, err := manifest.storage.dir.cloneHandle()
 	if err != nil {
 		_ = resultFile.Close()
-		_ = manifest.storage.dir.remove("result.md")
-		return "", nil, nil, nil, fmt.Errorf("clone verified directory handle: %w", err)
+		_ = manifest.storage.dir.removeIfMatches("result.md", resultInfo)
+		return nil, fmt.Errorf("clone verified directory handle: %w", err)
 	}
-	parts := make([]string, len(resolvedCommand))
-	for i, arg := range resolvedCommand {
-		if arg == manifest.ResultPath {
-			parts[i] = `"$result_path"`
-		} else {
-			parts[i] = shellSingleQuote(arg)
-		}
-	}
-	script := "result_path=\"" + template + "\"\n" + strings.Join(parts, " ") +
-		"\nstatus=$?\nif [ ! -s /proc/$$/fd/3 ]; then rm -f /proc/$$/fd/4/result.md 2>/dev/null || true; fi\nexit $status\n"
-	abort := func() {
+	ackRead, ackWrite, err := os.Pipe()
+	if err != nil {
 		_ = resultFile.Close()
 		_ = dirClone.Close()
-		_ = manifest.storage.dir.remove("result.md")
+		_ = manifest.storage.dir.removeIfMatches("result.md", resultInfo)
+		return nil, fmt.Errorf("create executor launch acknowledgement pipe: %w", err)
 	}
-	return "/bin/sh", []string{"-c", script}, []*os.File{resultFile, dirClone}, abort, nil
+	resolvedCommand := make([]string, len(command))
+	for i, arg := range command {
+		switch {
+		case i == 0:
+			resolvedCommand[i] = resolvedExecutable
+		case arg == manifest.ResultPath:
+			resolvedCommand[i] = VerifiedResultFDToken
+		default:
+			resolvedCommand[i] = arg
+		}
+	}
+	supervisorArgs := append([]string{"__verified-run-supervisor"}, resolvedCommand...)
+	return &PreparedExecutor{
+		Executable:  supervisorExecutable,
+		Args:        supervisorArgs,
+		ExtraFiles:  []*os.File{resultFile, ackWrite, dirClone},
+		ackRead:     ackRead,
+		parentFiles: []*os.File{resultFile, ackWrite, dirClone},
+		resultInfo:  resultInfo,
+		dir:         manifest.storage.dir,
+	}, nil
 }
 
-func shellSingleQuote(value string) string {
-	return "'" + strings.ReplaceAll(value, "'", "'\\''") + "'"
+// CloseParent closes the parent copies of the descriptors passed to the
+// executor supervisor. It must be called after the child process starts.
+func (p *PreparedExecutor) CloseParent() {
+	if p == nil {
+		return
+	}
+	for _, file := range p.parentFiles {
+		if file != nil {
+			_ = file.Close()
+		}
+	}
+	p.parentFiles = nil
 }
 
-// HasVerifiedRunStorage reports whether the manifest carries a verified
-// run-directory anchor.
+// Abort releases the result reservation if startup fails.
+func (p *PreparedExecutor) Abort() {
+	if p == nil {
+		return
+	}
+	if p.ackRead != nil {
+		_ = p.ackRead.Close()
+		p.ackRead = nil
+	}
+	p.CloseParent()
+	if p.dir != nil && p.resultInfo != nil {
+		_ = p.dir.removeIfMatches("result.md", p.resultInfo)
+	}
+}
+
+// WaitStarted waits for the supervisor to confirm that the resolved executor
+// executable actually started.
+func (p *PreparedExecutor) WaitStarted() error {
+	if p == nil || p.ackRead == nil {
+		return nil
+	}
+	_ = p.ackRead.SetReadDeadline(time.Now().Add(30 * time.Second))
+	data, err := io.ReadAll(p.ackRead)
+	_ = p.ackRead.Close()
+	p.ackRead = nil
+	if err != nil {
+		return fmt.Errorf("wait for executor launch acknowledgement: %w", err)
+	}
+	message := string(data)
+	if message == "OK" {
+		return nil
+	}
+	if strings.HasPrefix(message, "ERR:") {
+		return fmt.Errorf("start executor: %s", strings.TrimPrefix(message, "ERR:"))
+	}
+	return fmt.Errorf("executor launch acknowledgement %q", message)
+}
+
+// RunVerifiedExecutorSupervisor is the hidden entry point that keeps the
+// verified result descriptor open while launching the executor and reports
+// the actual start result to the parent.
+func RunVerifiedExecutorSupervisor(args []string) int {
+	if len(args) == 0 {
+		return 2
+	}
+	markSupervisorFDsCloseOnExec()
+	ack := os.NewFile(4, "gira-executor-ack")
+	if ack == nil {
+		return 2
+	}
+	reportFailure := func(err error) int {
+		_, _ = fmt.Fprintf(ack, "ERR:%v", err)
+		_ = ack.Close()
+		return 1
+	}
+	resultPath := fmt.Sprintf("/proc/%d/fd/3", os.Getpid())
+	resolved := make([]string, len(args))
+	for i, arg := range args {
+		if arg == VerifiedResultFDToken {
+			resolved[i] = resultPath
+		} else {
+			resolved[i] = arg
+		}
+	}
+	cmd := exec.Command(resolved[0], resolved[1:]...)
+	cmd.Stdin = os.Stdin
+	cmd.Stdout = os.Stdout
+	cmd.Stderr = os.Stderr
+	if err := cmd.Start(); err != nil {
+		return reportFailure(err)
+	}
+	if _, err := io.WriteString(ack, "OK"); err != nil {
+		_ = cmd.Process.Kill()
+		_ = cmd.Wait()
+		_ = ack.Close()
+		return 1
+	}
+	_ = ack.Close()
+	waitErr := cmd.Wait()
+	cleanupEmptyResult()
+	if waitErr == nil {
+		return 0
+	}
+	if exitErr, ok := waitErr.(*exec.ExitError); ok {
+		if code := exitErr.ExitCode(); code >= 0 {
+			return code
+		}
+	}
+	return 1
+}
+
+func cleanupEmptyResult() {
+	cleanupVerifiedResultDescriptors(
+		os.NewFile(3, "gira-verified-result"),
+		os.NewFile(5, "gira-verified-run-dir"),
+	)
+}
+
+// HasVerifiedRunStorage reports whether the manifest is backed by an
+// anchored verified run directory.
 func HasVerifiedRunStorage(manifest RunManifest) bool {
-	return manifest.storage != nil
+	return manifest.storage != nil && manifest.storage.dir != nil
 }
 
 // VerifiedExecutorEnvironment applies the same repository-selection

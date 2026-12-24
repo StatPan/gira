@@ -23,7 +23,15 @@ func openVerifiedExistingDirPath(path string) (*anchoredDir, error) {
 	return walkVerifiedDirPath(path, false)
 }
 
-func verifiedExecutorBindingSupported() bool { return false }
+func markSupervisorFDsCloseOnExec() {}
+
+var verifiedExecutorBindingSupported = platformVerifiedExecutorSupported
+
+func platformVerifiedExecutorSupported() bool { return false }
+
+// VerifiedExecutorSupported reports whether this platform can bind the
+// verified executor result descriptor through /proc/<pid>/fd.
+func VerifiedExecutorSupported() bool { return false }
 
 func walkVerifiedDirPath(path string, create bool) (*anchoredDir, error) {
 	if !filepath.IsAbs(path) {
@@ -296,8 +304,32 @@ func (d *anchoredDir) openAppend(name string) (*os.File, error) {
 	return file, nil
 }
 
-func (d *anchoredDir) executorShellResultPathTemplate() (string, error) {
-	return "", fmt.Errorf("verified run execution is not supported on this platform because the executor result destination cannot be bound to the verified directory handle")
+func cleanupVerifiedResultDescriptors(resultFile, dirFile *os.File) {
+	if dirFile != nil {
+		_ = dirFile.Close()
+	}
+	if resultFile != nil {
+		_ = resultFile.Close()
+	}
+}
+
+func (d *anchoredDir) removeIfMatches(name string, expected os.FileInfo) error {
+	if expected == nil {
+		return nil
+	}
+	current, err := d.openRead(name)
+	if err != nil {
+		return nil
+	}
+	info, statErr := current.Stat()
+	_ = current.Close()
+	if statErr != nil {
+		return statErr
+	}
+	if !os.SameFile(expected, info) || info.Size() != expected.Size() {
+		return nil
+	}
+	return d.remove(name)
 }
 
 func (d *anchoredDir) cloneHandle() (*os.File, error) {

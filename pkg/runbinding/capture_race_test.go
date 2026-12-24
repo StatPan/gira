@@ -441,3 +441,88 @@ func TestCaptureDetectsChangesAroundFinalRuntimeRecheck(t *testing.T) {
 		}
 	})
 }
+
+func TestCaptureRejectsUnmergedIndexEntries(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git unavailable")
+	}
+	repo, cwd := newBindingRepo(t)
+	runTestGit(t, repo, "checkout", "-b", "topic")
+	if err := os.WriteFile(filepath.Join(repo, "tracked.txt"), []byte("topic\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	runTestGit(t, repo, "commit", "-am", "topic edit")
+	runTestGit(t, repo, "checkout", "main")
+	if err := os.WriteFile(filepath.Join(repo, "tracked.txt"), []byte("main\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	runTestGit(t, repo, "commit", "-am", "main edit")
+	if _, err := runTestGitAllowFail(repo, "merge", "topic"); err == nil {
+		t.Fatal("expected conflicting merge to leave unmerged index entries")
+	}
+	stateRoot := filepath.Join(t.TempDir(), "state")
+	if _, err := Capture(Options{WorkDir: repo, Cwd: cwd, StateRoot: stateRoot, Prompt: []byte("prompt")}); err == nil || !strings.Contains(err.Error(), "unmerged index entry") {
+		t.Fatalf("unmerged index capture error = %v, want unmerged-entry refusal", err)
+	}
+}
+
+func TestCaptureAllowsRegularDiffMentioningDirtySubprojectText(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git unavailable")
+	}
+	for _, staged := range []bool{false, true} {
+		name := "worktree"
+		if staged {
+			name = "staged"
+		}
+		t.Run(name, func(t *testing.T) {
+			repo, cwd := newBindingRepo(t)
+			content := "documentation line\n+Subproject commit example-dirty\nend\n"
+			if err := os.WriteFile(filepath.Join(repo, "tracked.txt"), []byte(content), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if staged {
+				runTestGit(t, repo, "add", "tracked.txt")
+			}
+			stateRoot := filepath.Join(t.TempDir(), "state")
+			if _, err := Capture(Options{WorkDir: repo, Cwd: cwd, StateRoot: stateRoot, Prompt: []byte("prompt")}); err != nil {
+				t.Fatalf("regular file text resembling dirty submodule was rejected: %v", err)
+			}
+		})
+	}
+}
+
+func TestCaptureDetectsTrackedEditDuringFinalHeadLookup(t *testing.T) {
+	realGit, err := exec.LookPath("git")
+	if err != nil {
+		t.Skip("git unavailable")
+	}
+	if _, err := exec.LookPath("sh"); err != nil {
+		t.Skip("sh unavailable")
+	}
+	repo, cwd := newBindingRepo(t)
+	stateRoot := filepath.Join(t.TempDir(), "state")
+	binDir := t.TempDir()
+	counter := filepath.Join(t.TempDir(), "head-count")
+	wrapper := filepath.Join(binDir, "git")
+	script := `#!/bin/sh
+if [ "$1" = "-C" ] && [ "$3" = "rev-parse" ] && [ "$4" = "--verify" ] && [ "$5" = "HEAD" ]; then
+  n=0
+  if [ -f "$GIRA_TEST_HEAD_COUNTER" ]; then read n < "$GIRA_TEST_HEAD_COUNTER"; fi
+  n=$((n + 1))
+  printf '%s\n' "$n" > "$GIRA_TEST_HEAD_COUNTER"
+  if [ "$n" = "3" ]; then printf 'late edit during final head query\n' >> "$GIRA_TEST_MUTATE_FILE"; fi
+fi
+exec "$GIRA_TEST_REAL_GIT" "$@"
+`
+	if err := os.WriteFile(wrapper, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("GIRA_TEST_REAL_GIT", realGit)
+	t.Setenv("GIRA_TEST_HEAD_COUNTER", counter)
+	t.Setenv("GIRA_TEST_MUTATE_FILE", filepath.Join(repo, "tracked.txt"))
+	t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	if _, err := Capture(Options{WorkDir: repo, Cwd: cwd, StateRoot: stateRoot, Prompt: []byte("prompt")}); err == nil || !strings.Contains(err.Error(), "tracked changes changed during capture") {
+		t.Fatalf("tracked edit during final head lookup error = %v, want tracked-change refusal", err)
+	}
+}

@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"syscall"
 	"testing"
@@ -45,7 +46,31 @@ func newAnchoredTestRun(t *testing.T) (base, stateRoot, runsDir, runsRoot, moved
 	return base, stateRoot, runsDir, runsRoot, movedRuns, runID, anchorPath, runDir
 }
 
-func TestPrepareRunExecutorCommandSurvivesLauncherAndSymlinkSwap(t *testing.T) {
+func startPrepared(t *testing.T, manifest RunManifest, command []string) (*exec.Cmd, *PreparedExecutor) {
+	t.Helper()
+	prepared, err := PrepareRunExecutor(manifest, command)
+	if err != nil {
+		t.Fatalf("PrepareRunExecutor: %v", err)
+	}
+	cmd := exec.Command(prepared.Executable, prepared.Args...)
+	cmd.ExtraFiles = prepared.ExtraFiles
+	if err := cmd.Start(); err != nil {
+		prepared.Abort()
+		t.Fatalf("start supervisor: %v", err)
+	}
+	prepared.CloseParent()
+	if err := prepared.WaitStarted(); err != nil {
+		prepared.Abort()
+		_ = cmd.Wait()
+		t.Fatalf("supervisor launch acknowledgement: %v", err)
+	}
+	return cmd, prepared
+}
+
+func TestPrepareRunExecutorSurvivesLauncherAndSymlinkSwap(t *testing.T) {
+	if !VerifiedExecutorSupported() {
+		t.Skip("verified executor requires /proc fd path support")
+	}
 	if _, err := exec.LookPath("sh"); err != nil {
 		t.Skipf("sh unavailable: %v", err)
 	}
@@ -55,22 +80,11 @@ func TestPrepareRunExecutorCommandSurvivesLauncherAndSymlinkSwap(t *testing.T) {
 	resultPath := filepath.Join(anchorPath, "result.md")
 	manifest := RunManifest{ResultPath: resultPath, storage: anchor}
 	// The inner shell closes fd 3 (simulating a launcher that does not forward
-	// extra descriptors) before writing through the outer shell's fd path.
+	// extra descriptors) before writing through the supervisor's fd path.
 	command := []string{"sh", "-c", `exec 3>&-; printf 'result-data\n' > "$1"`, "sh", resultPath}
-	executable, args, extras, abort, err := PrepareRunExecutorCommand(manifest, command)
-	if err != nil {
-		t.Fatalf("PrepareRunExecutorCommand: %v", err)
-	}
-	if abort == nil || len(extras) != 2 {
-		t.Fatalf("prepare returned extras=%d abort=%v", len(extras), abort != nil)
-	}
-	cmd := exec.Command(executable, args...)
-	cmd.ExtraFiles = extras
-	if output, err := cmd.CombinedOutput(); err != nil {
-		t.Fatalf("anchored executor command: %v\n%s", err, output)
-	}
-	for _, extra := range extras {
-		_ = extra.Close()
+	cmd, _ := startPrepared(t, manifest, command)
+	if err := cmd.Wait(); err != nil {
+		t.Fatalf("supervisor command failed: %v", err)
 	}
 	written, err := os.ReadFile(filepath.Join(movedRuns, runID, "result.md"))
 	if err != nil {
@@ -81,7 +95,10 @@ func TestPrepareRunExecutorCommandSurvivesLauncherAndSymlinkSwap(t *testing.T) {
 	}
 }
 
-func TestPrepareRunExecutorCommandBindsResultInodeAgainstSymlink(t *testing.T) {
+func TestPrepareRunExecutorBindsResultInodeAgainstSymlink(t *testing.T) {
+	if !VerifiedExecutorSupported() {
+		t.Skip("verified executor requires /proc fd path support")
+	}
 	if _, err := exec.LookPath("sh"); err != nil {
 		t.Skipf("sh unavailable: %v", err)
 	}
@@ -91,11 +108,10 @@ func TestPrepareRunExecutorCommandBindsResultInodeAgainstSymlink(t *testing.T) {
 	resultPath := filepath.Join(anchorPath, "result.md")
 	manifest := RunManifest{ResultPath: resultPath, storage: anchor}
 	command := []string{"sh", "-c", `printf 'inode-data\n' > "$1"`, "sh", resultPath}
-	executable, args, extras, abort, err := PrepareRunExecutorCommand(manifest, command)
+	prepared, err := PrepareRunExecutor(manifest, command)
 	if err != nil {
-		t.Fatalf("PrepareRunExecutorCommand: %v", err)
+		t.Fatalf("PrepareRunExecutor: %v", err)
 	}
-	defer abort()
 	foreignFile := filepath.Join(t.TempDir(), "foreign.md")
 	if err := os.WriteFile(foreignFile, []byte("foreign\n"), 0o600); err != nil {
 		t.Fatal(err)
@@ -107,10 +123,24 @@ func TestPrepareRunExecutorCommandBindsResultInodeAgainstSymlink(t *testing.T) {
 	if err := os.Symlink(foreignFile, movedResult); err != nil {
 		t.Fatal(err)
 	}
-	cmd := exec.Command(executable, args...)
-	cmd.ExtraFiles = extras
-	if output, err := cmd.CombinedOutput(); err != nil {
-		t.Fatalf("anchored executor command: %v\n%s", err, output)
+	cmd := exec.Command(prepared.Executable, prepared.Args...)
+	cmd.ExtraFiles = prepared.ExtraFiles
+	if err := cmd.Start(); err != nil {
+		prepared.Abort()
+		t.Fatalf("start supervisor: %v", err)
+	}
+	// Close the parent ack/duplicate dir descriptors but keep the result
+	// descriptor open to inspect what was written to the reserved inode.
+	_ = prepared.parentFiles[1].Close()
+	_ = prepared.parentFiles[2].Close()
+	prepared.parentFiles = prepared.parentFiles[:1]
+	if err := prepared.WaitStarted(); err != nil {
+		prepared.Abort()
+		_ = cmd.Wait()
+		t.Fatalf("supervisor launch acknowledgement: %v", err)
+	}
+	if err := cmd.Wait(); err != nil {
+		t.Fatalf("supervisor command failed: %v", err)
 	}
 	foreignAfter, err := os.ReadFile(foreignFile)
 	if err != nil {
@@ -119,37 +149,77 @@ func TestPrepareRunExecutorCommandBindsResultInodeAgainstSymlink(t *testing.T) {
 	if string(foreignAfter) != "foreign\n" {
 		t.Fatalf("foreign result modified through symlink: %q", foreignAfter)
 	}
-	info, err := extras[0].Stat()
+	info, err := prepared.ExtraFiles[0].Stat()
 	if err != nil {
 		t.Fatal(err)
 	}
 	if info.Size() != int64(len("inode-data\n")) {
 		t.Fatalf("anchored result inode size = %d, want %d", info.Size(), len("inode-data\n"))
 	}
-	for _, extra := range extras {
-		_ = extra.Close()
-	}
+	prepared.CloseParent()
 }
 
-func TestPrepareRunExecutorCommandAbortRemovesEmptyResult(t *testing.T) {
+func TestPrepareRunExecutorAbortPreservesReplacementResult(t *testing.T) {
+	if !VerifiedExecutorSupported() {
+		t.Skip("verified executor requires /proc fd path support")
+	}
 	_, _, _, _, movedRuns, runID, anchorPath, runDir := newAnchoredTestRun(t)
 	defer runDir.close()
 	anchor := &runStorageAnchor{dir: runDir, path: anchorPath}
 	resultPath := filepath.Join(anchorPath, "result.md")
 	manifest := RunManifest{ResultPath: resultPath, storage: anchor}
-	_, _, extras, abort, err := PrepareRunExecutorCommand(manifest, []string{"sh", "-c", "exit 0", "sh", resultPath})
+	prepared, err := PrepareRunExecutor(manifest, []string{"sh", "-c", "exit 0", "sh", resultPath})
 	if err != nil {
 		t.Fatal(err)
 	}
-	_ = extras[0].Close()
-	_ = extras[1].Close()
-	abort()
-	if _, err := os.Stat(filepath.Join(movedRuns, runID, "result.md")); !os.IsNotExist(err) {
-		t.Fatalf("abort left result file: %v", err)
+	movedResult := filepath.Join(movedRuns, runID, "result.md")
+	if err := os.Remove(movedResult); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(movedResult, []byte("replacement\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	prepared.Abort()
+	after, err := os.ReadFile(movedResult)
+	if err != nil {
+		t.Fatalf("replacement result was removed by abort: %v", err)
+	}
+	if string(after) != "replacement\n" {
+		t.Fatalf("replacement result changed: %q", after)
 	}
 }
 
-func TestPrepareRunExecutorCommandCleansEmptyReservationOnFailure(t *testing.T) {
+func TestPrepareRunExecutorAbortPreservesWrittenReservation(t *testing.T) {
+	if !VerifiedExecutorSupported() {
+		t.Skip("verified executor requires /proc fd path support")
+	}
+	_, _, _, _, movedRuns, runID, anchorPath, runDir := newAnchoredTestRun(t)
+	defer runDir.close()
+	anchor := &runStorageAnchor{dir: runDir, path: anchorPath}
+	resultPath := filepath.Join(anchorPath, "result.md")
+	manifest := RunManifest{ResultPath: resultPath, storage: anchor}
+	prepared, err := PrepareRunExecutor(manifest, []string{"sh", "-c", "exit 0", "sh", resultPath})
+	if err != nil {
+		t.Fatal(err)
+	}
+	movedResult := filepath.Join(movedRuns, runID, "result.md")
+	if err := os.WriteFile(movedResult, []byte("written result\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	prepared.Abort()
+	after, err := os.ReadFile(movedResult)
+	if err != nil {
+		t.Fatalf("written result removed by abort: %v", err)
+	}
+	if string(after) != "written result\n" {
+		t.Fatalf("written result changed: %q", after)
+	}
+}
+
+func TestPrepareRunExecutorCleansEmptyReservationOnFailure(t *testing.T) {
+	if !VerifiedExecutorSupported() {
+		t.Skip("verified executor requires /proc fd path support")
+	}
 	if _, err := exec.LookPath("sh"); err != nil {
 		t.Skipf("sh unavailable: %v", err)
 	}
@@ -158,35 +228,103 @@ func TestPrepareRunExecutorCommandCleansEmptyReservationOnFailure(t *testing.T) 
 	anchor := &runStorageAnchor{dir: runDir, path: anchorPath}
 	resultPath := filepath.Join(anchorPath, "result.md")
 	manifest := RunManifest{ResultPath: resultPath, storage: anchor}
-	executable, args, extras, abort, err := PrepareRunExecutorCommand(manifest, []string{"sh", "-c", "exit 7", "sh", resultPath})
-	if err != nil {
-		t.Fatalf("PrepareRunExecutorCommand: %v", err)
-	}
-	defer abort()
-	cmd := exec.Command(executable, args...)
-	cmd.ExtraFiles = extras
-	if err := cmd.Run(); err == nil {
+	cmd, _ := startPrepared(t, manifest, []string{"sh", "-c", "exit 7", "sh", resultPath})
+	if err := cmd.Wait(); err == nil {
 		t.Fatal("expected failing executor command")
-	}
-	for _, extra := range extras {
-		_ = extra.Close()
 	}
 	if _, err := os.Stat(filepath.Join(movedRuns, runID, "result.md")); !os.IsNotExist(err) {
 		t.Fatalf("empty result reservation was not cleaned up: %v", err)
 	}
 }
 
-func TestPrepareRunExecutorCommandRejectsMissingExecutableBeforeResultCreation(t *testing.T) {
+func TestPrepareRunExecutorCleanupPreservesReplacementResult(t *testing.T) {
+	if !VerifiedExecutorSupported() {
+		t.Skip("verified executor requires /proc fd path support")
+	}
+	if _, err := exec.LookPath("sh"); err != nil {
+		t.Skipf("sh unavailable: %v", err)
+	}
+	_, _, _, _, movedRuns, runID, anchorPath, runDir := newAnchoredTestRun(t)
+	defer runDir.close()
+	anchor := &runStorageAnchor{dir: runDir, path: anchorPath}
+	resultPath := filepath.Join(anchorPath, "result.md")
+	marker := filepath.Join(t.TempDir(), "release")
+	manifest := RunManifest{ResultPath: resultPath, storage: anchor}
+	command := []string{"sh", "-c", `while [ ! -f "$2" ]; do sleep 0.01; done; exit 7`, "sh", resultPath, marker}
+	cmd, _ := startPrepared(t, manifest, command)
+	movedResult := filepath.Join(movedRuns, runID, "result.md")
+	if err := os.Remove(movedResult); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(movedResult, []byte("replacement\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(marker, []byte("go"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := cmd.Wait(); err == nil {
+		t.Fatal("expected failing executor command")
+	}
+	after, err := os.ReadFile(movedResult)
+	if err != nil {
+		t.Fatalf("replacement result was removed by supervisor cleanup: %v", err)
+	}
+	if string(after) != "replacement\n" {
+		t.Fatalf("replacement result changed: %q", after)
+	}
+}
+
+func TestPrepareRunExecutorRejectsMissingExecutableBeforeResultCreation(t *testing.T) {
+	if !VerifiedExecutorSupported() {
+		t.Skip("verified executor requires /proc fd path support")
+	}
 	_, _, _, _, movedRuns, runID, anchorPath, runDir := newAnchoredTestRun(t)
 	defer runDir.close()
 	anchor := &runStorageAnchor{dir: runDir, path: anchorPath}
 	resultPath := filepath.Join(anchorPath, "result.md")
 	manifest := RunManifest{ResultPath: resultPath, storage: anchor}
-	if _, _, _, _, err := PrepareRunExecutorCommand(manifest, []string{"gira-missing-codex-executable", "-o", resultPath}); err == nil || !strings.Contains(err.Error(), "resolve executor executable") {
+	if _, err := PrepareRunExecutor(manifest, []string{"gira-missing-codex-executable", "-o", resultPath}); err == nil || !strings.Contains(err.Error(), "resolve executor executable") {
 		t.Fatalf("missing executable error = %v, want resolve refusal", err)
 	}
 	if _, err := os.Stat(filepath.Join(movedRuns, runID, "result.md")); !os.IsNotExist(err) {
 		t.Fatalf("missing executable created result file: %v", err)
+	}
+}
+
+func TestPrepareRunExecutorReportsActualLaunchFailure(t *testing.T) {
+	if !VerifiedExecutorSupported() {
+		t.Skip("verified executor requires /proc fd path support")
+	}
+	_, _, _, _, movedRuns, runID, anchorPath, runDir := newAnchoredTestRun(t)
+	defer runDir.close()
+	anchor := &runStorageAnchor{dir: runDir, path: anchorPath}
+	resultPath := filepath.Join(anchorPath, "result.md")
+	manifest := RunManifest{ResultPath: resultPath, storage: anchor}
+	script := filepath.Join(t.TempDir(), "missing-interpreter")
+	if err := os.WriteFile(script, []byte("#!/nonexistent/gira-interpreter\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	prepared, err := PrepareRunExecutor(manifest, []string{script, resultPath})
+	if err != nil {
+		t.Fatalf("PrepareRunExecutor: %v", err)
+	}
+	cmd := exec.Command(prepared.Executable, prepared.Args...)
+	cmd.ExtraFiles = prepared.ExtraFiles
+	if err := cmd.Start(); err != nil {
+		prepared.Abort()
+		t.Fatalf("start supervisor: %v", err)
+	}
+	prepared.CloseParent()
+	launchErr := prepared.WaitStarted()
+	if launchErr == nil || !strings.Contains(launchErr.Error(), "start executor") {
+		prepared.Abort()
+		_ = cmd.Wait()
+		t.Fatalf("launch acknowledgement error = %v, want actual executor start failure", launchErr)
+	}
+	prepared.Abort()
+	_ = cmd.Wait()
+	if _, err := os.Stat(filepath.Join(movedRuns, runID, "result.md")); !os.IsNotExist(err) {
+		t.Fatalf("failed launch left result reservation: %v", err)
 	}
 }
 
@@ -273,6 +411,9 @@ func TestOpenReadRejectsFIFOWithoutBlocking(t *testing.T) {
 }
 
 func TestOpenVerifiedStorageDirsUsesSearchOnlyParentPermission(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("search-only directory handles require Linux O_PATH")
+	}
 	base := t.TempDir()
 	shared := filepath.Join(base, "shared")
 	stateRoot := filepath.Join(shared, "state")

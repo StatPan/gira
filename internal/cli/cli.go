@@ -5198,13 +5198,13 @@ func startRunProcessImpl(manifest gira.RunManifest) (int, error) {
 		return 0, fmt.Errorf("open run stderr log: %w", err)
 	}
 	defer stderrLog.Close()
-	executable, commandArgs, extraFiles, abortExecutor, err := gira.PrepareRunExecutorCommand(manifest, manifest.Command)
+	launch, err := gira.PrepareRunExecutor(manifest, manifest.Command)
 	if err != nil {
-		return 0, fmt.Errorf("bind run result path: %w", err)
+		return 0, fmt.Errorf("prepare run executor: %w", err)
 	}
-	cmd := osexec.Command(executable, commandArgs...)
-	if len(extraFiles) > 0 {
-		cmd.ExtraFiles = extraFiles
+	cmd := osexec.Command(launch.Executable, launch.Args...)
+	if len(launch.ExtraFiles) > 0 {
+		cmd.ExtraFiles = launch.ExtraFiles
 	}
 	if gira.HasVerifiedRunStorage(manifest) {
 		cmd.Env = gira.VerifiedExecutorEnvironment()
@@ -5217,13 +5217,14 @@ func startRunProcessImpl(manifest gira.RunManifest) (int, error) {
 	}
 	configureRunProcess(cmd)
 	if err := cmd.Start(); err != nil {
-		if abortExecutor != nil {
-			abortExecutor()
-		}
+		launch.Abort()
 		return 0, err
 	}
-	for _, file := range extraFiles {
-		_ = file.Close()
+	launch.CloseParent()
+	if err := launch.WaitStarted(); err != nil {
+		launch.Abort()
+		_ = cmd.Wait()
+		return 0, err
 	}
 	pid := cmd.Process.Pid
 	if err := cmd.Process.Release(); err != nil {

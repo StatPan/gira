@@ -22,6 +22,11 @@ type previewPRBinding struct {
 
 func installRunStartPreviewStubs(t *testing.T, binding *previewPRBinding) *[]gira.RunManifest {
 	t.Helper()
+	fakeBin := t.TempDir()
+	if err := os.WriteFile(filepath.Join(fakeBin, "codex"), []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
+		t.Fatalf("write fake codex: %v", err)
+	}
+	t.Setenv("PATH", fakeBin+string(os.PathListSeparator)+os.Getenv("PATH"))
 	restoreHandoff := newTicketHandoffReport
 	restoreExec := startRunProcess
 	t.Cleanup(func() {

@@ -73,6 +73,9 @@ func assertNoRunState(t *testing.T, stateRoot string, execCalls []gira.RunManife
 }
 
 func TestRunStartVerifyLocalMatchExecutes(t *testing.T) {
+	if !gira.VerifiedExecutorSupported() {
+		t.Skip("verified executor requires /proc fd path support")
+	}
 	binding := previewBinding()
 	execCalls := installRunStartPreviewStubs(t, binding)
 	workDir, stateRoot := newVerifyLocalRepo(t)
@@ -110,6 +113,9 @@ func TestRunStartVerifyLocalMatchExecutes(t *testing.T) {
 }
 
 func TestRunStartVerifyLocalCreatesMissingPhysicalStateRoot(t *testing.T) {
+	if !gira.VerifiedExecutorSupported() {
+		t.Skip("verified executor requires /proc fd path support")
+	}
 	execCalls := installRunStartPreviewStubs(t, previewBinding())
 	workDir, _ := newVerifyLocalRepo(t)
 	stateRoot := filepath.Join(t.TempDir(), "missing-state")
@@ -273,6 +279,32 @@ func TestRunStartVerifyLocalMismatchesRefuseWithoutWriteOrExec(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestRunStartVerifyLocalMissingExecutorRefusesBeforeWrite(t *testing.T) {
+	if !gira.VerifiedExecutorSupported() {
+		t.Skip("verified executor requires /proc fd path support")
+	}
+	execCalls := installRunStartPreviewStubs(t, previewBinding())
+	workDir, stateRoot := newVerifyLocalRepo(t)
+	previewPath, _ := previewVerifyLocal(t, stateRoot, workDir)
+	gitPath, err := exec.LookPath("git")
+	if err != nil {
+		t.Skipf("git unavailable: %v", err)
+	}
+	binDir := t.TempDir()
+	if err := os.Symlink(gitPath, filepath.Join(binDir, "git")); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", binDir)
+	code, stdout, stderr := applyVerifyLocal(t, stateRoot, workDir, previewPath, "--verify-local")
+	if code == 0 {
+		t.Fatalf("missing executor apply succeeded: stdout=%s", stdout)
+	}
+	if !strings.Contains(stderr, "verify local executor") || !strings.Contains(stderr, "nothing was written or executed") {
+		t.Fatalf("stderr missing executor preflight refusal: %s", stderr)
+	}
+	assertNoRunState(t, stateRoot, *execCalls)
 }
 
 func TestRunStartVerifyLocalStateRootSymlinkRetargetRefuses(t *testing.T) {

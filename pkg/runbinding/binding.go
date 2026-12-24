@@ -185,22 +185,22 @@ func Capture(opts Options) (Binding, error) {
 	}
 	files = finalFiles
 	// The instruction recheck can be slow (for example when an instruction file
-	// is large), so re-read and revalidate the tracked diff, original storage
-	// expressions, and HEAD after it completes.
+	// is large), so re-read and revalidate HEAD, the tracked diff, and the
+	// original storage expressions after it completes.
 	checkRuntimeConsistency := func() error {
-		finalHead, err := gitOutput(workDir, "rev-parse", "--verify", "HEAD")
+		headOutput, err := gitOutput(workDir, "rev-parse", "--verify", "HEAD")
 		if err != nil {
 			return fmt.Errorf("recheck workdir git HEAD: %w", err)
 		}
-		finalHeadSHA := strings.ToLower(trimGitOutputLine(finalHead))
-		if finalHeadSHA != headSHA {
-			return fmt.Errorf("workdir git HEAD changed from %s to %s during capture; retry", headSHA, finalHeadSHA)
+		headValue := strings.ToLower(trimGitOutputLine(headOutput))
+		if headValue != headSHA {
+			return fmt.Errorf("workdir git HEAD changed from %s to %s during capture; retry", headSHA, headValue)
 		}
-		recheckTopLevel, err := gitOutput(workDir, "rev-parse", "--show-toplevel")
+		topOutput, err := gitOutput(workDir, "rev-parse", "--show-toplevel")
 		if err != nil {
 			return fmt.Errorf("recheck workdir git top level: %w", err)
 		}
-		recheckTopLevelPath, err := ResolveExistingDir(trimGitOutputLine(recheckTopLevel))
+		recheckTopLevelPath, err := ResolveExistingDir(trimGitOutputLine(topOutput))
 		if err != nil {
 			return fmt.Errorf("recheck workdir git top level: %w", err)
 		}
@@ -230,14 +230,6 @@ func Capture(opts Options) (Binding, error) {
 		}
 		if recheckRunsDir != runsDir {
 			return fmt.Errorf("runs directory changed from %q to %q during capture; retry", runsDir, recheckRunsDir)
-		}
-		lastHead, err := gitOutput(workDir, "rev-parse", "--verify", "HEAD")
-		if err != nil {
-			return fmt.Errorf("recheck workdir git HEAD: %w", err)
-		}
-		lastHeadSHA := strings.ToLower(trimGitOutputLine(lastHead))
-		if lastHeadSHA != headSHA {
-			return fmt.Errorf("workdir git HEAD changed from %s to %s during capture; retry", headSHA, lastHeadSHA)
 		}
 		return nil
 	}
@@ -299,15 +291,12 @@ func captureTrackedDiffDigest(topLevelPath, headSHA string) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("worktree diff: %w", err)
 	}
-	if err := rejectDirtySubmodules(worktree); err != nil {
+	if err := rejectDirtySubmodulesStatus(topLevelPath); err != nil {
 		return "", err
 	}
 	staged, err := gitOutput(topLevelPath, append(append([]string(nil), baseArgs...), "--cached", headSHA)...)
 	if err != nil {
 		return "", fmt.Errorf("staged diff: %w", err)
-	}
-	if err := rejectDirtySubmodules(staged); err != nil {
-		return "", err
 	}
 	var combined bytes.Buffer
 	fmt.Fprintf(&combined, "worktree\x00%d\x00", len(worktree))
@@ -317,10 +306,22 @@ func captureTrackedDiffDigest(topLevelPath, headSHA string) (string, error) {
 	return sha256Hex(combined.Bytes()), nil
 }
 
-func rejectDirtySubmodules(diff []byte) error {
-	for _, line := range bytes.Split(diff, []byte("\n")) {
-		if bytes.HasPrefix(line, []byte("+Subproject commit ")) && bytes.HasSuffix(line, []byte("-dirty")) {
-			return fmt.Errorf("dirty submodule working tree detected in tracked diff; clean or commit submodule changes before using local binding")
+func rejectDirtySubmodulesStatus(topLevelPath string) error {
+	output, err := gitOutput(topLevelPath, "status", "--porcelain=2", "--ignore-submodules=none", "-z")
+	if err != nil {
+		return fmt.Errorf("inspect submodule working trees: %w", err)
+	}
+	for _, record := range bytes.Split(output, []byte{0}) {
+		if len(record) == 0 {
+			continue
+		}
+		parts := strings.SplitN(string(record), " ", 4)
+		if len(parts) < 3 || parts[0] != "1" || !strings.HasPrefix(parts[2], "S") {
+			continue
+		}
+		sub := parts[2]
+		if len(sub) >= 4 && (sub[2] != '.' || sub[3] != '.') {
+			return fmt.Errorf("dirty submodule working tree detected (%s); clean or commit submodule changes before using local binding", sub)
 		}
 	}
 	return nil
@@ -446,6 +447,15 @@ func trimGitOutputLine(data []byte) string {
 // entries because git diff can omit their working-tree edits, which would
 // otherwise let a changed tracked file reuse a clean binding.
 func rejectHiddenIndexFlags(topLevel string) error {
+	unmerged, err := gitOutput(topLevel, "ls-files", "-u", "-z")
+	if err != nil {
+		return fmt.Errorf("inspect unmerged index entries: %w", err)
+	}
+	for _, entry := range strings.Split(string(unmerged), "\x00") {
+		if entry != "" {
+			return fmt.Errorf("unmerged index entry %q is not supported by --verify-local; resolve or abort the merge before using local binding", entry)
+		}
+	}
 	output, err := gitOutput(topLevel, "ls-files", "-v", "-z")
 	if err != nil {
 		return fmt.Errorf("inspect tracked index flags: %w", err)

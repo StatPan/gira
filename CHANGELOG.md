@@ -38,15 +38,18 @@ Added:
   with `run start local binding mismatch` and make no writes or exec. Capture
   opens regular instruction files nonblocking before git/storage snapshots and
   revalidates runtime and instruction snapshots through final consistency
-  passes, binds worktree and staged index diffs against the captured commit
-  with submodule ignoring disabled, short submodule output, and dirty
-  submodules rejected, pins HEAD with a final recheck, and performs verified
-  allocation/writes, manifest/log openings, prompt digest verification, and
-  the child result write through no-follow directory handles and a
-  shell-maintained result file descriptor. Verified executors resolve their
-  executable absolutely, drop inherited `GIT_*` variables, remove an empty
-  result reservation on failed output, and unsupported executor prerequisites
-  fail verified `--exec` before writes. Run completion rejects `.`/`..` run
+  passes, rejects unmerged index entries, binds worktree and staged index
+  diffs against the captured commit with submodule ignoring disabled, short
+  submodule output, structured dirty-submodule detection, pins HEAD with a
+  final recheck followed by tracked-diff and storage checks, and performs
+  verified allocation/writes, manifest/log openings, prompt digest
+  verification, and the child result write through no-follow directory handles
+  and a Gira supervisor process that holds the verified result descriptor,
+  acknowledges the actual executor start, and removes an empty reservation
+  only when the directory entry still matches the reserved inode and size.
+  Verified executors resolve and preflight their executable absolutely before
+  allocation, drop inherited `GIT_*` variables, and unsupported executor
+  prerequisites fail verified `--exec` before writes. Run completion rejects `.`/`..` run
   IDs, requires manifest directory and content agreement, opens regular files
   nonblocking through no-follow handles, atomically replaces the manifest
   without truncating hard links, and accepts verified physical runs paths,

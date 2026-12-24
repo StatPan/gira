@@ -148,8 +148,9 @@ refuses with `run start local binding mismatch` when the work directory HEAD,
 tracked changes, `AGENTS.md` path/content/existence, prompt, physical state
 root, or physical runs directory differs. The tracked diff is read from the
 repository top level with config-independent options and ignores inherited
-`GIT_*` environment overrides; tracked entries carrying assume-unchanged or
-skip-worktree index flags fail closed because git diff can hide their edits.
+`GIT_*` environment overrides; unmerged index entries fail closed, and tracked
+entries carrying assume-unchanged or skip-worktree index flags fail closed
+because git diff can hide their edits.
 State-root paths are resolved physically before lexical normalization,
 including after `~` expansion, so symlink retargeting, a missing component
 before `..`, and a state-root or runs retarget are rejected. Existing
@@ -164,30 +165,37 @@ worktree changes and staged index changes, so restoring working-tree bytes
 after staging does not hide an index change. It explicitly disables submodule
 ignoring, forces short submodule output regardless of `diff.submodule`, and
 fails closed on dirty submodule working trees whose different contents would
-otherwise share the same dirty marker. HEAD is re-read before returning so a
-commit made during other git queries is detected. The tracked diff, HEAD, and
-original state-root and runs expressions are revalidated both after the
-instruction recheck and again after the instruction recheck that follows, so
-changes made in either runtime or instruction phases cannot leave a stale
-binding. Allocation and manifest paths use
+otherwise share the same dirty marker; dirty submodules are identified from
+structured `git status --porcelain=2` metadata rather than arbitrary patch text.
+The runtime pass ends with the active HEAD check followed by the tracked-diff
+and storage checks, and the runtime and instruction passes are repeated in
+sequence so a change made during an earlier query is observed by a later check.
+Allocation and manifest paths use
 the verified physical runs directory rather than re-resolving the symlink;
 storage directories are created and opened component by component without
 following symlinks, using search-only directory handles where supported, and
 run allocation, prompt/manifest writes, manifest updates, and prompt/log opens
 are performed relative to verified directory handles. On Unix, the result
-file is created exclusively through the verified handle and the executor
-command receives a shell-maintained descriptor path to that result inode, so
-a launcher that does not forward extra descriptors still writes to the
-verified file and replacing the result pathname with a symlink cannot redirect
-the write. The shell removes an empty result reservation when the executor
-exits without writing. Verified prompt intake rechecks the prompt digest
-against the verified write, verified event and stderr logs are created
+file is created exclusively through the verified handle and a small Gira
+supervisor process keeps a descriptor to that result inode open while it
+launches the resolved executor with the supervisor's `/proc/<pid>/fd/3`
+destination, so a launcher that does not forward extra descriptors still
+writes to the verified file and replacing the result pathname with a symlink
+cannot redirect the write. The supervisor acknowledges the actual executor
+start back to the parent before the run is reported started, so a failure to
+launch the executor is returned synchronously instead of being hidden behind a
+shell exit. After the executor exits, the supervisor removes an empty result
+reservation only if the directory entry still names the reserved inode and
+size; startup abort uses the same identity-and-size check, so a replacement or
+written result is never removed. Verified prompt intake rechecks the prompt
+digest against the verified write, verified event and stderr logs are created
 exclusively and retained as descriptors so pre-existing or hard-linked log
-destinations fail closed, and the executor executable is
-resolved through `exec.LookPath` to an absolute regular path before the shell
-wrapper is constructed. Verified executor processes also drop inherited
-`GIT_*` repository-selection variables. Platforms whose executor prerequisites
-are unavailable fail verified `--exec` preflight closed before any write. The
+destinations fail closed, and the executor executable is resolved through
+`exec.LookPath` to an absolute regular path and validated during preflight
+before verified storage is allocated. Verified executor processes also drop
+inherited `GIT_*` repository-selection variables. Platforms whose executor
+prerequisites are unavailable fail verified `--exec` preflight closed before
+any write. The
 non-Unix storage fallback uses `os.Root` handle-relative operations, checks
 opened directory identity against the inspected component, and rejects
 symlinked components. Replacing a verified storage pathname with a symlink after capture

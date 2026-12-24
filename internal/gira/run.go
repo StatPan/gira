@@ -206,8 +206,17 @@ func BuildRunStartReport(input RunStartInput) (RunStartReport, error) {
 	}
 	var verifiedRunDir *anchoredDir
 	if input.Apply && localBinding != nil {
-		if (input.Exec || input.ExecRequested) && !verifiedExecutorBindingSupported() {
-			return RunStartReport{}, fmt.Errorf("verify local execution is not supported on this platform; nothing was written or executed")
+		if input.Exec || input.ExecRequested {
+			if !verifiedExecutorBindingSupported() {
+				return RunStartReport{}, fmt.Errorf("verify local execution is not supported on this platform; nothing was written or executed")
+			}
+			executorName := "codex"
+			if len(input.Command) > 0 {
+				executorName = input.Command[0]
+			}
+			if _, err := ResolveRunExecutorExecutable(executorName); err != nil {
+				return RunStartReport{}, fmt.Errorf("verify local executor: %v; nothing was written or executed", err)
+			}
 		}
 		runsDirHandle, err := openVerifiedStorageDirs(localBinding.StateRoot, localBinding.RunsDir)
 		if err != nil {

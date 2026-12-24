@@ -5276,11 +5276,14 @@ func startRunProcessImpl(manifest gira.RunManifest, publish runProcessPublisher)
 	}
 	configureRunProcess(cmd)
 	if err := cmd.Start(); err != nil {
+		releaseRunProcessTree(cmd)
 		if abortErr := launch.Abort(); abortErr != nil {
 			return 0, fmt.Errorf("%v; release verified result: %w", err, abortErr)
 		}
 		return 0, err
 	}
+	manifest.PIDIdentity = gira.RunProcessIdentity(cmd.Process.Pid)
+	trackRunProcessTree(cmd)
 	launch.CloseParent()
 	if err := launch.WaitStarted(); err != nil {
 		abortErr := launch.Abort()
@@ -5311,6 +5314,7 @@ func startRunProcessImpl(manifest gira.RunManifest, publish runProcessPublisher)
 		return 0, fmt.Errorf("publish running run manifest: %w", err)
 	}
 	launch.ReleaseResult()
+	releaseRunProcessTree(cmd)
 	if err := cmd.Process.Release(); err != nil {
 		return 0, fmt.Errorf("release run process: %w", err)
 	}

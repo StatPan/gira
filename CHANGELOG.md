@@ -115,6 +115,14 @@ Added:
   reload the manifest, and refuse runs completed concurrently before starting,
   and status refresh revalidates the selected run-directory handle and path
   after acquiring the lock so a renamed or replaced directory fails closed.
+  Result inspection now requires a supervisor seal whenever the bytes actually
+  read are nonempty and refuses any size change during inspection, manual
+  `run complete` refuses a seal-required verified run instead of publishing a
+  manifest its readers reject, running manifests record a platform
+  process-instance identity so zombie processes or reused PIDs count as exited
+  instead of blocking finalized results, and Windows failed-launch rollback
+  terminates the whole executor process tree with a job object and descendant
+  fallback.
 
 Changed:
 

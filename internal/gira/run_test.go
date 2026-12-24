@@ -842,7 +842,7 @@ func TestRefreshRunManifestChecksLivenessBeforeReadingResult(t *testing.T) {
 		runProcessRunning = oldRunning
 	})
 	alive := true
-	runProcessRunning = func(int) bool { return alive }
+	runProcessRunning = func(int, string) bool { return alive }
 	inspects := 0
 	afterRunResultInspect = func() {
 		inspects++
@@ -928,6 +928,41 @@ func TestRefreshRunManifestRequiresSupervisorSealForVerifiedExecutor(t *testing.
 	}
 	if result, err := ReadRunResult(manifest); err == nil || !strings.Contains(err.Error(), "missing supervisor seal") {
 		t.Fatalf("unsealed verified result read = %q err %v, want seal requirement refusal", result, err)
+	}
+}
+
+func TestInspectRunResultRejectsUnsealedWriteAfterStat(t *testing.T) {
+	stateRoot := t.TempDir()
+	start, err := BuildRunStartReport(RunStartInput{
+		Repo:      RepoRef{Owner: "StatPan", Name: "gira"},
+		Ticket:    1071,
+		RunID:     "post-stat-unsealed-write",
+		StateRoot: stateRoot,
+		WorkDir:   t.TempDir(),
+		Apply:     true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	manifest := start.Manifest
+	if err := os.WriteFile(manifest.ResultPath, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	runDir, err := openRunDirForManifest(manifest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer runDir.close()
+	oldHook := afterRunResultFileStat
+	t.Cleanup(func() { afterRunResultFileStat = oldHook })
+	afterRunResultFileStat = func() {
+		afterRunResultFileStat = func() {}
+		if err := os.WriteFile(manifest.ResultPath, []byte("unsealed verdict\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, _, _, _, err := inspectRunResultInDir(manifest, runDir, true); err == nil || !strings.Contains(err.Error(), "changed during inspection") {
+		t.Fatalf("post-stat write inspection error = %v, want changed during inspection", err)
 	}
 }
 

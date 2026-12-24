@@ -948,7 +948,9 @@ func TestRunStartVerifyLocalPublishFailureStopsExecutor(t *testing.T) {
 
 	oldWrite := writeRunningRunManifest
 	t.Cleanup(func() { writeRunningRunManifest = oldWrite })
-	writeRunningRunManifest = func(gira.RunManifest) error {
+	var published gira.RunManifest
+	writeRunningRunManifest = func(manifest gira.RunManifest) error {
+		published = manifest
 		return fmt.Errorf("simulated manifest publication failure")
 	}
 
@@ -973,6 +975,9 @@ func TestRunStartVerifyLocalPublishFailureStopsExecutor(t *testing.T) {
 	}
 	if persisted.Status != "prepared" || persisted.PID != 0 {
 		t.Fatalf("failed publication changed persisted manifest: %+v", persisted)
+	}
+	if gira.RunProcessIdentity(os.Getpid()) != "" && published.PIDIdentity == "" {
+		t.Fatalf("published running manifest omitted process identity: %+v", published)
 	}
 	if _, err := os.Stat(filepath.Join(runDir, "result.md")); !os.IsNotExist(err) {
 		t.Fatalf("failed publication left result reservation: %v", err)

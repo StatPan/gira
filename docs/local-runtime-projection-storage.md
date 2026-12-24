@@ -231,8 +231,14 @@ the run directory. Verified executor manifests mark the running manifest as requ
 supervisor seal; status refresh, collection, receipts, and completion verify
 that seal before accepting a nonempty result once the executor has exited, and
 a missing seal fails closed rather than accepting an unsealed same-inode
-rewrite. A same-inode rewrite after supervisor exit and before the first
-refresh is therefore rejected instead of becoming the authoritative verdict. Verified prompt intake reads and checks the prompt digest once, then
+rewrite. Result inspection requires the seal based on the bytes actually read
+and refuses any size change between the pre-read and post-read stat, so a
+same-inode write into an empty reservation after the initial stat cannot pass
+as unsealed output. A same-inode rewrite after supervisor exit and before the
+first refresh is therefore rejected instead of becoming the authoritative
+verdict, and `run complete` refuses to record an external result for a
+seal-required verified run instead of publishing a manifest its readers would
+reject. Verified prompt intake reads and checks the prompt digest once, then
 serves the executor from a private unlinked snapshot descriptor so rewriting
 the prompt inode after verification cannot change stdin. Verified event and
 stderr logs are created exclusively and retained as descriptors so pre-existing
@@ -292,7 +298,13 @@ and completion refuse a result pathname whose identity or persisted digest
 differs, so replacement regular files or same-inode rewrites cannot be
 consumed. Refresh checks executor liveness before inspecting the result, keeps
 partial nonempty output in running state while the process lives, and records
-the final digest and a missing result identity only after exit. Already
+the final digest and a missing result identity only after exit. The launcher
+records a platform process-instance identity with the running PID, and liveness
+checks compare that identity so a zombie process (including one under an init
+that does not reap) or a reused PID is treated as exited instead of blocking
+completion indefinitely. On Windows, failed-launch rollback terminates the
+whole executor process tree through a job object with a descendant-scan
+fallback rather than only the immediate child. Already
 completed legacy manifests without identity or digest are also inspected so a
 receipt or status transition establishes and persists those ownership fields
 instead of allowing repeated receipts to consume different rewritten verdicts. Completion creates the result

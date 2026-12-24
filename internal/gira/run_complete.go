@@ -221,11 +221,14 @@ func BuildRunCompleteReport(input RunCompleteInput) (RunCompleteReport, error) {
 	case "completed":
 		return RunCompleteReport{}, fmt.Errorf("run %q is already completed; start a new run instead of overwriting its result", runID)
 	case "running":
-		if manifest.PID > 0 && runProcessRunning(manifest.PID) {
+		if manifest.PID > 0 && runProcessRunning(manifest.PID, manifest.PIDIdentity) {
 			return RunCompleteReport{}, fmt.Errorf("run %q is still running (pid %d); wait for it to exit before completing it", runID, manifest.PID)
 		}
 	case "dry-run":
 		return RunCompleteReport{}, fmt.Errorf("run %q was never applied; start it with --apply", runID)
+	}
+	if manifest.ResultSealRequired {
+		return RunCompleteReport{}, fmt.Errorf("run %q was launched with verified result storage; run complete cannot record an external result for it", runID)
 	}
 	resultExists, _, err := runDirHandle.resultEntryState("result.md")
 	if err != nil {

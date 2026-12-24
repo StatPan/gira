@@ -171,6 +171,59 @@ func TestRunCompleteRefusesToOverwriteAnExistingResult(t *testing.T) {
 	}
 }
 
+func TestRunCompleteRejectsVerifiedExecutorResult(t *testing.T) {
+	repo := RepoRef{Owner: "StatPan", Name: "gira"}
+	stateRoot := t.TempDir()
+	runID := "verified-external-refused"
+	start, err := BuildRunStartReport(RunStartInput{
+		Repo:      repo,
+		Ticket:    45,
+		Role:      "reviewer",
+		RunID:     runID,
+		StateRoot: stateRoot,
+		WorkDir:   t.TempDir(),
+		Apply:     true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	manifest := start.Manifest
+	manifest.Status = "running"
+	manifest.PID = 999999
+	manifest.ResultSealRequired = true
+	if err := WriteRunManifest(manifest); err != nil {
+		t.Fatal(err)
+	}
+	for _, dryRun := range []bool{true, false} {
+		_, err := BuildRunCompleteReport(RunCompleteInput{
+			Repo:      repo,
+			Ticket:    45,
+			RunID:     runID,
+			StateRoot: stateRoot,
+			Result:    []byte("external reviewer result\n"),
+			DryRun:    dryRun,
+			Apply:     !dryRun,
+		})
+		if err == nil || !strings.Contains(err.Error(), "verified result storage") {
+			t.Fatalf("dry-run=%v verified manual completion = %v, want refusal", dryRun, err)
+		}
+		if _, statErr := os.Stat(manifest.ResultPath); !os.IsNotExist(statErr) {
+			t.Fatalf("dry-run=%v refusal wrote result: %v", dryRun, statErr)
+		}
+		manifestBytes, readErr := os.ReadFile(manifest.ManifestPath)
+		if readErr != nil {
+			t.Fatal(readErr)
+		}
+		var persisted RunManifest
+		if err := json.Unmarshal(manifestBytes, &persisted); err != nil {
+			t.Fatal(err)
+		}
+		if persisted.Status != "running" || persisted.ResultSealRequired != true || persisted.PID != 999999 {
+			t.Fatalf("dry-run=%v refusal changed persisted manifest: %+v", dryRun, persisted)
+		}
+	}
+}
+
 func TestRunCompleteConcurrentCallsHaveOneWinner(t *testing.T) {
 	repo := RepoRef{Owner: "StatPan", Name: "gira"}
 	stateRoot := t.TempDir()

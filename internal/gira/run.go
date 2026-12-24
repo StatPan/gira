@@ -47,6 +47,7 @@ type RunManifest struct {
 	Command            []string `json:"command,omitempty"`
 	CommandSummary     string   `json:"command_summary,omitempty"`
 	PID                int      `json:"pid,omitempty"`
+	PIDIdentity        string   `json:"pid_identity,omitempty"`
 	LastObservedAt     string   `json:"last_observed_at,omitempty"`
 	PublicSafe         bool     `json:"public_safe"`
 	PrivateStorage     bool     `json:"private_storage"`
@@ -594,6 +595,7 @@ func refreshAndPersistSelectedRunManifest(manifest RunManifest, now time.Time) (
 var (
 	runProcessRunning                = processRunning
 	afterRunResultInspect            = func() {}
+	afterRunResultFileStat           = func() {}
 	afterSelectOpenRunsDir           = func() {}
 	afterSelectedRunVerifyBeforeLock = func() {}
 )
@@ -633,7 +635,7 @@ func refreshRunManifest(manifest RunManifest, now time.Time, inspect func(RunMan
 	}
 	refreshed := manifest
 	refreshed.LastObservedAt = now.Format(time.RFC3339)
-	processAlive := manifest.PID > 0 && runProcessRunning(manifest.PID)
+	processAlive := manifest.PID > 0 && runProcessRunning(manifest.PID, manifest.PIDIdentity)
 	exists, hasContent, digest, identity, err := inspect(manifest, manifest.ResultSealRequired && !processAlive)
 	afterRunResultInspect()
 	if err != nil {
@@ -870,12 +872,19 @@ func readRunResultBytes(manifest RunManifest) ([]byte, error) {
 		}
 		identity := fileSystemIdentity(file, info)
 		readData, readErr := io.ReadAll(file)
+		afterInfo, afterStatErr := file.Stat()
 		closeErr := file.Close()
 		if readErr != nil {
 			return readErr
 		}
+		if afterStatErr != nil {
+			return afterStatErr
+		}
 		if closeErr != nil {
 			return closeErr
+		}
+		if afterInfo.Size() != info.Size() || int64(len(readData)) != info.Size() {
+			return fmt.Errorf("run result changed during inspection")
 		}
 		seal, err := readRunResultSeal(runDir)
 		if err != nil {
@@ -924,16 +933,24 @@ func inspectRunResultInDir(manifest RunManifest, runDir *anchoredDir, requireSea
 		return false, false, "", "", err
 	}
 	identity := fileSystemIdentity(file, info)
+	afterRunResultFileStat()
 	data, readErr := io.ReadAll(file)
+	afterInfo, afterStatErr := file.Stat()
 	closeErr := file.Close()
 	if readErr != nil {
 		return false, false, "", "", readErr
 	}
+	if afterStatErr != nil {
+		return false, false, "", "", afterStatErr
+	}
 	if closeErr != nil {
 		return false, false, "", "", closeErr
 	}
+	if afterInfo.Size() != info.Size() || int64(len(data)) != info.Size() {
+		return false, false, "", "", fmt.Errorf("run result changed during inspection")
+	}
 	digest := sha256HexBytes(data)
-	if seal == nil && requireSeal && info.Size() > 0 {
+	if seal == nil && requireSeal && len(data) > 0 {
 		return false, false, "", "", fmt.Errorf("verified executor result is missing supervisor seal")
 	}
 	if err := verifyRunResultSeal(seal, identity, info.Size(), digest); err != nil {

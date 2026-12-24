@@ -2526,7 +2526,7 @@ Discovery tier: `supporting`.
 Usage:
 
 ```bash
-gira run start [TICKET] --dry-run|--apply [--repo OWNER/REPO] [--role implementer] [--profile default] [--context TEXT|--context-file PATH|-] [--name NAME] [--state-root PATH] [--workdir PATH] [--exec] [--json]
+gira run start [TICKET] --dry-run|--apply [--repo OWNER/REPO] [--role implementer] [--profile default] [--context TEXT|--context-file PATH|-] [--name NAME] [--state-root PATH] [--workdir PATH] [--from-preview FILE] [--exec] [--json]
 ```
 
 Flags:
@@ -2542,6 +2542,7 @@ Flags:
 - `--id`: Optional custom run id.
 - `--state-root`: Override private local Gira state root.
 - `--workdir`: Codex working directory. Default: current directory.
+- `--from-preview`: Pin apply to the JSON emitted by run start --dry-run --json; refuse before writing or executing when any binding differs.
 - `--exec`: Start Codex in the background after writing the manifest.
 - `--dry-run`: Preview without writing local run files.
 - `--apply`: Write private local run files.

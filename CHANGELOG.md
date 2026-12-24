@@ -6,6 +6,16 @@ Gira uses SemVer tags. The bump rule is in `docs/release-distribution.md` ("Vers
 
 ## Unreleased
 
+Added:
+
+- `gira run start --from-preview FILE` pins `--apply` to the JSON emitted by
+  `gira run start --dry-run --json`. Before any run directory, manifest,
+  prompt, or process is created, apply re-reads the live PR binding and
+  resolved work directory and refuses with `run start preview mismatch` when
+  repo, ticket, role, run id, PR, head SHA, base ref, base SHA, or physical
+  workdir differs. A matching preview reuses the previewed run id instead of
+  generating a new one.
+
 Changed:
 
 - `finish_review_policy: recorded_only` requires a current-head recorded GO

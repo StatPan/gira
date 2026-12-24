@@ -592,3 +592,73 @@ func shellQuote(args []string) string {
 	}
 	return strings.Join(quoted, " ")
 }
+
+// ParseRunStartPreview decodes the JSON document emitted by
+// `gira run start ... --dry-run --json` so a later --apply can pin the run to
+// the binding that was actually previewed.
+func ParseRunStartPreview(data []byte) (RunStartReport, error) {
+	var report RunStartReport
+	if err := json.Unmarshal(data, &report); err != nil {
+		return RunStartReport{}, fmt.Errorf("preview file is not valid run start JSON: %w", err)
+	}
+	if report.SchemaVersion != RunStartReportVersion {
+		return RunStartReport{}, fmt.Errorf("preview schema_version is %q, want %q", report.SchemaVersion, RunStartReportVersion)
+	}
+	if !report.DryRun {
+		return RunStartReport{}, fmt.Errorf("preview file is not a run start --dry-run report")
+	}
+	manifest := report.Manifest
+	if strings.TrimSpace(manifest.RunID) == "" || strings.TrimSpace(manifest.Repo) == "" ||
+		manifest.Ticket <= 0 || strings.TrimSpace(manifest.Role) == "" || strings.TrimSpace(manifest.WorkDir) == "" {
+		return RunStartReport{}, fmt.Errorf("preview file is missing required binding fields (run_id, repo, ticket, role, work_dir)")
+	}
+	return report, nil
+}
+
+// ValidateRunStartPreview compares the live run start input against a parsed
+// preview document. It fails closed when any pinned field differs and returns
+// the input with the preview run id pinned for apply.
+func ValidateRunStartPreview(input RunStartInput, preview RunStartReport) (RunStartInput, error) {
+	pinned := preview.Manifest
+	mismatches := make([]string, 0)
+	addString := func(field string, previewValue string, currentValue string) {
+		previewValue = strings.TrimSpace(previewValue)
+		currentValue = strings.TrimSpace(currentValue)
+		if previewValue != currentValue {
+			mismatches = append(mismatches, fmt.Sprintf("%s preview=%q current=%q", field, previewValue, currentValue))
+		}
+	}
+	addString("repo", pinned.Repo, input.Repo.FullName())
+	if pinned.Ticket != input.Ticket {
+		mismatches = append(mismatches, fmt.Sprintf("ticket preview=%d current=%d", pinned.Ticket, input.Ticket))
+	}
+	addString("role", pinned.Role, input.Role)
+	if strings.TrimSpace(input.RunID) != "" && strings.TrimSpace(input.RunID) != strings.TrimSpace(pinned.RunID) {
+		mismatches = append(mismatches, fmt.Sprintf("run_id preview=%q current=%q", strings.TrimSpace(pinned.RunID), strings.TrimSpace(input.RunID)))
+	}
+	if pinned.PullRequest != input.PullRequest {
+		mismatches = append(mismatches, fmt.Sprintf("pull_request preview=%d current=%d", pinned.PullRequest, input.PullRequest))
+	}
+	addString("head_sha", pinned.HeadSHA, input.HeadSHA)
+	addString("base_ref", pinned.BaseRef, input.BaseRef)
+	addString("base_sha", pinned.BaseSHA, input.BaseSHA)
+	addString("work_dir", physicalRunWorkDir(pinned.WorkDir), physicalRunWorkDir(input.WorkDir))
+	if len(mismatches) > 0 {
+		return input, fmt.Errorf("run start preview mismatch: %s; nothing was written or executed, re-run the preview for the current state", strings.Join(mismatches, "; "))
+	}
+	if strings.TrimSpace(input.RunID) == "" {
+		input.RunID = strings.TrimSpace(pinned.RunID)
+	}
+	return input, nil
+}
+
+func physicalRunWorkDir(path string) string {
+	cleaned := filepath.Clean(strings.TrimSpace(path))
+	if abs, err := filepath.Abs(cleaned); err == nil {
+		cleaned = abs
+	}
+	if resolved, err := filepath.EvalSymlinks(cleaned); err == nil {
+		return filepath.Clean(resolved)
+	}
+	return cleaned
+}

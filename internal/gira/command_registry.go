@@ -1720,7 +1720,7 @@ func CoreCommandSpecs() []CommandSpec {
 		{
 			Path:    []string{"run", "start"},
 			Summary: "Store a ticket handoff prompt and prepared Codex command in private local state.",
-			Usage:   "gira run start [TICKET] --dry-run|--apply [--repo OWNER/REPO] [--role implementer] [--profile default] [--context TEXT|--context-file PATH|-] [--name NAME] [--state-root PATH] [--workdir PATH] [--exec] [--json]",
+			Usage:   "gira run start [TICKET] --dry-run|--apply [--repo OWNER/REPO] [--role implementer] [--profile default] [--context TEXT|--context-file PATH|-] [--name NAME] [--state-root PATH] [--workdir PATH] [--from-preview FILE] [--exec] [--json]",
 			Flags: []FlagSpec{
 				{Name: "--repo", Summary: "Target GitHub repo in OWNER/REPO format."},
 				{Name: "--ticket", Summary: "Ticket number. Can also be numeric positional."},
@@ -1733,6 +1733,7 @@ func CoreCommandSpecs() []CommandSpec {
 				{Name: "--id", Summary: "Optional custom run id."},
 				{Name: "--state-root", Summary: "Override private local Gira state root."},
 				{Name: "--workdir", Summary: "Codex working directory. Default: current directory."},
+				{Name: "--from-preview", Summary: "Pin apply to the JSON emitted by run start --dry-run --json; refuse before writing or executing when any binding differs."},
 				{Name: "--exec", Summary: "Start Codex in the background after writing the manifest."},
 				{Name: "--dry-run", Summary: "Preview without writing local run files."},
 				{Name: "--apply", Summary: "Write private local run files."},

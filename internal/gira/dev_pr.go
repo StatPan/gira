@@ -52,6 +52,7 @@ type DevPRStatusResult struct {
 	BaseSHA           string             `json:"base_sha,omitempty"`
 	MergeCommitSHA    string             `json:"merge_commit_sha,omitempty"`
 	ClosingReference  bool               `json:"closing_reference"`
+	LookupIncomplete  bool               `json:"lookup_incomplete,omitempty"`
 }
 
 const (
@@ -273,7 +274,8 @@ func DevPRStatus(repo RepoRef, issueNumber int, runner CommandRunner) (DevPRStat
 	if status, ok := devPRStatusRESTFirst(repo, issueNumber, bindingPolicy, runner); ok {
 		return finalizeDevPRStatus(repo, status, runner), nil
 	}
-	if status, ok := devPRStatusRESTSearchFallback(repo, issueNumber, bindingPolicy, runner); ok {
+	if status, ok, incomplete := devPRStatusRESTSearchFallback(repo, issueNumber, bindingPolicy, runner); ok {
+		status.LookupIncomplete = status.LookupIncomplete || incomplete
 		return finalizeDevPRStatus(repo, status, runner), nil
 	}
 	if devPRGraphQLFallbackEnabled() {
@@ -286,6 +288,9 @@ func DevPRStatus(repo RepoRef, issueNumber int, runner CommandRunner) (DevPRStat
 	result := DevPRStatusResult{Repo: repo.FullName(), Issue: issueNumber, Blockers: []string{}}
 	result.Blockers = append(result.Blockers, "missing_linked_pr")
 	result.Ready = false
+	// Neither the issue timeline nor the REST pull search produced a verified
+	// answer, so absence of a linked pull request is not confirmed.
+	result.LookupIncomplete = true
 	return result, nil
 }
 
@@ -382,40 +387,63 @@ func devPRStatusRESTFirst(repo RepoRef, issueNumber int, bindingPolicy devPRBind
 		return result, true
 	}
 	candidates := []restPull{}
+	detailFailed := false
 	for _, prNumber := range prNumbers {
 		pr, ok := fetchRESTPull(repo, prNumber, runner)
-		if !ok || !hasClosingKeyword(pr.Body, issueNumber) {
+		if !ok {
+			detailFailed = true
+			continue
+		}
+		if !hasClosingKeyword(pr.Body, issueNumber) {
 			continue
 		}
 		candidates = append(candidates, pr)
 	}
-	return devPRStatusFromRESTCandidates(repo, issueNumber, candidates, bindingPolicy, runner), true
+	result = devPRStatusFromRESTCandidates(repo, issueNumber, candidates, bindingPolicy, runner)
+	if detailFailed {
+		result.LookupIncomplete = true
+	}
+	return result, true
 }
 
-func devPRStatusRESTSearchFallback(repo RepoRef, issueNumber int, bindingPolicy devPRBindingPolicy, runner CommandRunner) (DevPRStatusResult, bool) {
+// devPRStatusRESTSearchFallback returns (result, found, incomplete). It reports
+// incomplete when a request fails or a matching pull request cannot be ruled
+// out, so callers never treat a failed lookup as confirmed absence.
+func devPRStatusRESTSearchFallback(repo RepoRef, issueNumber int, bindingPolicy devPRBindingPolicy, runner CommandRunner) (DevPRStatusResult, bool, bool) {
 	out, err := runner.Run("gh", "api", fmt.Sprintf("repos/%s/pulls", repo.FullName()), "-X", "GET", "-f", "state=all", "-f", "sort=updated", "-f", "direction=desc", "-f", "per_page=100")
 	if err != nil {
-		return DevPRStatusResult{}, false
+		return DevPRStatusResult{}, false, true
 	}
 	var pulls []restPullListItem
 	if err := json.Unmarshal(out, &pulls); err != nil {
-		return DevPRStatusResult{}, false
+		return DevPRStatusResult{}, false, true
 	}
 	candidates := []restPull{}
+	detailFailed := false
 	for _, item := range pulls {
 		if item.Number <= 0 {
 			continue
 		}
 		pr, ok := fetchRESTPull(repo, item.Number, runner)
-		if !ok || !hasClosingKeyword(pr.Body, issueNumber) {
+		if !ok {
+			detailFailed = true
+			continue
+		}
+		if !hasClosingKeyword(pr.Body, issueNumber) {
 			continue
 		}
 		candidates = append(candidates, pr)
 	}
 	if len(candidates) == 0 {
-		return DevPRStatusResult{}, false
+		// The timeline was unavailable and the bounded pull search did not
+		// verify absence, so this lookup is incomplete.
+		return DevPRStatusResult{}, false, true
 	}
-	return devPRStatusFromRESTCandidates(repo, issueNumber, candidates, bindingPolicy, runner), true
+	result := devPRStatusFromRESTCandidates(repo, issueNumber, candidates, bindingPolicy, runner)
+	if detailFailed {
+		result.LookupIncomplete = true
+	}
+	return result, true, detailFailed
 }
 
 func devPRStatusFromRESTCandidates(repo RepoRef, issueNumber int, candidates []restPull, bindingPolicy devPRBindingPolicy, runner CommandRunner) DevPRStatusResult {

@@ -3,6 +3,7 @@ package cli
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -142,8 +143,8 @@ func TestRunStartFromPreviewMatchExecutes(t *testing.T) {
 	if execManifest.WorkDir != resolvedWorkDir {
 		t.Fatalf("exec work_dir = %q, want resolved physical %q", execManifest.WorkDir, resolvedWorkDir)
 	}
-	if len(execManifest.Command) == 0 || !containsExactArg(execManifest.Command, resolvedWorkDir) {
-		t.Fatalf("exec command does not use resolved work_dir: %v", execManifest.Command)
+	if len(execManifest.Command) == 0 || !flagValueFollows(execManifest.Command, "-C", resolvedWorkDir) {
+		t.Fatalf("exec command does not pass resolved work_dir to -C: %v", execManifest.Command)
 	}
 	if _, err := os.Stat(applied.Manifest.ManifestPath); err != nil {
 		t.Fatalf("manifest not written: %v", err)
@@ -153,6 +154,15 @@ func TestRunStartFromPreviewMatchExecutes(t *testing.T) {
 func containsExactArg(args []string, want string) bool {
 	for _, arg := range args {
 		if arg == want {
+			return true
+		}
+	}
+	return false
+}
+
+func flagValueFollows(args []string, flagName string, want string) bool {
+	for i := 0; i+1 < len(args); i++ {
+		if args[i] == flagName && args[i+1] == want {
 			return true
 		}
 	}
@@ -312,27 +322,25 @@ func TestRunStartFromPreviewWorkDirPinning(t *testing.T) {
 	stateRoot5 := t.TempDir()
 	base5 := t.TempDir()
 	otherSub := filepath.Join(base5, "other", "sub")
-	previewDir5 := filepath.Join(base5, "workdir")
 	if err := os.MkdirAll(otherSub, 0o700); err != nil {
 		t.Fatalf("mkdir other: %v", err)
-	}
-	if err := os.MkdirAll(previewDir5, 0o700); err != nil {
-		t.Fatalf("mkdir workdir: %v", err)
 	}
 	link5 := filepath.Join(base5, "link")
 	if err := os.Symlink(otherSub, link5); err != nil {
 		t.Skipf("symlink unavailable: %v", err)
 	}
-	previewPath5, _ := makeRunStartPreview(t, stateRoot5, previewDir5)
-	// link5/.. physically resolves to base5/other, so it must not match previewDir5.
+	// Preview the physical parent base5. A lexical Clean would resolve
+	// link5/.. back to base5 and wrongly match; the physical target is
+	// base5/other, so this must refuse.
+	previewPath5, _ := makeRunStartPreview(t, stateRoot5, base5)
 	code, _, stderr = runStartPreviewTest(t, "run", "start", "1069", "--repo", "StatPan/gira", "--role", "reviewer",
 		"--state-root", stateRoot5, "--workdir", link5+"/..", "--from-preview", previewPath5, "--apply", "--exec")
 	if code == 0 || !strings.Contains(stderr, "work_dir preview=") {
 		t.Fatalf("symlink-dotdot should refuse: code=%d stderr=%s", code, stderr)
 	}
-	// A missing component before ".." must fail resolution, not clean to workdir.
+	// A missing component before ".." must fail resolution, not clean to base5.
 	code, _, stderr = runStartPreviewTest(t, "run", "start", "1069", "--repo", "StatPan/gira", "--role", "reviewer",
-		"--state-root", stateRoot5, "--workdir", previewDir5+"/missing/..", "--from-preview", previewPath5, "--apply", "--exec")
+		"--state-root", stateRoot5, "--workdir", base5+"/missing/..", "--from-preview", previewPath5, "--apply", "--exec")
 	if code == 0 || !strings.Contains(stderr, "resolve workdir") {
 		t.Fatalf("missing-dotdot should refuse: code=%d stderr=%s", code, stderr)
 	}
@@ -340,8 +348,8 @@ func TestRunStartFromPreviewWorkDirPinning(t *testing.T) {
 		t.Fatalf("symlink-dotdot refusal created run state, stat err=%v", err)
 	}
 
-	// A matching alias through an existing physical ".." resolves to the same
-	// directory and executes with the canonical physical path.
+	// A matching alias through a symlink followed by ".." resolves to the same
+	// physical parent and executes with that canonical path passed to -C.
 	stateRoot6 := t.TempDir()
 	base6 := t.TempDir()
 	work6 := filepath.Join(base6, "work")
@@ -349,18 +357,22 @@ func TestRunStartFromPreviewWorkDirPinning(t *testing.T) {
 	if err := os.MkdirAll(sub6, 0o700); err != nil {
 		t.Fatalf("mkdir work6: %v", err)
 	}
+	link6 := filepath.Join(base6, "link")
+	if err := os.Symlink(sub6, link6); err != nil {
+		t.Skipf("symlink unavailable: %v", err)
+	}
 	previewPath6, _ := makeRunStartPreview(t, stateRoot6, work6)
 	code, _, stderr = runStartPreviewTest(t, "run", "start", "1069", "--repo", "StatPan/gira", "--role", "reviewer",
-		"--state-root", stateRoot6, "--workdir", sub6+"/..", "--from-preview", previewPath6, "--apply", "--exec")
+		"--state-root", stateRoot6, "--workdir", link6+"/..", "--from-preview", previewPath6, "--apply", "--exec")
 	if code != 0 {
-		t.Fatalf("matching dotdot alias exit=%d stderr=%s", code, stderr)
+		t.Fatalf("matching symlink-dotdot alias exit=%d stderr=%s", code, stderr)
 	}
 	resolvedWork6, err := gira.ResolveRunWorkDir(work6)
 	if err != nil {
 		t.Fatalf("resolve work6: %v", err)
 	}
 	lastExec := (*execCalls)[len(*execCalls)-1]
-	if lastExec.WorkDir != resolvedWork6 || !containsExactArg(lastExec.Command, resolvedWork6) {
+	if lastExec.WorkDir != resolvedWork6 || !flagValueFollows(lastExec.Command, "-C", resolvedWork6) {
 		t.Fatalf("exec did not use canonical workdir %q: manifest=%q command=%v", resolvedWork6, lastExec.WorkDir, lastExec.Command)
 	}
 
@@ -419,7 +431,7 @@ func TestRunStartFromPreviewPRLookupFailureRefuses(t *testing.T) {
 	// emitting a zero-PR preview that looks like confirmed absence.
 	stateRoot0 := t.TempDir()
 	execCalls0 := installRunStartPreviewStubs(t, &previewPRBinding{unavailable: "unavailable: gh api failed"})
-	code, _, stderr := runStartPreviewTest(t, "run", "start", "1069", "--repo", "StatPan/gira", "--role", "reviewer",
+	code, unavailableOut, stderr := runStartPreviewTest(t, "run", "start", "1069", "--repo", "StatPan/gira", "--role", "reviewer",
 		"--state-root", stateRoot0, "--workdir", workDir, "--dry-run", "--json")
 	if code == 0 || !strings.Contains(stderr, "live PR lookup unavailable") {
 		t.Fatalf("unavailable dry-run should refuse: code=%d stderr=%s", code, stderr)
@@ -429,6 +441,21 @@ func TestRunStartFromPreviewPRLookupFailureRefuses(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(stateRoot0, "runs")); !os.IsNotExist(err) {
 		t.Fatalf("unavailable dry-run created run state, stat err=%v", err)
+	}
+	// A failed dry run must not yield a preview that a later confirmed-absence
+	// apply can use.
+	stateRootOut := t.TempDir()
+	execCallsOut := installRunStartPreviewStubs(t, nil)
+	code, _, stderr = runStartPreviewTest(t, "run", "start", "1069", "--repo", "StatPan/gira", "--role", "reviewer",
+		"--state-root", stateRootOut, "--workdir", workDir, "--from-preview", writeRunStartPreviewFile(t, unavailableOut), "--apply", "--exec", "--json")
+	if code == 0 || !strings.Contains(stderr, "invalid preview") {
+		t.Fatalf("unavailable dry-run output must not be a usable preview: code=%d stderr=%s", code, stderr)
+	}
+	if len(*execCallsOut) != 0 {
+		t.Fatalf("exec calls = %d, want 0", len(*execCallsOut))
+	}
+	if _, err := os.Stat(filepath.Join(stateRootOut, "runs")); !os.IsNotExist(err) {
+		t.Fatalf("failed preview apply created run state, stat err=%v", err)
 	}
 
 	// Confirmed absence is valid for pinning, and still matches at apply time.
@@ -567,5 +594,99 @@ func TestRunStartFromPreviewRejectsInvalidUsageAndFiles(t *testing.T) {
 	}
 	if len(*execCalls) != 0 {
 		t.Fatalf("exec calls = %d, want 0", len(*execCalls))
+	}
+}
+
+func TestRunStartRefusesIncompletePRDiscoveryFromRealHandoff(t *testing.T) {
+	restoreRunner := devCommandRunner
+	restoreExec := startRunProcess
+	t.Cleanup(func() {
+		devCommandRunner = restoreRunner
+		startRunProcess = restoreExec
+	})
+	var execCalls []gira.RunManifest
+	startRunProcess = func(manifest gira.RunManifest) (int, error) {
+		execCalls = append(execCalls, manifest)
+		return 4242, nil
+	}
+	t.Setenv("GIRA_DEV_PR_GRAPHQL_FALLBACK", "")
+
+	issueOut := []byte(`{"number":1069,"title":"ticket","state":"open","body":"## Goal\nx\n","labels":[]}`)
+	issueKey := "gh api repos/StatPan/gira/issues/1069"
+	timelineKey := "gh api repos/StatPan/gira/issues/1069/timeline --paginate"
+	pullsKey := "gh api repos/StatPan/gira/pulls -X GET -f state=all -f sort=updated -f direction=desc -f per_page=100"
+	pullDetailKey := "gh api repos/StatPan/gira/pulls/99"
+
+	// First produce a legitimate zero-PR preview from confirmed absence.
+	workDir := t.TempDir()
+	previewRoot := t.TempDir()
+	devCommandRunner = devCLIRunner{
+		outputs: map[string][]byte{issueKey: issueOut, timelineKey: []byte(`[]`)},
+		errs:    map[string]error{},
+	}
+	code, previewOut, stderr := runStartPreviewTest(t, "run", "start", "1069", "--repo", "StatPan/gira", "--role", "reviewer",
+		"--state-root", previewRoot, "--workdir", workDir, "--dry-run", "--json")
+	if code != 0 {
+		t.Fatalf("confirmed-absence preview exit=%d stderr=%s", code, stderr)
+	}
+	previewPath := writeRunStartPreviewFile(t, previewOut)
+
+	failureCases := []struct {
+		name    string
+		outputs map[string][]byte
+		errs    map[string]error
+	}{
+		{
+			name:    "rest_endpoints_fail",
+			outputs: map[string][]byte{issueKey: issueOut},
+			errs: map[string]error{
+				timelineKey: fmt.Errorf("timeline unavailable"),
+				pullsKey:    fmt.Errorf("list unavailable"),
+			},
+		},
+		{
+			name: "candidate_detail_fails",
+			outputs: map[string][]byte{
+				issueKey:    issueOut,
+				timelineKey: []byte(`[{"event":"cross-referenced","source":{"issue":{"number":99,"body":"Closes #1069","pull_request":{"url":"https://api.github.com/repos/StatPan/gira/pulls/99"}}}}]`),
+			},
+			errs: map[string]error{
+				pullDetailKey: fmt.Errorf("pull detail unavailable"),
+			},
+		},
+	}
+
+	for _, tc := range failureCases {
+		t.Run(tc.name, func(t *testing.T) {
+			devCommandRunner = devCLIRunner{outputs: tc.outputs, errs: tc.errs}
+
+			// Preview (dry-run) must refuse rather than emit a zero-PR preview.
+			dryRoot := t.TempDir()
+			code, out, stderr := runStartPreviewTest(t, "run", "start", "1069", "--repo", "StatPan/gira", "--role", "reviewer",
+				"--state-root", dryRoot, "--workdir", workDir, "--dry-run", "--json")
+			if code == 0 || !strings.Contains(stderr, "live PR lookup unavailable") {
+				t.Fatalf("dry-run should refuse: code=%d stderr=%s", code, stderr)
+			}
+			if strings.TrimSpace(out) != "" {
+				t.Fatalf("refused dry-run emitted preview output: %s", out)
+			}
+			if _, err := os.Stat(filepath.Join(dryRoot, "runs")); !os.IsNotExist(err) {
+				t.Fatalf("dry-run refusal created run state, stat err=%v", err)
+			}
+
+			// Apply pinned to the earlier zero-PR preview must refuse instead of matching zeros.
+			applyRoot := t.TempDir()
+			code, _, stderr = runStartPreviewTest(t, "run", "start", "1069", "--repo", "StatPan/gira", "--role", "reviewer",
+				"--state-root", applyRoot, "--workdir", workDir, "--from-preview", previewPath, "--apply", "--exec", "--json")
+			if code == 0 || !strings.Contains(stderr, "live PR lookup unavailable") {
+				t.Fatalf("apply should refuse: code=%d stderr=%s", code, stderr)
+			}
+			if len(execCalls) != 0 {
+				t.Fatalf("exec calls = %d, want 0", len(execCalls))
+			}
+			if _, err := os.Stat(filepath.Join(applyRoot, "runs")); !os.IsNotExist(err) {
+				t.Fatalf("apply refusal created run state, stat err=%v", err)
+			}
+		})
 	}
 }

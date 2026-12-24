@@ -70,19 +70,20 @@ type TicketHandoffBranchPolicy struct {
 }
 
 type TicketHandoffLinkedPR struct {
-	Available      bool         `json:"available"`
-	Number         int          `json:"number,omitempty"`
-	URL            string       `json:"url,omitempty"`
-	State          string       `json:"state,omitempty"`
-	ReviewDecision string       `json:"review_decision,omitempty"`
-	IsDraft        bool         `json:"is_draft,omitempty"`
-	Ready          bool         `json:"ready"`
-	HeadSHA        string       `json:"head_sha,omitempty"`
-	BaseRef        string       `json:"base_ref,omitempty"`
-	BaseSHA        string       `json:"base_sha,omitempty"`
-	Blockers       []string     `json:"blockers,omitempty"`
-	Checks         []DevPRCheck `json:"checks,omitempty"`
-	Status         string       `json:"status,omitempty"`
+	Available        bool         `json:"available"`
+	Number           int          `json:"number,omitempty"`
+	URL              string       `json:"url,omitempty"`
+	State            string       `json:"state,omitempty"`
+	ReviewDecision   string       `json:"review_decision,omitempty"`
+	IsDraft          bool         `json:"is_draft,omitempty"`
+	Ready            bool         `json:"ready"`
+	HeadSHA          string       `json:"head_sha,omitempty"`
+	BaseRef          string       `json:"base_ref,omitempty"`
+	BaseSHA          string       `json:"base_sha,omitempty"`
+	Blockers         []string     `json:"blockers,omitempty"`
+	Checks           []DevPRCheck `json:"checks,omitempty"`
+	Status           string       `json:"status,omitempty"`
+	LookupIncomplete bool         `json:"lookup_incomplete,omitempty"`
 }
 
 type TicketHandoffContext struct {
@@ -237,7 +238,10 @@ func buildTicketHandoffRolePacket(report TicketHandoffReport, issue devStartIssu
 func buildTicketHandoffLinkedPR(repo RepoRef, issueNumber int, runner CommandRunner) *TicketHandoffLinkedPR {
 	status, err := DevPRStatus(repo, issueNumber, runner)
 	if err != nil {
-		return &TicketHandoffLinkedPR{Available: false, Ready: false, Status: "unavailable: " + err.Error()}
+		return &TicketHandoffLinkedPR{Available: false, Ready: false, Status: "unavailable: " + err.Error(), LookupIncomplete: true}
+	}
+	if status.LookupIncomplete {
+		return &TicketHandoffLinkedPR{Available: false, Ready: false, Status: "unavailable: linked PR discovery was incomplete; absence of a linked PR is not confirmed", LookupIncomplete: true}
 	}
 	linked := &TicketHandoffLinkedPR{
 		Available:      status.PRNumber > 0,

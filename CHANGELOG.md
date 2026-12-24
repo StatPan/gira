@@ -15,9 +15,11 @@ Added:
   repo, ticket, role, run id, PR, head SHA, base ref, base SHA, or physical
   workdir differs. A matching preview reuses the previewed run id instead of
   generating a new one. Run start now records the absolute physical work
-  directory in the manifest and uses it for execution, and `run start` fails
-  closed when the live PR lookup is unavailable instead of treating it as a
-  missing PR, so an outage cannot produce or satisfy a zero-PR preview.
+  directory in the manifest and uses it for execution. Linked-PR discovery now
+  records when a REST lookup is incomplete (failed timeline or pull requests,
+  failed candidate detail), and `run start` fails closed instead of treating
+  that as a missing PR, so an outage cannot produce or satisfy a zero-PR
+  preview.
 
 Changed:
 

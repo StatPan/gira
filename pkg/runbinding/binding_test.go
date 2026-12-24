@@ -205,6 +205,69 @@ func TestCaptureDetectsLocalChanges(t *testing.T) {
 			t.Fatalf("HEAD change mismatches = %v", mismatches)
 		}
 	})
+
+	t.Run("nested workdir with diff.relative detects repo-root edit", func(t *testing.T) {
+		repo, cwd := newBindingRepo(t)
+		nested := filepath.Join(repo, "nested")
+		if err := os.Mkdir(nested, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		runTestGit(t, repo, "config", "diff.relative", "true")
+		stateRoot := filepath.Join(t.TempDir(), "state")
+		expected, err := Capture(Options{WorkDir: nested, Cwd: cwd, StateRoot: stateRoot, Prompt: []byte("prompt")})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if expected.WorkDirTopLevel != mustPhysical(t, repo) {
+			t.Fatalf("nested workdir top level = %q, want %q", expected.WorkDirTopLevel, mustPhysical(t, repo))
+		}
+		if err := os.WriteFile(filepath.Join(repo, "tracked.txt"), []byte("changed outside nested\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		current, err := Capture(Options{WorkDir: nested, Cwd: cwd, StateRoot: stateRoot, Prompt: []byte("prompt")})
+		if err != nil {
+			t.Fatal(err)
+		}
+		mismatches := Compare(expected, current, CompareOptions{})
+		if !hasMismatch(mismatches, "workdir_diff_sha256 preview=") {
+			t.Fatalf("root edit from nested workdir with diff.relative mismatches = %v", mismatches)
+		}
+	})
+
+	t.Run("inherited git environment cannot redirect checkout", func(t *testing.T) {
+		repoA, cwd := newBindingRepo(t)
+		repoB, _ := newBindingRepo(t)
+		runTestGit(t, repoB, "commit", "--allow-empty", "-m", "different head")
+		headA := runTestGit(t, repoA, "rev-parse", "HEAD")
+		headB := runTestGit(t, repoB, "rev-parse", "HEAD")
+		if headA == headB {
+			t.Fatal("fixture repositories must have different HEADs")
+		}
+		t.Setenv("GIT_DIR", filepath.Join(repoB, ".git"))
+		t.Setenv("GIT_WORK_TREE", repoB)
+		t.Setenv("GIT_INDEX_FILE", filepath.Join(repoB, ".git", "index"))
+		t.Setenv("GIT_CONFIG_PARAMETERS", "'diff.relative'='true'")
+		stateRoot := filepath.Join(t.TempDir(), "state")
+		binding, err := Capture(Options{WorkDir: repoA, Cwd: cwd, StateRoot: stateRoot, Prompt: []byte("prompt")})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if binding.WorkDirHeadSHA != headA {
+			t.Fatalf("captured head %q, want repo A head %q (not repo B %q)", binding.WorkDirHeadSHA, headA, headB)
+		}
+		if binding.WorkDirTopLevel != mustPhysical(t, repoA) {
+			t.Fatalf("captured top level = %q, want %q", binding.WorkDirTopLevel, mustPhysical(t, repoA))
+		}
+	})
+}
+
+func mustPhysical(t *testing.T, path string) string {
+	t.Helper()
+	resolved, err := ResolveExistingDir(path)
+	if err != nil {
+		t.Fatalf("resolve %q: %v", path, err)
+	}
+	return resolved
 }
 
 func TestCaptureDetectsStorageChanges(t *testing.T) {
@@ -240,13 +303,26 @@ func TestCaptureDetectsStorageChanges(t *testing.T) {
 	t.Run("runs directory symlink", func(t *testing.T) {
 		repo, cwd := newBindingRepo(t)
 		stateRoot := t.TempDir()
+		callerRuns := t.TempDir()
+		if err := os.Symlink(callerRuns, filepath.Join(stateRoot, "runs")); err != nil {
+			t.Skipf("symlink unavailable: %v", err)
+		}
 		expected, err := Capture(Options{WorkDir: repo, Cwd: cwd, StateRoot: stateRoot, Prompt: []byte("prompt")})
 		if err != nil {
 			t.Fatal(err)
 		}
-		callerRuns := t.TempDir()
-		if err := os.Symlink(callerRuns, filepath.Join(stateRoot, "runs")); err != nil {
-			t.Skipf("symlink unavailable: %v", err)
+		if err := Validate(expected); err != nil {
+			t.Fatalf("unchanged runs symlink binding must validate: %v", err)
+		}
+		if expected.RunsDir != mustPhysical(t, callerRuns) {
+			t.Fatalf("runs binding = %q, want physical symlink target %q", expected.RunsDir, mustPhysical(t, callerRuns))
+		}
+		retarget := t.TempDir()
+		if err := os.Remove(filepath.Join(stateRoot, "runs")); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(retarget, filepath.Join(stateRoot, "runs")); err != nil {
+			t.Fatal(err)
 		}
 		current, err := Capture(Options{WorkDir: repo, Cwd: cwd, StateRoot: stateRoot, Prompt: []byte("prompt")})
 		if err != nil {
@@ -254,7 +330,7 @@ func TestCaptureDetectsStorageChanges(t *testing.T) {
 		}
 		mismatches := Compare(expected, current, CompareOptions{})
 		if !hasMismatch(mismatches, "runs_dir preview=") {
-			t.Fatalf("runs symlink mismatches = %v", mismatches)
+			t.Fatalf("runs symlink retarget mismatches = %v", mismatches)
 		}
 	})
 }
@@ -301,7 +377,7 @@ func TestValidateRejectsMalformedBinding(t *testing.T) {
 		{name: "bad head", mutate: func(b *Binding) { b.WorkDirHeadSHA = "abc" }},
 		{name: "bad diff hash", mutate: func(b *Binding) { b.WorkDirDiffSHA256 = "abc" }},
 		{name: "bad prompt hash", mutate: func(b *Binding) { b.PromptSHA256 = "abc" }},
-		{name: "runs not child", mutate: func(b *Binding) { b.RunsDir = filepath.Join(filepath.Dir(b.StateRoot), "other-runs") }},
+		{name: "relative runs dir", mutate: func(b *Binding) { b.RunsDir = "runs" }},
 		{name: "duplicate instruction file", mutate: func(b *Binding) { b.InstructionFiles = append(b.InstructionFiles, b.InstructionFiles[0]) }},
 		{name: "missing instruction file with hash", mutate: func(b *Binding) {
 			b.InstructionFiles[0].Exists = false

@@ -4,6 +4,10 @@
 // is written or any process is started, so local HEAD, tracked-file, AGENTS.md,
 // prompt, or state-storage changes cannot silently reuse the preview.
 //
+// Capture reads the tracked diff from the repository top level with
+// config-independent options and strips inherited GIT_* variables so the
+// caller environment cannot redirect the binding to another checkout.
+//
 // The package has no Gira-internal dependencies. External tools such as Health
 // can import it directly to reuse the same copy checks, or read the JSON
 // binding emitted as "local_binding" by `gira run start --verify-local
@@ -99,7 +103,7 @@ func Capture(opts Options) (Binding, error) {
 	if err != nil {
 		return Binding{}, fmt.Errorf("resolve workdir git top level: %w", err)
 	}
-	diff, err := gitOutput(workDir, "diff", "--no-ext-diff", "--binary", "HEAD")
+	diff, err := gitOutput(topLevelPath, "diff", "--no-ext-diff", "--no-textconv", "--no-relative", "--no-color", "--no-renames", "--binary", "HEAD")
 	if err != nil {
 		return Binding{}, fmt.Errorf("resolve workdir tracked diff: %w", err)
 	}
@@ -189,7 +193,7 @@ func captureInstructionFile(source, dir, name string) (FileBinding, error) {
 
 func gitOutput(dir string, args ...string) ([]byte, error) {
 	cmd := exec.Command("git", append([]string{"-C", dir}, args...)...)
-	cmd.Env = append(os.Environ(), "GIT_OPTIONAL_LOCKS=0", "GIT_TERMINAL_PROMPT=0")
+	cmd.Env = gitEnvironment()
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
@@ -201,6 +205,22 @@ func gitOutput(dir string, args ...string) ([]byte, error) {
 		return nil, fmt.Errorf("git %s: %w", strings.Join(args, " "), err)
 	}
 	return stdout.Bytes(), nil
+}
+
+// gitEnvironment drops inherited GIT_* variables so the capture cannot be
+// redirected to another repository, index, work tree, or config by the caller
+// environment. Git options that could hide or rewrite the tracked diff are
+// also passed explicitly to git diff.
+func gitEnvironment() []string {
+	env := make([]string, 0, len(os.Environ())+2)
+	for _, entry := range os.Environ() {
+		key, _, _ := strings.Cut(entry, "=")
+		if strings.HasPrefix(strings.ToUpper(key), "GIT_") {
+			continue
+		}
+		env = append(env, entry)
+	}
+	return append(env, "GIT_OPTIONAL_LOCKS=0", "GIT_TERMINAL_PROMPT=0")
 }
 
 // ResolveTargetPath returns the absolute physical path for an existing or
@@ -331,9 +351,6 @@ func Validate(b Binding) error {
 	}
 	if !isSHA256(b.PromptSHA256) {
 		return fmt.Errorf("prompt_sha256 %q is not a SHA-256 hex digest", b.PromptSHA256)
-	}
-	if filepath.Clean(b.RunsDir) != filepath.Join(b.StateRoot, "runs") {
-		return fmt.Errorf("runs_dir %q is not the runs child of state_root %q", b.RunsDir, b.StateRoot)
 	}
 	seen := map[string]bool{}
 	for i, file := range b.InstructionFiles {

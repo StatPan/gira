@@ -338,6 +338,132 @@ func TestRunStartVerifyLocalUsageAndPreviewErrors(t *testing.T) {
 	assertNoRunState(t, stateRoot, *execCalls)
 }
 
+func TestRunStartVerifyLocalStateRootPhysicalSymlinkDotDot(t *testing.T) {
+	execCalls := installRunStartPreviewStubs(t, previewBinding())
+	workDir, _ := newVerifyLocalRepo(t)
+	base := t.TempDir()
+	reviewSub := filepath.Join(base, "review", "sub")
+	otherSub := filepath.Join(base, "other", "sub")
+	for _, dir := range []string{reviewSub, otherSub} {
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	link := filepath.Join(base, "link")
+	if err := os.Symlink(reviewSub, link); err != nil {
+		t.Skipf("symlink unavailable: %v", err)
+	}
+	stateArg := link + "/.."
+	reviewParent, err := runbinding.ResolveExistingDir(filepath.Join(base, "review"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	previewPath, preview := previewVerifyLocal(t, stateArg, workDir)
+	if preview.LocalBinding == nil || preview.LocalBinding.StateRoot != reviewParent || preview.LocalBinding.RunsDir != filepath.Join(reviewParent, "runs") {
+		t.Fatalf("preview local_binding = %+v, want physical state root %q", preview.LocalBinding, reviewParent)
+	}
+	if !strings.HasPrefix(preview.Manifest.ManifestPath, reviewParent+string(os.PathSeparator)) {
+		t.Fatalf("preview manifest path %q is not under physical state root %q", preview.Manifest.ManifestPath, reviewParent)
+	}
+	if _, err := os.Stat(filepath.Join(reviewParent, "runs")); !os.IsNotExist(err) {
+		t.Fatalf("verified preview created runs state: stat err=%v", err)
+	}
+
+	if err := os.Remove(link); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(otherSub, link); err != nil {
+		t.Fatal(err)
+	}
+	code, stdout, stderr := applyVerifyLocal(t, stateArg, workDir, previewPath, "--verify-local")
+	if code == 0 {
+		t.Fatalf("retargeted state-root physical parent succeeded: stdout=%s", stdout)
+	}
+	if !strings.Contains(stderr, "state_root preview=") || !strings.Contains(stderr, "runs_dir preview=") {
+		t.Fatalf("stderr missing state-root mismatch: %s", stderr)
+	}
+	if len(*execCalls) != 0 {
+		t.Fatalf("exec calls = %d, want 0", len(*execCalls))
+	}
+	for _, parent := range []string{filepath.Join(base, "review"), filepath.Join(base, "other")} {
+		if _, err := os.Stat(filepath.Join(parent, "runs")); !os.IsNotExist(err) {
+			t.Fatalf("refusal created runs under %s: stat err=%v", parent, err)
+		}
+	}
+
+	missingDotDotState := base + string(os.PathSeparator) + "missing" + string(os.PathSeparator) + ".."
+	code, stdout, stderr = runStartPreviewTest(t, "run", "start", "1069", "--repo", "StatPan/gira", "--role", "reviewer",
+		"--state-root", missingDotDotState, "--workdir", workDir, "--verify-local", "--dry-run", "--json")
+	if code == 0 || strings.TrimSpace(stdout) != "" {
+		t.Fatalf("missing/.. state root preview: code=%d stdout=%s stderr=%s", code, stdout, stderr)
+	}
+	if !strings.Contains(stderr, "contains .. after a missing component") {
+		t.Fatalf("stderr missing missing-dotdot failure: %s", stderr)
+	}
+	if len(*execCalls) != 0 {
+		t.Fatalf("exec calls = %d, want 0", len(*execCalls))
+	}
+}
+
+func TestRunStartVerifyLocalExistingRunsSymlinkRoundTrip(t *testing.T) {
+	execCalls := installRunStartPreviewStubs(t, previewBinding())
+	workDir, stateRoot := newVerifyLocalRepo(t)
+	target := t.TempDir()
+	if err := os.Symlink(target, filepath.Join(stateRoot, "runs")); err != nil {
+		t.Skipf("symlink unavailable: %v", err)
+	}
+	previewPath, preview := previewVerifyLocal(t, stateRoot, workDir)
+	if preview.LocalBinding == nil {
+		t.Fatalf("preview missing local_binding")
+	}
+	physicalTarget, err := runbinding.ResolveExistingDir(target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if preview.LocalBinding.RunsDir != physicalTarget {
+		t.Fatalf("preview runs_dir = %q, want physical symlink target %q", preview.LocalBinding.RunsDir, physicalTarget)
+	}
+	code, stdout, stderr := applyVerifyLocal(t, stateRoot, workDir, previewPath, "--verify-local")
+	if code != 0 {
+		t.Fatalf("unchanged runs symlink round-trip failed: code=%d stderr=%s", code, stderr)
+	}
+	if len(*execCalls) != 1 {
+		t.Fatalf("exec calls = %d, want 1", len(*execCalls))
+	}
+	if _, err := os.Stat(filepath.Join(target, preview.Manifest.RunID, "manifest.json")); err != nil {
+		t.Fatalf("manifest was not written under the previewed physical runs target: %v", err)
+	}
+	var applied gira.RunStartReport
+	if err := json.Unmarshal([]byte(stdout), &applied); err != nil {
+		t.Fatalf("decode apply: %v\n%s", err, stdout)
+	}
+	if applied.Manifest.RunID != preview.Manifest.RunID || applied.LocalBinding == nil || applied.LocalBinding.RunsDir != physicalTarget {
+		t.Fatalf("apply result = %+v", applied)
+	}
+}
+
+func TestRunStartVerifyLocalNestedWorkdirDiffRelative(t *testing.T) {
+	execCalls := installRunStartPreviewStubs(t, previewBinding())
+	repoDir, stateRoot := newVerifyLocalRepo(t)
+	nested := filepath.Join(repoDir, "nested")
+	if err := os.Mkdir(nested, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	verifyLocalGit(t, repoDir, "config", "diff.relative", "true")
+	previewPath, _ := previewVerifyLocal(t, stateRoot, nested)
+	if err := os.WriteFile(filepath.Join(repoDir, "tracked.txt"), []byte("changed outside nested\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	code, stdout, stderr := applyVerifyLocal(t, stateRoot, nested, previewPath, "--verify-local")
+	if code == 0 {
+		t.Fatalf("root edit outside nested workdir succeeded: stdout=%s", stdout)
+	}
+	if !strings.Contains(stderr, "run start local binding mismatch") || !strings.Contains(stderr, "workdir_diff_sha256 preview=") {
+		t.Fatalf("stderr missing tracked diff mismatch: %s", stderr)
+	}
+	assertNoRunState(t, stateRoot, *execCalls)
+}
+
 func TestRunStartVerifyLocalRequiresGitWorkdir(t *testing.T) {
 	execCalls := installRunStartPreviewStubs(t, previewBinding())
 	stateRoot := t.TempDir()

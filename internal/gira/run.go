@@ -537,15 +537,26 @@ func selectRunManifest(input RunSelectInput) (*RunManifest, []RunManifest, error
 }
 
 func runStateRoot(override string) (string, error) {
+	// Resolve the storage path physically before any lexical cleaning, so a
+	// symlink followed by ".." follows the physical target and a missing
+	// component before ".." fails closed. Preview and apply must bind the same
+	// physical state root and runs directory.
 	if strings.TrimSpace(override) != "" {
-		return filepath.Abs(expandUserPath(override))
+		return runbinding.ResolveTargetPath(expandUserPath(override))
 	}
-	root, err := DefaultGlobalConfigRoot()
+	configRoot, err := DefaultGlobalConfigRoot()
 	if err != nil {
 		return "", err
 	}
-	stateRoot, _, err := DefaultGiraStateRoot(root)
-	return stateRoot, err
+	configRoot, err = globalConfigRoot(configRoot)
+	if err != nil {
+		return "", err
+	}
+	cfg, err := LoadGlobalConfig(configRoot)
+	if err == nil && strings.TrimSpace(cfg.Paths.StateRoot) != "" {
+		return runbinding.ResolveTargetPath(expandUserPath(cfg.Paths.StateRoot))
+	}
+	return runbinding.ResolveTargetPath(filepath.Join(configRoot, "state"))
 }
 
 func generateRunID(now time.Time, repo RepoRef, ticket int) string {

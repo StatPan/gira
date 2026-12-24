@@ -146,10 +146,13 @@ After the final handoff lookup and before a run directory is allocated or any
 prompt, manifest, or process is created, Gira captures the current binding and
 refuses with `run start local binding mismatch` when the work directory HEAD,
 tracked changes, `AGENTS.md` path/content/existence, prompt, physical state
-root, or physical runs directory differs. Symlink retargeting and a missing
-component before `..` are rejected; storage paths are compared by their
-physical targets. A preview without `local_binding` keeps the earlier
-remote-binding behavior.
+root, or physical runs directory differs. The tracked diff is read from the
+repository top level with config-independent options and ignores inherited
+`GIT_*` environment overrides. State-root paths are resolved physically before
+lexical normalization, so symlink retargeting, a missing component before
+`..`, and a state-root or runs retarget are rejected. An unchanged existing
+runs symlink is valid because the binding records its physical target. A
+preview without `local_binding` keeps the earlier remote-binding behavior.
 
 External copy checks can reuse the same logic by importing
 `github.com/StatPan/gira/pkg/runbinding` (`Capture`, `Validate`, `Compare`, and

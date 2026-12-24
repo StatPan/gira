@@ -8,7 +8,7 @@ import (
 	"syscall"
 )
 
-func fileSystemIdentity(info os.FileInfo) string {
+func fileSystemIdentity(_ *os.File, info os.FileInfo) string {
 	if info == nil {
 		return ""
 	}

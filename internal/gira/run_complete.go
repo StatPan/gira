@@ -24,6 +24,7 @@ const maxRunResultBytes = 1 << 20
 var (
 	afterRunCompleteGuardCheck = func() {}
 	afterRunCompleteResultSync = func() {}
+	afterRunCompleteOpenRunDir = func() {}
 )
 
 type RunCompleteInput struct {
@@ -97,11 +98,16 @@ func BuildRunCompleteReport(input RunCompleteInput) (RunCompleteReport, error) {
 		return RunCompleteReport{}, fmt.Errorf("open run directory %q: %w", runID, err)
 	}
 	defer runDirHandle.close()
+	afterRunCompleteOpenRunDir()
 	unlockRunDir, err := runDirHandle.lock()
 	if err != nil {
 		return RunCompleteReport{}, fmt.Errorf("lock run directory: %w", err)
 	}
 	defer unlockRunDir()
+	expectedRunDirPath := filepath.Join(runsRoot, runID)
+	if err := verifyAnchoredDirPath(runDirHandle, expectedRunDirPath); err != nil {
+		return RunCompleteReport{}, fmt.Errorf("run directory changed while waiting for completion lock: %w", err)
+	}
 	manifestFile, err := runDirHandle.openRead("manifest.json")
 	if err != nil {
 		if os.IsNotExist(err) {
@@ -179,6 +185,13 @@ func BuildRunCompleteReport(input RunCompleteInput) (RunCompleteReport, error) {
 	if !matched {
 		return RunCompleteReport{}, fmt.Errorf("run %q paths do not belong to the selected state root; start the run in this state root", runID)
 	}
+	resolvedManifestDir, err := runbinding.ResolveTargetPath(filepath.Dir(selectedPaths.manifestPath))
+	if err != nil {
+		return RunCompleteReport{}, fmt.Errorf("resolve manifest run directory: %w", err)
+	}
+	if resolvedManifestDir != expectedRunDirPath {
+		return RunCompleteReport{}, fmt.Errorf("run directory path changed while waiting for completion lock")
+	}
 	manifestPath := selectedPaths.manifestPath
 	resultPath := selectedPaths.resultPath
 	manifest.ManifestPath = manifestPath
@@ -196,7 +209,7 @@ func BuildRunCompleteReport(input RunCompleteInput) (RunCompleteReport, error) {
 	// Reconcile launcher state before accepting a new result. A run whose
 	// launcher already wrote result.md is complete even if its manifest still
 	// says running; run status uses the same rule.
-	refreshed, _, err := refreshRunManifest(manifest, now, func(m RunManifest) (bool, bool, string, error) {
+	refreshed, _, err := refreshRunManifest(manifest, now, func(m RunManifest) (bool, bool, string, string, error) {
 		return inspectRunResultInDir(m, runDirHandle)
 	})
 	if err != nil {
@@ -208,7 +221,7 @@ func BuildRunCompleteReport(input RunCompleteInput) (RunCompleteReport, error) {
 	case "completed":
 		return RunCompleteReport{}, fmt.Errorf("run %q is already completed; start a new run instead of overwriting its result", runID)
 	case "running":
-		if manifest.PID > 0 && processRunning(manifest.PID) {
+		if manifest.PID > 0 && runProcessRunning(manifest.PID) {
 			return RunCompleteReport{}, fmt.Errorf("run %q is still running (pid %d); wait for it to exit before completing it", runID, manifest.PID)
 		}
 	case "dry-run":
@@ -258,7 +271,7 @@ func BuildRunCompleteReport(input RunCompleteInput) (RunCompleteReport, error) {
 	}
 	cleanupDigest := digest
 	cleanupSize := len(input.Result)
-	manifest.ResultIdentity = fileSystemIdentity(resultInfo)
+	manifest.ResultIdentity = fileSystemIdentity(file, resultInfo)
 	manifest.ResultSHA256 = report.ResultSHA256
 	report.Manifest = manifest
 	updatedManifestData, err := json.MarshalIndent(manifest, "", "  ")

@@ -770,3 +770,99 @@ func TestSelectRunManifestKeepsOnlyBestHandleUnderFDLimit(t *testing.T) {
 		t.Fatalf("matches = %d, want %d", len(matches), runCount)
 	}
 }
+
+func TestVerifiedSupervisorSealsResultAgainstPostExitRewrite(t *testing.T) {
+	if !VerifiedExecutorSupported() {
+		t.Skip("verified executor requires /proc fd path support")
+	}
+	if _, err := exec.LookPath("sh"); err != nil {
+		t.Skipf("sh unavailable: %v", err)
+	}
+	stateRoot := t.TempDir()
+	runsDir := filepath.Join(stateRoot, "runs")
+	runID := "sealed-result-run"
+	runDirPath := filepath.Join(runsDir, runID)
+	if err := os.MkdirAll(runDirPath, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	runDirHandle, err := openVerifiedExistingDirPath(runDirPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer runDirHandle.close()
+	resultPath := filepath.Join(runDirPath, "result.md")
+	manifestPath := filepath.Join(runDirPath, "manifest.json")
+	anchor := &runStorageAnchor{dir: runDirHandle, path: runDirPath}
+	manifest := RunManifest{
+		SchemaVersion:  RunManifestSchemaVersion,
+		RunID:          runID,
+		Repo:           "StatPan/gira",
+		Ticket:         1071,
+		Role:           "reviewer",
+		Status:         "running",
+		PID:            999999,
+		ManifestPath:   manifestPath,
+		ResultPath:     resultPath,
+		PrivateStorage: true,
+		storage:        anchor,
+	}
+	cmd, _ := startPrepared(t, manifest, []string{"sh", "-c", `printf 'approved\n' > "$1"`, "sh", resultPath})
+	if err := cmd.Wait(); err != nil {
+		t.Fatalf("supervisor command failed: %v", err)
+	}
+	manifest.ResultIdentity = anchor.resultIdentity
+	if manifest.ResultIdentity == "" {
+		t.Fatal("supervisor did not record result identity")
+	}
+	if _, err := os.Stat(filepath.Join(runDirPath, runResultSealName)); err != nil {
+		t.Fatalf("supervisor did not write result seal: %v", err)
+	}
+	if err := os.WriteFile(resultPath, []byte("tampered\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if refreshed, _, err := RefreshRunManifest(manifest, time.Now().UTC()); err == nil || refreshed.Status == "completed" || !strings.Contains(err.Error(), "supervisor seal") {
+		t.Fatalf("post-exit same-inode rewrite refresh = status %q err %v, want seal refusal", refreshed.Status, err)
+	}
+}
+
+func TestRefreshRunManifestRecordsIdentityAndRejectsSameBytesReplacement(t *testing.T) {
+	stateRoot := t.TempDir()
+	start, err := BuildRunStartReport(RunStartInput{
+		Repo:      RepoRef{Owner: "StatPan", Name: "gira"},
+		Ticket:    1071,
+		RunID:     "identity-refresh-run",
+		StateRoot: stateRoot,
+		WorkDir:   t.TempDir(),
+		Apply:     true,
+		Exec:      true,
+		PID:       999999,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(start.Manifest.ResultPath, []byte("same verdict\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	refreshed, _, err := RefreshRunManifest(start.Manifest, time.Now().UTC())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if refreshed.Status != "completed" || refreshed.ResultIdentity == "" || refreshed.ResultSHA256 == "" {
+		t.Fatalf("completed refresh missing identity/digest: %+v", refreshed)
+	}
+	oldFile, err := os.Open(start.Manifest.ResultPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer oldFile.Close()
+	replacement := filepath.Join(t.TempDir(), "replacement.md")
+	if err := os.WriteFile(replacement, []byte("same verdict\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(replacement, start.Manifest.ResultPath); err != nil {
+		t.Fatal(err)
+	}
+	if result, err := ReadRunResult(refreshed); err == nil || !strings.Contains(err.Error(), "identity changed") {
+		t.Fatalf("same-bytes replacement result = %q err %v, want identity refusal", result, err)
+	}
+}

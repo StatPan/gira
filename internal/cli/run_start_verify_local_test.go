@@ -2,6 +2,7 @@ package cli
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -792,7 +793,7 @@ func TestRunStartVerifyLocalExecReportsStoredResultIdentity(t *testing.T) {
 	}
 	installRunStartPreviewStubs(t, previewBinding())
 	baseStart := startRunProcess
-	startRunProcess = func(manifest gira.RunManifest) (int, error) {
+	startRunProcess = func(manifest gira.RunManifest, publish runProcessPublisher) (int, error) {
 		prepared, err := gira.PrepareRunExecutor(manifest, manifest.Command)
 		if err != nil {
 			t.Fatalf("PrepareRunExecutor: %v", err)
@@ -800,6 +801,9 @@ func TestRunStartVerifyLocalExecReportsStoredResultIdentity(t *testing.T) {
 		prepared.CloseParent()
 		prepared.ReleaseResult()
 		_ = prepared.WaitStarted()
+		if err := publish(4242, manifest); err != nil {
+			return 0, err
+		}
 		return 4242, nil
 	}
 	t.Cleanup(func() { startRunProcess = baseStart })
@@ -879,5 +883,98 @@ func TestRunStartVerifyLocalRevalidatesBeforeExecAfterLockWait(t *testing.T) {
 				t.Fatalf("exec calls = %d, want 0", len(*execCalls))
 			}
 		})
+	}
+}
+
+func TestRunStartVerifyLocalRejectsReplacedRunDirectoryBeforeLaunch(t *testing.T) {
+	if !gira.VerifiedExecutorSupported() {
+		t.Skip("verified executor requires /proc fd path support")
+	}
+	execCalls := installRunStartPreviewStubs(t, previewBinding())
+	workDir, stateRoot := newVerifyLocalRepo(t)
+	previewPath, preview := previewVerifyLocal(t, stateRoot, workDir)
+	physicalRoot, err := runbinding.ResolveTargetPath(stateRoot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	runDir := filepath.Join(physicalRoot, "runs", preview.Manifest.RunID)
+	oldHook := beforeRunStartTransitionLock
+	t.Cleanup(func() { beforeRunStartTransitionLock = oldHook })
+	beforeRunStartTransitionLock = func() {
+		beforeRunStartTransitionLock = func() {}
+		if err := os.Rename(runDir, runDir+"-moved"); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.MkdirAll(runDir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	code, stdout, stderr := applyVerifyLocal(t, stateRoot, workDir, previewPath, "--verify-local")
+	if code == 0 {
+		t.Fatalf("launcher executed after run directory replacement: stdout=%s", stdout)
+	}
+	if !strings.Contains(stderr, "changed after verification") && !strings.Contains(stderr, "no longer available") {
+		t.Fatalf("stderr missing run directory path refusal: %s", stderr)
+	}
+	if len(*execCalls) != 0 {
+		t.Fatalf("exec calls = %d, want 0", len(*execCalls))
+	}
+}
+
+func TestRunStartVerifyLocalPublishFailureStopsExecutor(t *testing.T) {
+	if !gira.VerifiedExecutorSupported() {
+		t.Skip("verified executor requires /proc fd path support")
+	}
+	installRunStartPreviewStubs(t, previewBinding())
+	stub := startRunProcess
+	startRunProcess = startRunProcessImpl
+	t.Cleanup(func() { startRunProcess = stub })
+
+	fakeBin := t.TempDir()
+	marker := filepath.Join(t.TempDir(), "executor-ran")
+	script := fmt.Sprintf("#!/bin/sh\nsleep 0.5\nprintf ran > %s\n", marker)
+	if err := os.WriteFile(filepath.Join(fakeBin, "codex"), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", fakeBin+string(os.PathListSeparator)+os.Getenv("PATH"))
+
+	workDir, stateRoot := newVerifyLocalRepo(t)
+	previewPath, preview := previewVerifyLocal(t, stateRoot, workDir)
+	physicalRoot, err := runbinding.ResolveTargetPath(stateRoot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	runDir := filepath.Join(physicalRoot, "runs", preview.Manifest.RunID)
+
+	oldWrite := writeRunningRunManifest
+	t.Cleanup(func() { writeRunningRunManifest = oldWrite })
+	writeRunningRunManifest = func(gira.RunManifest) error {
+		return fmt.Errorf("simulated manifest publication failure")
+	}
+
+	code, stdout, stderr := applyVerifyLocal(t, stateRoot, workDir, previewPath, "--verify-local")
+	if code == 0 {
+		t.Fatalf("publication failure succeeded: stdout=%s", stdout)
+	}
+	if !strings.Contains(stderr, "publish running run manifest") {
+		t.Fatalf("stderr missing publication failure: %s", stderr)
+	}
+	time.Sleep(700 * time.Millisecond)
+	if _, err := os.Stat(marker); !os.IsNotExist(err) {
+		t.Fatalf("executor kept running after publication failure: marker stat err=%v", err)
+	}
+	data, err := os.ReadFile(filepath.Join(runDir, "manifest.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var persisted gira.RunManifest
+	if err := json.Unmarshal(data, &persisted); err != nil {
+		t.Fatal(err)
+	}
+	if persisted.Status != "prepared" || persisted.PID != 0 {
+		t.Fatalf("failed publication changed persisted manifest: %+v", persisted)
+	}
+	if _, err := os.Stat(filepath.Join(runDir, "result.md")); !os.IsNotExist(err) {
+		t.Fatalf("failed publication left result reservation: %v", err)
 	}
 }

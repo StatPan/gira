@@ -844,3 +844,62 @@ func TestCaptureStatusParserSkipsRenameSourcePathname(t *testing.T) {
 		t.Fatalf("rename source pathname misread as dirty submodule: %v", err)
 	}
 }
+
+func TestCaptureBindingMetadataScanIsSharedWithPersistedDigest(t *testing.T) {
+	repo, _ := newBindingRepo(t)
+	entries, err := gitOutput(repo, "ls-files", "-s", "-z")
+	if err != nil {
+		t.Fatal(err)
+	}
+	old := afterBindingStateDigest
+	afterBindingStateDigest = func() {
+		afterBindingStateDigest = func() {}
+		future := time.Now().Add(2 * time.Hour)
+		if err := os.Chtimes(filepath.Join(repo, "tracked.txt"), future, future); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Cleanup(func() { afterBindingStateDigest = old })
+	digest, metadataDigest, err := directTrackedBindingDigestWithMetadata(repo, entries)
+	if err != nil {
+		t.Fatal(err)
+	}
+	afterMetadata, err := directTrackedBindingMetadataDigest(repo, entries)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if metadataDigest != afterMetadata {
+		t.Fatalf("persisted metadata digest came from a stale scan: got %s, want post-change %s", metadataDigest, afterMetadata)
+	}
+	stateDigest, err := hashDirectTrackedState(repo, entries, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := combineDirectBindingDigests(stateDigest, afterMetadata); digest != want {
+		t.Fatalf("persisted binding digest = %s, want combined current state and metadata %s", digest, want)
+	}
+}
+
+func TestCaptureDetectsWorkdirSymlinkRetargetDuringCapture(t *testing.T) {
+	repoA, cwd := newBindingRepo(t)
+	repoB, _ := newBindingRepo(t)
+	link := filepath.Join(t.TempDir(), "workdir-link")
+	if err := os.Symlink(repoA, link); err != nil {
+		t.Skipf("symlink unavailable: %v", err)
+	}
+	stateRoot := filepath.Join(t.TempDir(), "state")
+	old := beforeFinalRuntimeRecheck
+	beforeFinalRuntimeRecheck = func() {
+		beforeFinalRuntimeRecheck = func() {}
+		if err := os.Remove(link); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(repoB, link); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Cleanup(func() { beforeFinalRuntimeRecheck = old })
+	if _, err := Capture(Options{WorkDir: link, Cwd: cwd, StateRoot: stateRoot, Prompt: []byte("prompt")}); err == nil || !strings.Contains(err.Error(), "workdir changed") {
+		t.Fatalf("workdir symlink retarget error = %v, want workdir-change refusal", err)
+	}
+}

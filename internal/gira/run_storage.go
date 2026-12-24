@@ -3,14 +3,74 @@ package gira
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
 	"time"
 )
+
+const (
+	runResultSealName          = ".gira-result-seal.json"
+	runResultSealSchemaVersion = "gira-run-result-seal/v1"
+)
+
+type runResultSeal struct {
+	SchemaVersion string `json:"schema_version"`
+	Identity      string `json:"identity"`
+	Size          int64  `json:"size"`
+	SHA256        string `json:"sha256"`
+}
+
+func readRunResultSeal(dir *anchoredDir) (*runResultSeal, error) {
+	if dir == nil {
+		return nil, fmt.Errorf("verified run directory handle is missing")
+	}
+	file, err := dir.openRead(runResultSealName)
+	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) || os.IsNotExist(err) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	data, readErr := io.ReadAll(file)
+	closeErr := file.Close()
+	if readErr != nil {
+		return nil, readErr
+	}
+	if closeErr != nil {
+		return nil, closeErr
+	}
+	var seal runResultSeal
+	if err := json.Unmarshal(data, &seal); err != nil {
+		return nil, fmt.Errorf("decode supervisor result seal: %w", err)
+	}
+	if seal.SchemaVersion != runResultSealSchemaVersion || seal.Identity == "" || seal.Size < 0 || len(seal.SHA256) != 64 {
+		return nil, fmt.Errorf("supervisor result seal is invalid")
+	}
+	return &seal, nil
+}
+
+func verifyRunResultSeal(seal *runResultSeal, identity string, size int64, digest string) error {
+	if seal == nil {
+		return nil
+	}
+	if seal.Identity != identity {
+		return fmt.Errorf("verified run result identity does not match supervisor seal")
+	}
+	if seal.Size != size {
+		return fmt.Errorf("verified run result size does not match supervisor seal")
+	}
+	if seal.SHA256 != digest {
+		return fmt.Errorf("verified run result content does not match supervisor seal")
+	}
+	return nil
+}
 
 // runStorageAnchor pins writes for a verified run to the physical run
 // directory handle obtained during allocation. Operations on the directory are
@@ -42,6 +102,45 @@ func (a *runStorageAnchor) Close() error {
 		a.workDir = nil
 	}
 	return firstErr
+}
+
+func (a *runStorageAnchor) verifyPath() error {
+	if a == nil || a.dir == nil {
+		return fmt.Errorf("verified run storage is closed")
+	}
+	return verifyAnchoredDirPath(a.dir, a.path)
+}
+
+func verifyAnchoredDirPath(dir *anchoredDir, path string) error {
+	if dir == nil {
+		return fmt.Errorf("verified directory handle is missing")
+	}
+	current, err := openVerifiedExistingDirPath(path)
+	if err != nil {
+		return fmt.Errorf("directory %q is no longer available: %w", path, err)
+	}
+	defer current.close()
+	pinnedInfo, err := dir.identityInfo()
+	if err != nil {
+		return fmt.Errorf("inspect verified directory handle for %q: %w", path, err)
+	}
+	currentInfo, err := current.identityInfo()
+	if err != nil {
+		return fmt.Errorf("inspect directory %q: %w", path, err)
+	}
+	if !os.SameFile(pinnedInfo, currentInfo) {
+		return fmt.Errorf("directory %q changed after verification", path)
+	}
+	return nil
+}
+
+// VerifyRunStoragePath verifies that a verified manifest's recorded run
+// directory pathname still names the held run-directory handle.
+func VerifyRunStoragePath(manifest RunManifest) error {
+	if manifest.storage == nil || manifest.storage.dir == nil {
+		return nil
+	}
+	return manifest.storage.verifyPath()
 }
 
 func (a *runStorageAnchor) writeFileExclusive(name string, data []byte) error {
@@ -247,7 +346,7 @@ func PrepareRunExecutor(manifest RunManifest, command []string) (*PreparedExecut
 		_ = manifest.storage.dir.removeIfMatches("result.md", resultInfo)
 		return nil, fmt.Errorf("inspect anchored run result: %w", err)
 	}
-	manifest.storage.resultIdentity = fileSystemIdentity(resultInfo)
+	manifest.storage.resultIdentity = fileSystemIdentity(resultFile, resultInfo)
 	dirClone, err := manifest.storage.dir.cloneHandle()
 	if err != nil {
 		_ = resultFile.Close()

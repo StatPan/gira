@@ -328,23 +328,41 @@ func directTrackedStateDigest(topLevelPath string, entriesOutput []byte) (string
 	return hashDirectTrackedState(topLevelPath, entriesOutput, true)
 }
 
+// Test hook used to simulate a tracked metadata change between the direct
+// state scan and the metadata scan that feeds the persisted binding digest.
+var afterBindingStateDigest = func() {}
+
+func combineDirectBindingDigests(stateDigest, metadataDigest string) string {
+	h := sha256.New()
+	writeDigestChunk(h, "state\x00", []byte(stateDigest))
+	writeDigestChunk(h, "metadata\x00", []byte(metadataDigest))
+	return hex.EncodeToString(h.Sum(nil))
+}
+
+// directTrackedBindingDigestWithMetadata hashes tracked entry contents and
+// worktree metadata without index stat-cache bytes, returning both the
+// persisted digest and the metadata digest used for final consistency checks
+// from a single metadata scan.
+func directTrackedBindingDigestWithMetadata(topLevelPath string, entriesOutput []byte) (string, string, error) {
+	stateDigest, err := hashDirectTrackedState(topLevelPath, entriesOutput, false)
+	if err != nil {
+		return "", "", err
+	}
+	afterBindingStateDigest()
+	metadataDigest, err := directTrackedBindingMetadataDigest(topLevelPath, entriesOutput)
+	if err != nil {
+		return "", "", err
+	}
+	return combineDirectBindingDigests(stateDigest, metadataDigest), metadataDigest, nil
+}
+
 // directTrackedBindingDigest hashes the tracked entry contents and worktree
 // metadata without index stat-cache bytes, so it can be persisted in a binding
 // without false mismatches from index refresh metadata while still detecting
 // metadata-only worktree changes such as mtime rewrites.
 func directTrackedBindingDigest(topLevelPath string, entriesOutput []byte) (string, error) {
-	stateDigest, err := hashDirectTrackedState(topLevelPath, entriesOutput, false)
-	if err != nil {
-		return "", err
-	}
-	metadataDigest, err := directTrackedBindingMetadataDigest(topLevelPath, entriesOutput)
-	if err != nil {
-		return "", err
-	}
-	h := sha256.New()
-	writeDigestChunk(h, "state\x00", []byte(stateDigest))
-	writeDigestChunk(h, "metadata\x00", []byte(metadataDigest))
-	return hex.EncodeToString(h.Sum(nil)), nil
+	digest, _, err := directTrackedBindingDigestWithMetadata(topLevelPath, entriesOutput)
+	return digest, err
 }
 
 func metadataStructSignature(value reflect.Value) string {

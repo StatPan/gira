@@ -6,6 +6,7 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -198,6 +199,27 @@ func (d *anchoredDir) openSubdir(name string) (*anchoredDir, error) {
 	return newAnchoredDir(childFD, filepath.Join(d.path, name)), nil
 }
 
+func (d *anchoredDir) readDir() ([]fs.DirEntry, error) {
+	fd, err := d.dirFD()
+	if err != nil {
+		return nil, err
+	}
+	dirFD, err := unix.Openat(fd, ".", unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+	if err != nil {
+		return nil, &os.PathError{Op: "openat", Path: d.path, Err: err}
+	}
+	dir := os.NewFile(uintptr(dirFD), d.path)
+	entries, readErr := dir.ReadDir(-1)
+	closeErr := dir.Close()
+	if readErr != nil {
+		return nil, readErr
+	}
+	if closeErr != nil {
+		return nil, closeErr
+	}
+	return entries, nil
+}
+
 func (d *anchoredDir) writeFile(name string, data []byte, exclusive bool) error {
 	fd, err := d.dirFD()
 	if err != nil {
@@ -319,11 +341,17 @@ func (d *anchoredDir) resultHasContent(name string) (bool, error) {
 func cleanupVerifiedResultDescriptors(resultFile, dirFile *os.File) error {
 	var cleanupErr error
 	if resultFile != nil && dirFile != nil {
-		if info, err := resultFile.Stat(); err == nil && info.Size() == 0 {
+		info, statErr := resultFile.Stat()
+		if statErr != nil {
+			cleanupErr = fmt.Errorf("inspect supervisor result descriptor: %w", statErr)
+		} else if info.Size() == 0 {
 			dir := &anchoredDir{file: dirFile}
 			cleanupErr = dir.removeIfMatches("result.md", info)
 			_ = dir.close()
 			dirFile = nil
+		} else {
+			dir := &anchoredDir{file: dirFile}
+			cleanupErr = writeVerifiedResultSeal(dir, resultFile, info)
 		}
 	}
 	if dirFile != nil {
@@ -333,6 +361,57 @@ func cleanupVerifiedResultDescriptors(resultFile, dirFile *os.File) error {
 		_ = resultFile.Close()
 	}
 	return cleanupErr
+}
+
+func writeVerifiedResultSeal(dir *anchoredDir, resultFile *os.File, resultInfo os.FileInfo) error {
+	entry, err := dir.openRead("result.md")
+	if err != nil {
+		return fmt.Errorf("open result for supervisor seal: %w", err)
+	}
+	entryInfo, statErr := entry.Stat()
+	if statErr != nil {
+		_ = entry.Close()
+		return fmt.Errorf("inspect result for supervisor seal: %w", statErr)
+	}
+	if !os.SameFile(resultInfo, entryInfo) || entryInfo.Size() != resultInfo.Size() {
+		_ = entry.Close()
+		return fmt.Errorf("result path changed before supervisor seal")
+	}
+	identity := fileSystemIdentity(entry, entryInfo)
+	h := sha256.New()
+	written, copyErr := io.Copy(h, entry)
+	closeErr := entry.Close()
+	if copyErr != nil {
+		return fmt.Errorf("hash result for supervisor seal: %w", copyErr)
+	}
+	if closeErr != nil {
+		return fmt.Errorf("close result for supervisor seal: %w", closeErr)
+	}
+	afterInfo, afterErr := resultFile.Stat()
+	if afterErr != nil {
+		return fmt.Errorf("recheck supervisor result descriptor: %w", afterErr)
+	}
+	if written != resultInfo.Size() || afterInfo.Size() != resultInfo.Size() {
+		return fmt.Errorf("result changed while supervisor seal was computed")
+	}
+	if err := resultFile.Sync(); err != nil {
+		return fmt.Errorf("sync sealed result: %w", err)
+	}
+	seal := runResultSeal{
+		SchemaVersion: runResultSealSchemaVersion,
+		Identity:      identity,
+		Size:          resultInfo.Size(),
+		SHA256:        hex.EncodeToString(h.Sum(nil)),
+	}
+	data, err := json.MarshalIndent(seal, "", "  ")
+	if err != nil {
+		return fmt.Errorf("encode supervisor result seal: %w", err)
+	}
+	data = append(data, '\n')
+	if err := dir.writeFileAtomic(runResultSealName, data); err != nil {
+		return fmt.Errorf("write supervisor result seal: %w", err)
+	}
+	return nil
 }
 
 func (d *anchoredDir) resultEntryState(name string) (bool, bool, error) {

@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -198,6 +199,25 @@ func (d *anchoredDir) openSubdir(name string) (*anchoredDir, error) {
 		return nil, fmt.Errorf("verified run directory %q changed during verification", filepath.Join(d.path, name))
 	}
 	return &anchoredDir{root: child, path: filepath.Join(d.path, name)}, nil
+}
+
+func (d *anchoredDir) readDir() ([]fs.DirEntry, error) {
+	if err := d.checkRoot(); err != nil {
+		return nil, err
+	}
+	dir, err := d.root.Open(".")
+	if err != nil {
+		return nil, err
+	}
+	entries, readErr := dir.ReadDir(-1)
+	closeErr := dir.Close()
+	if readErr != nil {
+		return nil, readErr
+	}
+	if closeErr != nil {
+		return nil, closeErr
+	}
+	return entries, nil
 }
 
 func (d *anchoredDir) writeFile(name string, data []byte, exclusive bool) error {

@@ -4903,17 +4903,24 @@ func runRunStart(args []string, stdout io.Writer, stderr io.Writer) int {
 				return 1
 			}
 		}
-		pid, err := startRunProcess(report.Manifest)
+		publishStarted := func(pid int, started gira.RunManifest) error {
+			started.Status = "running"
+			started.PID = pid
+			started.FillStoredResultIdentity()
+			if err := writeRunningRunManifest(started); err != nil {
+				return err
+			}
+			report.Exec = true
+			report.Manifest = started
+			return nil
+		}
+		pid, err := startRunProcess(report.Manifest, publishStarted)
 		if err != nil {
 			fmt.Fprintf(stderr, "start run process: %v\n", err)
 			return 1
 		}
-		report.Exec = true
-		report.Manifest.Status = "running"
-		report.Manifest.PID = pid
-		report.Manifest.FillStoredResultIdentity()
-		if err := gira.WriteRunManifest(report.Manifest); err != nil {
-			fmt.Fprintf(stderr, "%v\n", err)
+		if !report.Exec || report.Manifest.PID != pid {
+			fmt.Fprint(stderr, "start run process: launcher did not publish the running manifest\n")
 			return 1
 		}
 		unlockRun()
@@ -5211,13 +5218,22 @@ func selectRunFromFlags(commandName string, args []string, stdout io.Writer, std
 	return runStatusCLIReport{status: status, jsonOutput: *jsonOutput}, 0
 }
 
-var startRunProcess = startRunProcessImpl
+type runProcessPublisher func(pid int, manifest gira.RunManifest) error
+
+var startRunProcess func(gira.RunManifest, runProcessPublisher) (int, error) = startRunProcessImpl
 
 var beforeRunStartTransitionLock = func() {}
 
-func startRunProcessImpl(manifest gira.RunManifest) (int, error) {
+var writeRunningRunManifest = func(manifest gira.RunManifest) error {
+	return gira.WriteRunManifest(manifest)
+}
+
+func startRunProcessImpl(manifest gira.RunManifest, publish runProcessPublisher) (int, error) {
 	if len(manifest.Command) == 0 {
 		return 0, fmt.Errorf("run command is missing")
+	}
+	if err := gira.VerifyRunStoragePath(manifest); err != nil {
+		return 0, err
 	}
 	prompt, err := gira.OpenRunPromptFile(manifest)
 	if err != nil {
@@ -5270,8 +5286,26 @@ func startRunProcessImpl(manifest gira.RunManifest) (int, error) {
 		}
 		return 0, err
 	}
-	launch.ReleaseResult()
+	if err := gira.VerifyRunStoragePath(manifest); err != nil {
+		killRunProcessTree(cmd)
+		_ = cmd.Wait()
+		abortErr := launch.Abort()
+		if abortErr != nil {
+			return 0, fmt.Errorf("%v; abort run result: %w", err, abortErr)
+		}
+		return 0, err
+	}
 	pid := cmd.Process.Pid
+	if err := publish(pid, manifest); err != nil {
+		killRunProcessTree(cmd)
+		_ = cmd.Wait()
+		abortErr := launch.Abort()
+		if abortErr != nil {
+			return 0, fmt.Errorf("publish running run manifest: %v; abort run result: %w", err, abortErr)
+		}
+		return 0, fmt.Errorf("publish running run manifest: %w", err)
+	}
+	launch.ReleaseResult()
 	if err := cmd.Process.Release(); err != nil {
 		return 0, fmt.Errorf("release run process: %w", err)
 	}

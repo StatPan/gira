@@ -184,11 +184,15 @@ after that direct scan, and tracked worktree metadata (size, modification and
 inode change times, excluding access times), initialized submodule HEADs, plus
 main and initialized submodule index bytes is captured before the final direct
 content scan and rehashed after the final instruction scan; the initial
-persisted binding metadata is also rehashed at the end, so a commit, submodule
-HEAD move to another same-tree commit, tracked edit made during the final git
-queries, an untracked instruction edit during the direct scan, a metadata-only
-edit during the final direct scan, or a tracked or index-only edit during the
-last instruction scan cannot return a stale binding.
+persisted binding metadata comes from the same single scan used for the
+persisted digest and is rehashed at the end, so a commit, submodule HEAD move
+to another same-tree commit, tracked edit made during the final git queries,
+an untracked instruction edit during the direct scan, a metadata-only edit
+during the final direct scan or between the persisted metadata and consistency
+scans, or a tracked or index-only edit during the last instruction scan cannot
+return a stale binding. Final pointer checks re-resolve the original workdir
+expression, not only the resolved physical path, so retargeting a workdir
+symlink during capture fails closed.
 Uninitialized submodules keep their gitlink entry without failing the binding;
 the persisted binding digest includes tracked worktree metadata and
 initialized submodule HEADs but excludes raw main and submodule index
@@ -218,7 +222,12 @@ quarantined entry against the still-open reserved descriptor by identity and
 size, and only then unlink the quarantine entry, so a replacement installed
 during validation or after startup is not removed. After the executor exits,
 the supervisor removes an empty result reservation by the same quarantine
-check. Verified prompt intake reads and checks the prompt digest once, then
+check; for a nonempty result it syncs the reserved descriptor and writes a
+hidden result seal containing the result inode identity, size, and SHA-256 in
+the run directory. Status refresh, collection, receipts, and completion verify
+that seal before accepting the result, so a same-inode rewrite after supervisor
+exit and before the first refresh is rejected instead of becoming the
+authoritative verdict. Verified prompt intake reads and checks the prompt digest once, then
 serves the executor from a private unlinked snapshot descriptor so rewriting
 the prompt inode after verification cannot change stdin. Verified event and
 stderr logs are created exclusively and retained as descriptors so pre-existing
@@ -241,27 +250,39 @@ Run completion requires a safe run ID (rejecting `.` and `..`), matches the
 manifest directory name, opens files nonblocking through no-follow handles and
 requires regular files, and unmarshals the entire manifest so trailing data is
 rejected. Run selection opens the physical runs directory and each run directory through
-verified no-follow handles, reads `manifest.json` through that handle, retains
-only the current best candidate's run-directory handle, and propagates
-descriptor exhaustion instead of silently skipping candidates. It normalizes
+verified no-follow handles, enumerates and reads entries through those pinned
+handles, verifies the runs-directory pathname still names the handle, reads
+`manifest.json` through the run handle, retains only the current best
+candidate's run-directory handle, and propagates descriptor exhaustion instead
+of silently skipping candidates. It normalizes
 the selected manifest's paths to the selected physical run directory rather
 than trusting stored absolute paths. Status refresh, result collection, and
 receipt generation keep that handle open and verify the path still names the
 pinned directory, so renaming a run directory or deleting and recreating it at
 the same path (even with inode reuse) is rejected; status refresh rereads the
 persisted manifest under a directory lock and checks repo, ticket, and run ID
-before writing, completion takes the same lock, and collection refuses an
-empty result reservation. The `--exec` launcher transition also holds that
-lock, rereads the persisted manifest, refuses to start a run already marked
-completed, and publishes the running PID and recorded result identity under
-the same lock. An existing result entry, including an empty reservation, is
+before writing, completion, receipt persistence, and the launcher transition
+take the same lock, and collection refuses an empty result reservation.
+Completion rechecks after acquiring the lock that the held run-directory handle
+still matches its physical pathname and that the accepted manifest path still
+resolves there. Receipt generation persists a refreshed completion identity and
+digest through the locked path before posting a receipt. The `--exec` launcher
+transition verifies the allocated run-directory pathname against its held
+handle, holds that lock across manifest reload, local-binding recapture,
+process start, and running-manifest publication, refuses to start a run already
+marked completed, and publishes the running PID and recorded result identity
+before releasing executor ownership; publication failure kills the process
+group and aborts an empty reservation. An existing result entry, including an empty reservation, is
 reported consistently by completion dry-run and apply so concurrent completion
 cannot displace an active executor's reservation. Verified executor manifests
-record the reserved result file's filesystem identity; completion and
-completion-refresh manifests persist both that identity and the result content
-SHA-256, and status, collection, receipt, and completion refuse a result
-pathname whose identity or persisted digest differs, so replacement regular
-files or same-inode rewrites cannot be consumed. Completion creates the result
+record the reserved result file's filesystem identity via handle-based identity
+on Unix and Windows; completion and completion-refresh manifests persist both
+that identity and the result content SHA-256, and status, collection, receipt,
+and completion refuse a result pathname whose identity or persisted digest
+differs, so replacement regular files or same-inode rewrites cannot be
+consumed. Refresh checks executor liveness before inspecting the result, keeps
+partial nonempty output in running state while the process lives, and records
+the final digest and a missing result identity only after exit. Completion creates the result
 exclusively, records its identity and digest, syncs and closes it before
 publishing, keeps a guard descriptor open over the same inode, checks the
 guard content digest before revalidating the directory entry, repeats both
@@ -284,7 +305,8 @@ waiting for the lock prevent execution. Completion rollback always verifies
 the created result by identity, size, and content digest, including before a
 guard descriptor exists, so a concurrent append or same-inode rewrite is
 preserved instead of deleted, and publication verifies the guard digest both
-before and after path entry revalidation. It accepts only exact
+before and after path entry revalidation and repeats both immediately before
+manifest rename. It accepts only exact
 independently constructed path spellings: physical runs paths, current
 lexical paths, or a verified legacy lexical state-root spelling whose symlinks
 still resolve to the selected physical state root and runs directory, and

@@ -48,8 +48,10 @@ Added:
   or edits during the final git queries cannot return a stale binding. The
   persisted binding digest includes tracked worktree metadata (size, mode,
   mtime and inode change) and initialized submodule HEADs without raw index
-  stat-cache bytes, so metadata-only changes between preview and apply are
-  rejected. Verified
+  stat-cache bytes, from the same metadata scan used as the consistency
+  baseline, so metadata-only changes between preview and apply are rejected;
+  final pointer checks re-resolve the original workdir expression so a
+  retargeted workdir symlink fails closed. Verified
   allocation/writes, manifest/log openings, prompt verification, and execution
   use no-follow directory handles; the prompt is snapshotted to an unlinked
   descriptor, the verified workdir handle supplies the child's working
@@ -60,23 +62,32 @@ Added:
   never removed. Verified executors resolve and preflight their executable
   absolutely before allocation, drop inherited `GIT_*` variables, and
   unsupported executor prerequisites fail verified `--exec` before writes.
-  Run selection retains the verified no-follow selected run-directory handle,
-  normalizes selected paths, and rejects path replacement or inode reuse;
-  status refresh and completion serialize manifest updates with a directory
-  lock. Verified executor manifests record result-file identity and result
+  Run selection enumerates entries through the pinned runs-directory handle,
+  verifies that pathname, retains the verified no-follow selected
+  run-directory handle, normalizes selected paths, and rejects path
+  replacement or inode reuse; status refresh, completion, receipts, and the
+  launcher transition serialize manifest updates with a directory lock. Verified executor manifests record result-file identity and result
   consumers reject replaced paths; collection refuses empty reservations.
   Completion consistently refuses existing result entries, syncs/closes the
-  result before publishing, checks the guard content digest before
+  result before publishing, checks the guard content digest before and after
   revalidating the entry and repeats both immediately before manifest rename,
-  persists result identity and result SHA-256 so completed status and
-  collection reject replacement files and same-inode rewrites, and on
+  rechecks its pinned run-directory path after acquiring the lock, persists
+  result identity (handle-based on Unix and Windows) and result SHA-256 so
+  completed status, receipts, and collection reject replacement files,
+  same-inode rewrites, and legacy completions without identity, and on
   rollback removes only an entry matching the created identity, size, and
-  digest so edited or replaced content is preserved and reported. The
-  `--exec` launcher transition now takes the run-directory lock, rereads the
-  persisted manifest, refuses already-completed runs before starting,
-  recaptures the full local binding so changes made while waiting for the lock
-  prevent execution, and publishes the running PID and result identity under
-  that lock. Running manifests keep partial result output in running state
+  digest so edited or replaced content is preserved and reported. A verified
+  supervisor seals nonempty results by identity, size, and SHA-256 after
+  executor exit so post-exit rewrites cannot become authoritative, and
+  refresh checks executor liveness before inspecting results so partial output
+  stays running while the executor lives. The `--exec` launcher transition now
+  verifies the allocated run-directory path against its held handle, takes the
+  run-directory lock, rereads the persisted manifest, refuses already-completed
+  runs before starting, recaptures the full local binding so changes made while
+  waiting for the lock prevent execution, and publishes the running PID and
+  result identity under that lock before releasing executor ownership;
+  publication failure kills the process group and aborts an empty reservation.
+  Receipt-first completion uses the same locked persist path before posting. Running manifests keep partial result output in running state
   while the launcher PID is alive and record the final digest only after exit;
   legacy lexical state-root symlink manifests reuse the pinned completion
   directory handle during running refresh. Publication verifies the guard

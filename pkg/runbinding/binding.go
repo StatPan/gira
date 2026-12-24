@@ -90,6 +90,7 @@ type CompareOptions struct {
 // instruction files found upward from cwd and workdir, physical state root and
 // runs directory, and prompt digest.
 func Capture(opts Options) (Binding, error) {
+	originalWorkDir := opts.WorkDir
 	workDir, err := ResolveExistingDir(opts.WorkDir)
 	if err != nil {
 		return Binding{}, fmt.Errorf("resolve workdir: %w", err)
@@ -183,13 +184,9 @@ func Capture(opts Options) (Binding, error) {
 	if err != nil {
 		return Binding{}, fmt.Errorf("capture direct tracked state: %w", err)
 	}
-	directBindingDigest, err := directTrackedBindingDigest(topLevelPath, initialEntries)
+	directBindingDigest, initialBindingMetadataDigest, err := directTrackedBindingDigestWithMetadata(topLevelPath, initialEntries)
 	if err != nil {
 		return Binding{}, fmt.Errorf("capture direct tracked binding: %w", err)
-	}
-	initialBindingMetadataDigest, err := directTrackedBindingMetadataDigest(topLevelPath, initialEntries)
-	if err != nil {
-		return Binding{}, fmt.Errorf("capture tracked binding metadata: %w", err)
 	}
 	combinedDiffDigest := combineTrackedDigests(diffDigest, directBindingDigest)
 	stateRoot, err := ResolveTargetPath(opts.StateRoot)
@@ -224,7 +221,7 @@ func Capture(opts Options) (Binding, error) {
 		if directHead != headSHA {
 			return fmt.Errorf("workdir git HEAD changed from %s to %s during capture; retry", headSHA, directHead)
 		}
-		resolvedWorkDir, err := ResolveExistingDir(workDir)
+		resolvedWorkDir, err := ResolveExistingDir(originalWorkDir)
 		if err != nil {
 			return fmt.Errorf("recheck workdir: %w", err)
 		}

@@ -816,3 +816,89 @@ func TestRefreshRunningExecutorKeepsPartialResultUntilExit(t *testing.T) {
 		t.Fatalf("finished result refresh = %+v changed=%v, want completed with final digest", completed, changed)
 	}
 }
+
+func TestRefreshRunManifestChecksLivenessBeforeReadingResult(t *testing.T) {
+	stateRoot := t.TempDir()
+	start, err := BuildRunStartReport(RunStartInput{
+		Repo:      RepoRef{Owner: "StatPan", Name: "gira"},
+		Ticket:    1071,
+		RunID:     "liveness-order-run",
+		StateRoot: stateRoot,
+		WorkDir:   t.TempDir(),
+		Apply:     true,
+		Exec:      true,
+		PID:       424242,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(start.Manifest.ResultPath, []byte("partial\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	oldInspect := afterRunResultInspect
+	oldRunning := runProcessRunning
+	t.Cleanup(func() {
+		afterRunResultInspect = oldInspect
+		runProcessRunning = oldRunning
+	})
+	alive := true
+	runProcessRunning = func(int) bool { return alive }
+	inspects := 0
+	afterRunResultInspect = func() {
+		inspects++
+		if inspects == 1 {
+			alive = false
+			if err := os.WriteFile(start.Manifest.ResultPath, []byte("partial\nfinal\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	now := time.Now().UTC()
+	refreshed, _, err := RefreshRunManifest(start.Manifest, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if refreshed.Status != "running" || refreshed.ResultSHA256 != "" {
+		t.Fatalf("refresh completed from output read before liveness check: %+v", refreshed)
+	}
+	completed, changed, err := RefreshRunManifest(start.Manifest, now.Add(time.Second))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !changed || completed.Status != "completed" || completed.ResultSHA256 != sha256HexBytes([]byte("partial\nfinal\n")) || completed.ResultIdentity == "" {
+		t.Fatalf("final refresh = %+v changed=%v, want completed with identity and final digest", completed, changed)
+	}
+}
+
+func TestRunSelectionUsesPinnedRunsHandleWhenPathReplaced(t *testing.T) {
+	stateRoot := t.TempDir()
+	start, err := BuildRunStartReport(RunStartInput{
+		Repo:      RepoRef{Owner: "StatPan", Name: "gira"},
+		Ticket:    1071,
+		RunID:     "selection-root-race",
+		StateRoot: stateRoot,
+		WorkDir:   t.TempDir(),
+		Apply:     true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	oldHook := afterSelectOpenRunsDir
+	t.Cleanup(func() { afterSelectOpenRunsDir = oldHook })
+	afterSelectOpenRunsDir = func() {
+		afterSelectOpenRunsDir = func() {}
+		runsRoot := filepath.Join(stateRoot, "runs")
+		if err := os.Rename(runsRoot, runsRoot+"-moved"); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.MkdirAll(runsRoot, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if selected, _, err := selectRunManifest(RunSelectInput{RunID: start.Manifest.RunID, StateRoot: stateRoot}); err == nil {
+		if selected != nil {
+			_ = selected.CloseSelectedRun()
+		}
+		t.Fatal("selection accepted runs root replaced after opening its handle")
+	}
+}

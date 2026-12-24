@@ -1,7 +1,7 @@
-//go:build !unix
+//go:build !unix && !windows
 
 package gira
 
 import "os"
 
-func fileSystemIdentity(info os.FileInfo) string { return "" }
+func fileSystemIdentity(*os.File, os.FileInfo) string { return "" }

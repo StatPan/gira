@@ -1056,3 +1056,50 @@ func TestRunCompleteRefreshesRunningLegacySymlinkWithPinnedDirectory(t *testing.
 		t.Fatalf("legacy running completion did not write physical result: %v", err)
 	}
 }
+
+func TestRunCompleteRejectsRunDirectoryReplacedDuringLockWait(t *testing.T) {
+	repo := RepoRef{Owner: "StatPan", Name: "gira"}
+	stateRoot := t.TempDir()
+	runID := "complete-dir-race"
+	start, err := BuildRunStartReport(RunStartInput{
+		Repo:      repo,
+		Ticket:    1071,
+		Role:      "reviewer",
+		RunID:     runID,
+		StateRoot: stateRoot,
+		WorkDir:   t.TempDir(),
+		Prompt:    []byte("{}\n"),
+		Apply:     true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	runDir := filepath.Dir(start.Manifest.ManifestPath)
+	movedDir := runDir + "-moved"
+	oldHook := afterRunCompleteOpenRunDir
+	t.Cleanup(func() { afterRunCompleteOpenRunDir = oldHook })
+	afterRunCompleteOpenRunDir = func() {
+		afterRunCompleteOpenRunDir = func() {}
+		if err := os.Rename(runDir, movedDir); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.MkdirAll(runDir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := BuildRunCompleteReport(RunCompleteInput{
+		Repo:      repo,
+		Ticket:    1071,
+		RunID:     runID,
+		StateRoot: stateRoot,
+		Result:    []byte("recommended_action: approve\n"),
+		Apply:     true,
+	}); err == nil || !strings.Contains(err.Error(), "changed while waiting for completion lock") {
+		t.Fatalf("completion after run directory replacement error = %v, want path-change refusal", err)
+	}
+	for _, dir := range []string{runDir, movedDir} {
+		if _, err := os.Stat(filepath.Join(dir, "result.md")); !os.IsNotExist(err) {
+			t.Fatalf("completion wrote result into %q after path replacement: %v", dir, err)
+		}
+	}
+}

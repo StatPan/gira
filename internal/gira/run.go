@@ -627,11 +627,22 @@ func ResolveRunWorkDir(path string) (string, error) {
 	if path == "" {
 		return "", fmt.Errorf("workdir is empty")
 	}
-	abs, err := filepath.Abs(path)
-	if err != nil {
-		return "", fmt.Errorf("resolve workdir %q: %w", path, err)
+	// Resolve components in order without a lexical Clean first, so a symlinked
+	// component followed by ".." follows the physical target instead of the
+	// spelling, and a missing component before ".." fails.
+	candidate := path
+	if !filepath.IsAbs(candidate) {
+		wd, err := os.Getwd()
+		if err != nil {
+			return "", fmt.Errorf("resolve workdir %q: %w", path, err)
+		}
+		physicalWD, err := filepath.EvalSymlinks(wd)
+		if err != nil {
+			return "", fmt.Errorf("resolve workdir %q: %w", path, err)
+		}
+		candidate = physicalWD + string(os.PathSeparator) + candidate
 	}
-	resolved, err := filepath.EvalSymlinks(abs)
+	resolved, err := filepath.EvalSymlinks(candidate)
 	if err != nil {
 		return "", fmt.Errorf("resolve workdir %q: %w", path, err)
 	}

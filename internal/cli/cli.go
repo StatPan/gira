@@ -4809,15 +4809,13 @@ func runRunStart(args []string, stdout io.Writer, stderr io.Writer) int {
 		SafeSummary:   fmt.Sprintf("local Codex run for %s#%d role=%s", repo.FullName(), *ticket, strings.TrimSpace(*role)),
 		PromptSummary: &promptSummary,
 	}
-	if fromPreviewSet {
-		if handoff.LinkedPR == nil {
-			fmt.Fprint(stderr, "run start preview mismatch: live PR lookup returned no result; nothing was written or executed\n")
-			return 1
-		}
-		if strings.HasPrefix(strings.TrimSpace(handoff.LinkedPR.Status), "unavailable:") {
-			fmt.Fprintf(stderr, "run start preview mismatch: live PR lookup unavailable (%s); nothing was written or executed\n", strings.TrimPrefix(strings.TrimSpace(handoff.LinkedPR.Status), "unavailable:"))
-			return 1
-		}
+	if handoff.LinkedPR != nil && strings.HasPrefix(strings.TrimSpace(handoff.LinkedPR.Status), "unavailable:") {
+		fmt.Fprintf(stderr, "run start: live PR lookup unavailable (%s); refusing to prepare or execute a run without a verified PR binding\n", strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(handoff.LinkedPR.Status), "unavailable:")))
+		return 1
+	}
+	if fromPreviewSet && handoff.LinkedPR == nil {
+		fmt.Fprint(stderr, "run start preview mismatch: live PR lookup returned no result; nothing was written or executed\n")
+		return 1
 	}
 	if handoff.LinkedPR != nil && handoff.LinkedPR.Available {
 		runInput.PullRequest = handoff.LinkedPR.Number

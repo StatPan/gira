@@ -4731,17 +4731,28 @@ func runRunStart(args []string, stdout io.Writer, stderr io.Writer) int {
 		_, _ = io.WriteString(stderr, runHelp)
 		return 2
 	}
+	fromPreviewSet := false
+	fs.Visit(func(f *flag.Flag) {
+		if f.Name == "from-preview" {
+			fromPreviewSet = true
+		}
+	})
+	if fromPreviewSet && strings.TrimSpace(*fromPreview) == "" {
+		fmt.Fprint(stderr, "--from-preview requires a file path\n\n")
+		_, _ = io.WriteString(stderr, runHelp)
+		return 2
+	}
 	if *execRun && !*apply {
 		fmt.Fprint(stderr, "--exec requires --apply\n\n")
 		_, _ = io.WriteString(stderr, runHelp)
 		return 2
 	}
-	if strings.TrimSpace(*fromPreview) != "" && !*apply {
+	if fromPreviewSet && !*apply {
 		fmt.Fprint(stderr, "--from-preview requires --apply\n\n")
 		_, _ = io.WriteString(stderr, runHelp)
 		return 2
 	}
-	if strings.TrimSpace(*workDir) == "" {
+	if *workDir == "" {
 		wd, err := os.Getwd()
 		if err != nil {
 			fmt.Fprintf(stderr, "resolve working directory: %v\n", err)
@@ -4749,6 +4760,12 @@ func runRunStart(args []string, stdout io.Writer, stderr io.Writer) int {
 		}
 		*workDir = wd
 	}
+	resolvedWorkDir, err := gira.ResolveRunWorkDir(*workDir)
+	if err != nil {
+		fmt.Fprintf(stderr, "%v\n", err)
+		return 1
+	}
+	*workDir = resolvedWorkDir
 	contextNotes, err := readRunStartContext(*contextNote, *contextFile, os.Stdin)
 	if err != nil {
 		fmt.Fprintf(stderr, "%v\n", err)
@@ -4792,14 +4809,24 @@ func runRunStart(args []string, stdout io.Writer, stderr io.Writer) int {
 		SafeSummary:   fmt.Sprintf("local Codex run for %s#%d role=%s", repo.FullName(), *ticket, strings.TrimSpace(*role)),
 		PromptSummary: &promptSummary,
 	}
+	if fromPreviewSet {
+		if handoff.LinkedPR == nil {
+			fmt.Fprint(stderr, "run start preview mismatch: live PR lookup returned no result; nothing was written or executed\n")
+			return 1
+		}
+		if strings.HasPrefix(strings.TrimSpace(handoff.LinkedPR.Status), "unavailable:") {
+			fmt.Fprintf(stderr, "run start preview mismatch: live PR lookup unavailable (%s); nothing was written or executed\n", strings.TrimPrefix(strings.TrimSpace(handoff.LinkedPR.Status), "unavailable:"))
+			return 1
+		}
+	}
 	if handoff.LinkedPR != nil && handoff.LinkedPR.Available {
 		runInput.PullRequest = handoff.LinkedPR.Number
 		runInput.HeadSHA = handoff.LinkedPR.HeadSHA
 		runInput.BaseRef = handoff.LinkedPR.BaseRef
 		runInput.BaseSHA = handoff.LinkedPR.BaseSHA
 	}
-	if previewPath := strings.TrimSpace(*fromPreview); previewPath != "" {
-		previewBytes, err := os.ReadFile(previewPath)
+	if fromPreviewSet {
+		previewBytes, err := os.ReadFile(*fromPreview)
 		if err != nil {
 			fmt.Fprintf(stderr, "read preview: %v\n", err)
 			return 1

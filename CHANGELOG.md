@@ -14,7 +14,10 @@ Added:
   resolved work directory and refuses with `run start preview mismatch` when
   repo, ticket, role, run id, PR, head SHA, base ref, base SHA, or physical
   workdir differs. A matching preview reuses the previewed run id instead of
-  generating a new one.
+  generating a new one. Run start now records the absolute physical work
+  directory in the manifest and uses it for execution, and a pinned apply fails
+  closed when the live PR lookup is unavailable instead of treating it as a
+  missing PR.
 
 Changed:
 

@@ -608,11 +608,41 @@ func ParseRunStartPreview(data []byte) (RunStartReport, error) {
 		return RunStartReport{}, fmt.Errorf("preview file is not a run start --dry-run report")
 	}
 	manifest := report.Manifest
+	if manifest.SchemaVersion != RunManifestSchemaVersion {
+		return RunStartReport{}, fmt.Errorf("preview manifest schema_version is %q, want %q", manifest.SchemaVersion, RunManifestSchemaVersion)
+	}
+	if strings.TrimSpace(manifest.Status) != "dry-run" {
+		return RunStartReport{}, fmt.Errorf("preview manifest status is %q, want %q", manifest.Status, "dry-run")
+	}
 	if strings.TrimSpace(manifest.RunID) == "" || strings.TrimSpace(manifest.Repo) == "" ||
-		manifest.Ticket <= 0 || strings.TrimSpace(manifest.Role) == "" || strings.TrimSpace(manifest.WorkDir) == "" {
+		manifest.Ticket <= 0 || strings.TrimSpace(manifest.Role) == "" || manifest.WorkDir == "" {
 		return RunStartReport{}, fmt.Errorf("preview file is missing required binding fields (run_id, repo, ticket, role, work_dir)")
 	}
 	return report, nil
+}
+
+// ResolveRunWorkDir returns the absolute physical directory for a run working
+// directory. It fails when the path cannot be resolved or is not a directory.
+func ResolveRunWorkDir(path string) (string, error) {
+	if path == "" {
+		return "", fmt.Errorf("workdir is empty")
+	}
+	abs, err := filepath.Abs(path)
+	if err != nil {
+		return "", fmt.Errorf("resolve workdir %q: %w", path, err)
+	}
+	resolved, err := filepath.EvalSymlinks(abs)
+	if err != nil {
+		return "", fmt.Errorf("resolve workdir %q: %w", path, err)
+	}
+	info, err := os.Stat(resolved)
+	if err != nil {
+		return "", fmt.Errorf("resolve workdir %q: %w", path, err)
+	}
+	if !info.IsDir() {
+		return "", fmt.Errorf("resolve workdir %q: not a directory", path)
+	}
+	return filepath.Clean(resolved), nil
 }
 
 // ValidateRunStartPreview compares the live run start input against a parsed
@@ -642,7 +672,23 @@ func ValidateRunStartPreview(input RunStartInput, preview RunStartReport) (RunSt
 	addString("head_sha", pinned.HeadSHA, input.HeadSHA)
 	addString("base_ref", pinned.BaseRef, input.BaseRef)
 	addString("base_sha", pinned.BaseSHA, input.BaseSHA)
-	addString("work_dir", physicalRunWorkDir(pinned.WorkDir), physicalRunWorkDir(input.WorkDir))
+	if !filepath.IsAbs(pinned.WorkDir) {
+		return input, fmt.Errorf("invalid preview: work_dir %q is not an absolute physical path", pinned.WorkDir)
+	}
+	resolvedPreviewWorkDir, err := ResolveRunWorkDir(pinned.WorkDir)
+	if err != nil {
+		return input, fmt.Errorf("invalid preview: work_dir %q: %w", pinned.WorkDir, err)
+	}
+	if resolvedPreviewWorkDir != pinned.WorkDir {
+		return input, fmt.Errorf("invalid preview: work_dir %q is not a resolved physical path (resolves to %q)", pinned.WorkDir, resolvedPreviewWorkDir)
+	}
+	currentWorkDir, err := ResolveRunWorkDir(input.WorkDir)
+	if err != nil {
+		return input, fmt.Errorf("run start preview mismatch: work_dir %q cannot be resolved: %v; nothing was written or executed", input.WorkDir, err)
+	}
+	if pinned.WorkDir != currentWorkDir {
+		mismatches = append(mismatches, fmt.Sprintf("work_dir preview=%q current=%q", pinned.WorkDir, currentWorkDir))
+	}
 	if len(mismatches) > 0 {
 		return input, fmt.Errorf("run start preview mismatch: %s; nothing was written or executed, re-run the preview for the current state", strings.Join(mismatches, "; "))
 	}
@@ -650,15 +696,4 @@ func ValidateRunStartPreview(input RunStartInput, preview RunStartReport) (RunSt
 		input.RunID = strings.TrimSpace(pinned.RunID)
 	}
 	return input, nil
-}
-
-func physicalRunWorkDir(path string) string {
-	cleaned := filepath.Clean(strings.TrimSpace(path))
-	if abs, err := filepath.Abs(cleaned); err == nil {
-		cleaned = abs
-	}
-	if resolved, err := filepath.EvalSymlinks(cleaned); err == nil {
-		return filepath.Clean(resolved)
-	}
-	return cleaned
 }

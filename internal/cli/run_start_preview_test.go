@@ -12,10 +12,11 @@ import (
 )
 
 type previewPRBinding struct {
-	number  int
-	head    string
-	baseRef string
-	baseSHA string
+	number      int
+	head        string
+	baseRef     string
+	baseSHA     string
+	unavailable string
 }
 
 func installRunStartPreviewStubs(t *testing.T, binding *previewPRBinding) *[]gira.RunManifest {
@@ -37,14 +38,19 @@ func installRunStartPreviewStubs(t *testing.T, binding *previewPRBinding) *[]gir
 			Readiness:     gira.TicketReadinessReport{SchemaVersion: gira.TicketReadinessSchemaVersion, Readiness: "ready"},
 			NextAction:    "implement",
 		}
-		if binding != nil {
+		if binding != nil && binding.unavailable != "" {
+			report.LinkedPR = &gira.TicketHandoffLinkedPR{Available: false, Status: binding.unavailable}
+		} else if binding != nil {
 			report.LinkedPR = &gira.TicketHandoffLinkedPR{
 				Available: true,
 				Number:    binding.number,
 				HeadSHA:   binding.head,
 				BaseRef:   binding.baseRef,
 				BaseSHA:   binding.baseSHA,
+				Status:    "linked",
 			}
+		} else {
+			report.LinkedPR = &gira.TicketHandoffLinkedPR{Available: false, Status: "missing_linked_pr"}
 		}
 		return report, nil
 	}
@@ -72,26 +78,44 @@ func writeRunStartPreviewFile(t *testing.T, stdout string) string {
 	return path
 }
 
-func TestRunStartFromPreviewMatchExecutes(t *testing.T) {
-	binding := &previewPRBinding{number: 1695, head: strings.Repeat("a", 40), baseRef: "main", baseSHA: strings.Repeat("b", 40)}
-	execCalls := installRunStartPreviewStubs(t, binding)
-	stateRoot := t.TempDir()
-	workDir := t.TempDir()
-
-	code, previewOut, stderr := runStartPreviewTest(t, "run", "start", "1069", "--repo", "StatPan/gira", "--role", "reviewer",
-		"--state-root", stateRoot, "--workdir", workDir, "--dry-run", "--json")
+func makeRunStartPreview(t *testing.T, stateRoot string, workDir string, extra ...string) (string, gira.RunStartReport) {
+	t.Helper()
+	args := []string{"run", "start", "1069", "--repo", "StatPan/gira", "--role", "reviewer",
+		"--state-root", stateRoot, "--workdir", workDir, "--dry-run", "--json"}
+	args = append(args, extra...)
+	code, out, stderr := runStartPreviewTest(t, args...)
 	if code != 0 {
 		t.Fatalf("dry-run exit=%d stderr=%s", code, stderr)
 	}
 	var preview gira.RunStartReport
-	if err := json.Unmarshal([]byte(previewOut), &preview); err != nil {
-		t.Fatalf("decode preview: %v\n%s", err, previewOut)
+	if err := json.Unmarshal([]byte(out), &preview); err != nil {
+		t.Fatalf("decode preview: %v\n%s", err, out)
 	}
+	return writeRunStartPreviewFile(t, out), preview
+}
+
+func previewBinding() *previewPRBinding {
+	return &previewPRBinding{number: 1695, head: strings.Repeat("a", 40), baseRef: "main", baseSHA: strings.Repeat("b", 40)}
+}
+
+func TestRunStartFromPreviewMatchExecutes(t *testing.T) {
+	binding := previewBinding()
+	execCalls := installRunStartPreviewStubs(t, binding)
+	stateRoot := t.TempDir()
+	workDir := t.TempDir()
+
+	previewPath, preview := makeRunStartPreview(t, stateRoot, workDir)
 	if !preview.DryRun || preview.Manifest.PullRequest != 1695 || preview.Manifest.HeadSHA != binding.head ||
 		preview.Manifest.BaseRef != "main" || preview.Manifest.BaseSHA != binding.baseSHA {
 		t.Fatalf("preview report missing binding: %+v", preview.Manifest)
 	}
-	previewPath := writeRunStartPreviewFile(t, previewOut)
+	resolvedWorkDir, err := gira.ResolveRunWorkDir(workDir)
+	if err != nil {
+		t.Fatalf("resolve workdir: %v", err)
+	}
+	if preview.Manifest.WorkDir != resolvedWorkDir {
+		t.Fatalf("preview work_dir = %q, want resolved physical %q", preview.Manifest.WorkDir, resolvedWorkDir)
+	}
 
 	code, applyOut, stderr := runStartPreviewTest(t, "run", "start", "1069", "--repo", "StatPan/gira", "--role", "reviewer",
 		"--state-root", stateRoot, "--workdir", workDir, "--from-preview", previewPath, "--apply", "--exec", "--json")
@@ -111,66 +135,82 @@ func TestRunStartFromPreviewMatchExecutes(t *testing.T) {
 	if applied.Manifest.PullRequest != 1695 || applied.Manifest.HeadSHA != binding.head || applied.Manifest.PID != 4242 {
 		t.Fatalf("apply manifest = %+v", applied.Manifest)
 	}
+	if applied.Manifest.WorkDir != resolvedWorkDir {
+		t.Fatalf("apply manifest work_dir = %q, want %q", applied.Manifest.WorkDir, resolvedWorkDir)
+	}
+	execManifest := (*execCalls)[0]
+	if execManifest.WorkDir != resolvedWorkDir {
+		t.Fatalf("exec work_dir = %q, want resolved physical %q", execManifest.WorkDir, resolvedWorkDir)
+	}
+	if len(execManifest.Command) == 0 || !containsExactArg(execManifest.Command, resolvedWorkDir) {
+		t.Fatalf("exec command does not use resolved work_dir: %v", execManifest.Command)
+	}
 	if _, err := os.Stat(applied.Manifest.ManifestPath); err != nil {
 		t.Fatalf("manifest not written: %v", err)
 	}
 }
 
+func containsExactArg(args []string, want string) bool {
+	for _, arg := range args {
+		if arg == want {
+			return true
+		}
+	}
+	return false
+}
+
 func TestRunStartFromPreviewMismatchesRefuseWithoutWriteOrExec(t *testing.T) {
-	baseBinding := previewPRBinding{number: 1695, head: strings.Repeat("a", 40), baseRef: "main", baseSHA: strings.Repeat("b", 40)}
 	cases := []struct {
-		name       string
-		field      string
-		mutate     func(binding *previewPRBinding, workDir *string)
-		extraArgs  func(workDir string) []string
-		mutateOnly func(binding *previewPRBinding)
+		name          string
+		field         string
+		applyTicket   string
+		applyRepo     string
+		applyRole     string
+		applyID       string
+		applyWorkDir  func(workDir string) string
+		mutateBinding func(b *previewPRBinding)
 	}{
-		{name: "repo", field: "repo", extraArgs: func(string) []string { return []string{"--repo", "StatPan/other"} }},
-		{name: "ticket", field: "ticket", extraArgs: func(string) []string { return nil }, mutateOnly: nil},
-		{name: "role", field: "role", extraArgs: func(string) []string { return []string{"--role", "implementer"} }},
-		{name: "run_id", field: "run_id", extraArgs: func(string) []string { return []string{"--id", "explicit-other-id"} }},
-		{name: "pull_request", field: "pull_request", mutate: func(b *previewPRBinding, _ *string) { b.number = 1696 }},
-		{name: "head_sha", field: "head_sha", mutate: func(b *previewPRBinding, _ *string) { b.head = strings.Repeat("c", 40) }},
-		{name: "base_ref", field: "base_ref", mutate: func(b *previewPRBinding, _ *string) { b.baseRef = "release" }},
-		{name: "base_sha", field: "base_sha", mutate: func(b *previewPRBinding, _ *string) { b.baseSHA = strings.Repeat("d", 40) }},
-		{name: "work_dir", field: "work_dir", extraArgs: func(string) []string { return nil }, mutate: nil},
+		{name: "repo", field: "repo", applyRepo: "StatPan/other"},
+		{name: "ticket", field: "ticket", applyTicket: "1070"},
+		{name: "role", field: "role", applyRole: "implementer"},
+		{name: "run_id", field: "run_id", applyID: "explicit-other-id"},
+		{name: "pull_request", field: "pull_request", mutateBinding: func(b *previewPRBinding) { b.number = 1696 }},
+		{name: "head_sha", field: "head_sha", mutateBinding: func(b *previewPRBinding) { b.head = strings.Repeat("c", 40) }},
+		{name: "base_ref", field: "base_ref", mutateBinding: func(b *previewPRBinding) { b.baseRef = "release" }},
+		{name: "base_sha", field: "base_sha", mutateBinding: func(b *previewPRBinding) { b.baseSHA = strings.Repeat("d", 40) }},
+		{name: "work_dir", field: "work_dir", applyWorkDir: func(string) string { return t.TempDir() }},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			binding := baseBinding
-			execCalls := installRunStartPreviewStubs(t, &binding)
+			binding := previewBinding()
+			execCalls := installRunStartPreviewStubs(t, binding)
 			stateRoot := t.TempDir()
 			workDir := t.TempDir()
-
-			code, previewOut, stderr := runStartPreviewTest(t, "run", "start", "1069", "--repo", "StatPan/gira", "--role", "reviewer",
-				"--state-root", stateRoot, "--workdir", workDir, "--dry-run", "--json")
-			if code != 0 {
-				t.Fatalf("dry-run exit=%d stderr=%s", code, stderr)
-			}
-			previewPath := writeRunStartPreviewFile(t, previewOut)
+			previewPath, _ := makeRunStartPreview(t, stateRoot, workDir)
 
 			applyTicket := "1069"
-			if tc.name == "ticket" {
-				applyTicket = "1070"
+			if tc.applyTicket != "" {
+				applyTicket = tc.applyTicket
+			}
+			applyRepo := "StatPan/gira"
+			if tc.applyRepo != "" {
+				applyRepo = tc.applyRepo
+			}
+			applyRole := "reviewer"
+			if tc.applyRole != "" {
+				applyRole = tc.applyRole
 			}
 			applyWorkDir := workDir
-			if tc.name == "work_dir" {
-				applyWorkDir = t.TempDir()
+			if tc.applyWorkDir != nil {
+				applyWorkDir = tc.applyWorkDir(workDir)
 			}
-			var mutatedWorkDir *string
-			if tc.mutate != nil {
-				tc.mutate(&binding, mutatedWorkDir)
+			if tc.mutateBinding != nil {
+				tc.mutateBinding(binding)
 			}
-			args := []string{"run", "start", applyTicket, "--repo", "StatPan/gira", "--role", "reviewer",
+			args := []string{"run", "start", applyTicket, "--repo", applyRepo, "--role", applyRole,
 				"--state-root", stateRoot, "--workdir", applyWorkDir, "--from-preview", previewPath, "--apply", "--exec", "--json"}
-			if tc.name == "repo" {
-				args = []string{"run", "start", applyTicket, "--repo", "StatPan/other", "--role", "reviewer",
-					"--state-root", stateRoot, "--workdir", applyWorkDir, "--from-preview", previewPath, "--apply", "--exec", "--json"}
-			}
-			if tc.extraArgs != nil {
-				if extra := tc.extraArgs(workDir); len(extra) > 0 {
-					args = append(args, extra...)
-				}
+			if tc.applyID != "" {
+				args = append(args, "--id", tc.applyID)
 			}
 			code, stdout, stderr := runStartPreviewTest(t, args...)
 			if code == 0 {
@@ -189,72 +229,190 @@ func TestRunStartFromPreviewMismatchesRefuseWithoutWriteOrExec(t *testing.T) {
 	}
 }
 
-func TestRunStartFromPreviewPhysicalWorkDir(t *testing.T) {
-	binding := &previewPRBinding{number: 1695, head: strings.Repeat("a", 40), baseRef: "main", baseSHA: strings.Repeat("b", 40)}
-	execCalls := installRunStartPreviewStubs(t, binding)
+func TestRunStartFromPreviewWorkDirPinning(t *testing.T) {
+	execCalls := installRunStartPreviewStubs(t, previewBinding())
 	stateRoot := t.TempDir()
-	realDir := t.TempDir()
-	linkDir := filepath.Join(t.TempDir(), "link")
-	if err := os.Symlink(realDir, linkDir); err != nil {
-		t.Skipf("symlink unavailable: %v", err)
-	}
-	otherDir := t.TempDir()
-	otherLink := filepath.Join(t.TempDir(), "other-link")
-	if err := os.Symlink(otherDir, otherLink); err != nil {
+	dirA := t.TempDir()
+	dirB := t.TempDir()
+	link := filepath.Join(t.TempDir(), "link")
+	if err := os.Symlink(dirA, link); err != nil {
 		t.Skipf("symlink unavailable: %v", err)
 	}
 
-	code, previewOut, stderr := runStartPreviewTest(t, "run", "start", "1069", "--repo", "StatPan/gira", "--role", "reviewer",
-		"--state-root", stateRoot, "--workdir", linkDir, "--dry-run", "--json")
-	if code != 0 {
-		t.Fatalf("dry-run exit=%d stderr=%s", code, stderr)
+	// Same physical directory through its real path must match the symlinked preview.
+	previewPath, preview := makeRunStartPreview(t, stateRoot, link)
+	resolvedA, err := gira.ResolveRunWorkDir(dirA)
+	if err != nil {
+		t.Fatalf("resolve dirA: %v", err)
 	}
-	previewPath := writeRunStartPreviewFile(t, previewOut)
-
-	// Same physical directory through the real path must match the symlinked preview.
-	code, _, stderr = runStartPreviewTest(t, "run", "start", "1069", "--repo", "StatPan/gira", "--role", "reviewer",
-		"--state-root", stateRoot, "--workdir", realDir, "--from-preview", previewPath, "--apply", "--exec")
+	if preview.Manifest.WorkDir != resolvedA {
+		t.Fatalf("preview work_dir = %q, want %q", preview.Manifest.WorkDir, resolvedA)
+	}
+	code, _, stderr := runStartPreviewTest(t, "run", "start", "1069", "--repo", "StatPan/gira", "--role", "reviewer",
+		"--state-root", stateRoot, "--workdir", dirA, "--from-preview", previewPath, "--apply", "--exec")
 	if code != 0 {
 		t.Fatalf("physical match exit=%d stderr=%s", code, stderr)
 	}
 	if len(*execCalls) != 1 {
 		t.Fatalf("exec calls = %d, want 1", len(*execCalls))
 	}
-
-	// A different physical directory must be refused.
-	stateRoot2 := t.TempDir()
-	code, previewOut, stderr = runStartPreviewTest(t, "run", "start", "1069", "--repo", "StatPan/gira", "--role", "reviewer",
-		"--state-root", stateRoot2, "--workdir", realDir, "--dry-run", "--json")
-	if code != 0 {
-		t.Fatalf("dry-run 2 exit=%d stderr=%s", code, stderr)
+	if (*execCalls)[0].WorkDir != resolvedA {
+		t.Fatalf("exec work_dir = %q, want %q", (*execCalls)[0].WorkDir, resolvedA)
 	}
-	previewPath2 := writeRunStartPreviewFile(t, previewOut)
+
+	// Retargeting the same symlink to another directory after preview must refuse.
+	stateRoot2 := t.TempDir()
+	link2 := filepath.Join(t.TempDir(), "link-retarget")
+	if err := os.Symlink(dirA, link2); err != nil {
+		t.Skipf("symlink unavailable: %v", err)
+	}
+	previewPath2, _ := makeRunStartPreview(t, stateRoot2, link2)
+	if err := os.Remove(link2); err != nil {
+		t.Fatalf("remove link: %v", err)
+	}
+	if err := os.Symlink(dirB, link2); err != nil {
+		t.Fatalf("recreate link: %v", err)
+	}
 	code, _, stderr = runStartPreviewTest(t, "run", "start", "1069", "--repo", "StatPan/gira", "--role", "reviewer",
-		"--state-root", stateRoot2, "--workdir", otherLink, "--from-preview", previewPath2, "--apply", "--exec")
+		"--state-root", stateRoot2, "--workdir", link2, "--from-preview", previewPath2, "--apply", "--exec")
 	if code == 0 || !strings.Contains(stderr, "work_dir preview=") {
-		t.Fatalf("physical mismatch should refuse: code=%d stderr=%s", code, stderr)
+		t.Fatalf("retargeted symlink should refuse: code=%d stderr=%s", code, stderr)
+	}
+
+	// A deleted preview directory must fail resolution instead of matching lexically.
+	stateRoot3 := t.TempDir()
+	goneDir := t.TempDir()
+	previewPath3, _ := makeRunStartPreview(t, stateRoot3, goneDir)
+	if err := os.Remove(goneDir); err != nil {
+		t.Fatalf("remove dir: %v", err)
+	}
+	code, _, stderr = runStartPreviewTest(t, "run", "start", "1069", "--repo", "StatPan/gira", "--role", "reviewer",
+		"--state-root", stateRoot3, "--workdir", goneDir, "--from-preview", previewPath3, "--apply", "--exec")
+	if code == 0 || !strings.Contains(stderr, "resolve workdir") {
+		t.Fatalf("deleted workdir should refuse: code=%d stderr=%s", code, stderr)
+	}
+
+	// A trailing-space sibling directory is distinct and must refuse.
+	stateRoot4 := t.TempDir()
+	baseDir := filepath.Join(t.TempDir(), "project")
+	sibling := baseDir + " "
+	for _, dir := range []string{baseDir, sibling} {
+		if err := os.Mkdir(dir, 0o700); err != nil {
+			t.Fatalf("mkdir %q: %v", dir, err)
+		}
+	}
+	previewPath4, _ := makeRunStartPreview(t, stateRoot4, baseDir)
+	code, _, stderr = runStartPreviewTest(t, "run", "start", "1069", "--repo", "StatPan/gira", "--role", "reviewer",
+		"--state-root", stateRoot4, "--workdir", sibling, "--from-preview", previewPath4, "--apply", "--exec")
+	if code == 0 || !strings.Contains(stderr, "work_dir preview=") {
+		t.Fatalf("trailing-space sibling should refuse: code=%d stderr=%s", code, stderr)
 	}
 	if len(*execCalls) != 1 {
-		t.Fatalf("exec calls after mismatch = %d, want still 1", len(*execCalls))
+		t.Fatalf("exec calls after refusals = %d, want still 1", len(*execCalls))
+	}
+	for _, root := range []string{stateRoot2, stateRoot3, stateRoot4} {
+		if _, err := os.Stat(filepath.Join(root, "runs")); !os.IsNotExist(err) {
+			t.Fatalf("refusal created run state in %s, stat err=%v", root, err)
+		}
+	}
+}
+
+func TestRunStartFromPreviewRelativeWorkDirUsesPreviewCwd(t *testing.T) {
+	execCalls := installRunStartPreviewStubs(t, previewBinding())
+	stateRoot := t.TempDir()
+	cwdA := t.TempDir()
+	cwdB := t.TempDir()
+	origWD, err := os.Getwd()
+	if err != nil {
+		t.Fatalf("getwd: %v", err)
+	}
+	t.Cleanup(func() { _ = os.Chdir(origWD) })
+
+	if err := os.Chdir(cwdA); err != nil {
+		t.Fatalf("chdir A: %v", err)
+	}
+	previewPath, preview := makeRunStartPreview(t, stateRoot, ".")
+	resolvedA, err := gira.ResolveRunWorkDir(cwdA)
+	if err != nil {
+		t.Fatalf("resolve cwdA: %v", err)
+	}
+	if preview.Manifest.WorkDir != resolvedA {
+		t.Fatalf("relative preview work_dir = %q, want %q", preview.Manifest.WorkDir, resolvedA)
+	}
+	if err := os.Chdir(cwdB); err != nil {
+		t.Fatalf("chdir B: %v", err)
+	}
+	code, _, stderr := runStartPreviewTest(t, "run", "start", "1069", "--repo", "StatPan/gira", "--role", "reviewer",
+		"--state-root", stateRoot, "--workdir", ".", "--from-preview", previewPath, "--apply", "--exec")
+	if code == 0 || !strings.Contains(stderr, "work_dir preview=") {
+		t.Fatalf("changed cwd should refuse relative workdir: code=%d stderr=%s", code, stderr)
+	}
+	if len(*execCalls) != 0 {
+		t.Fatalf("exec calls = %d, want 0", len(*execCalls))
+	}
+	if _, err := os.Stat(filepath.Join(stateRoot, "runs")); !os.IsNotExist(err) {
+		t.Fatalf("refusal created run state, stat err=%v", err)
+	}
+}
+
+func TestRunStartFromPreviewPRLookupFailureRefuses(t *testing.T) {
+	stateRoot := t.TempDir()
+	workDir := t.TempDir()
+	// Preview a PR-less ticket; confirmed absence is valid for pinning.
+	execCalls := installRunStartPreviewStubs(t, nil)
+	previewPath, preview := makeRunStartPreview(t, stateRoot, workDir)
+	if preview.Manifest.PullRequest != 0 || preview.Manifest.HeadSHA != "" {
+		t.Fatalf("PR-less preview should carry zero binding: %+v", preview.Manifest)
+	}
+	// The same confirmed-absent state at apply time still matches and executes.
+	code, _, stderr := runStartPreviewTest(t, "run", "start", "1069", "--repo", "StatPan/gira", "--role", "reviewer",
+		"--state-root", stateRoot, "--workdir", workDir, "--from-preview", previewPath, "--apply", "--exec")
+	if code != 0 {
+		t.Fatalf("confirmed missing PR should match: code=%d stderr=%s", code, stderr)
+	}
+	if len(*execCalls) != 1 {
+		t.Fatalf("exec calls = %d, want 1", len(*execCalls))
+	}
+
+	// An unavailable lookup must not be treated as confirmed absence.
+	stateRoot2 := t.TempDir()
+	execCalls2 := installRunStartPreviewStubs(t, &previewPRBinding{unavailable: "unavailable: gh api failed"})
+	previewPath2, _ := makeRunStartPreview(t, stateRoot2, workDir)
+	code, _, stderr = runStartPreviewTest(t, "run", "start", "1069", "--repo", "StatPan/gira", "--role", "reviewer",
+		"--state-root", stateRoot2, "--workdir", workDir, "--from-preview", previewPath2, "--apply", "--exec")
+	if code == 0 || !strings.Contains(stderr, "live PR lookup unavailable") {
+		t.Fatalf("unavailable lookup should refuse: code=%d stderr=%s", code, stderr)
+	}
+	if len(*execCalls2) != 0 {
+		t.Fatalf("exec calls = %d, want 0", len(*execCalls2))
 	}
 	if _, err := os.Stat(filepath.Join(stateRoot2, "runs")); !os.IsNotExist(err) {
-		t.Fatalf("mismatch created run state, stat err=%v", err)
+		t.Fatalf("refusal created run state, stat err=%v", err)
 	}
 }
 
 func TestRunStartFromPreviewRejectsInvalidUsageAndFiles(t *testing.T) {
-	execCalls := installRunStartPreviewStubs(t, &previewPRBinding{number: 1695, head: strings.Repeat("a", 40), baseRef: "main", baseSHA: strings.Repeat("b", 40)})
-	stateRoot := t.TempDir()
+	execCalls := installRunStartPreviewStubs(t, previewBinding())
 	workDir := t.TempDir()
-	previewPath := writeRunStartPreviewFile(t, `{"schema_version":"gira-run-start-report/v1","dry_run":true,"manifest":{"schema_version":"gira-run/v1","run_id":"r1","repo":"StatPan/gira","ticket":1069,"role":"reviewer","work_dir":"`+workDir+`"}}`)
-	// Manifest in the preview above carries an old schema field name; use a real dry-run report for the remaining checks.
-	code, previewOut, stderr := runStartPreviewTest(t, "run", "start", "1069", "--repo", "StatPan/gira", "--role", "reviewer",
-		"--state-root", stateRoot, "--workdir", workDir, "--dry-run", "--json")
-	if code != 0 {
-		t.Fatalf("dry-run exit=%d stderr=%s", code, stderr)
-	}
-	validPreview := writeRunStartPreviewFile(t, previewOut)
 
+	// Explicit empty or whitespace --from-preview must not silently disable pinning.
+	for _, value := range []string{"", "   "} {
+		stateRoot := t.TempDir()
+		for _, mode := range [][]string{{"--apply", "--exec"}, {"--dry-run"}} {
+			args := append([]string{"run", "start", "1069", "--repo", "StatPan/gira", "--role", "reviewer",
+				"--state-root", stateRoot, "--workdir", workDir, "--from-preview", value}, mode...)
+			code, _, stderr := runStartPreviewTest(t, args...)
+			if code != 2 || !strings.Contains(stderr, "--from-preview requires a file path") {
+				t.Fatalf("blank from-preview %q mode=%v: code=%d stderr=%s", value, mode, code, stderr)
+			}
+		}
+		if _, err := os.Stat(filepath.Join(stateRoot, "runs")); !os.IsNotExist(err) {
+			t.Fatalf("blank from-preview created run state, stat err=%v", err)
+		}
+	}
+
+	stateRoot := t.TempDir()
+	validPreview, _ := makeRunStartPreview(t, stateRoot, workDir)
 	if code, _, stderr := runStartPreviewTest(t, "run", "start", "1069", "--repo", "StatPan/gira",
 		"--state-root", stateRoot, "--workdir", workDir, "--from-preview", validPreview, "--dry-run"); code != 2 || !strings.Contains(stderr, "--from-preview requires --apply") {
 		t.Fatalf("from-preview with dry-run: code=%d stderr=%s", code, stderr)
@@ -267,6 +425,41 @@ func TestRunStartFromPreviewRejectsInvalidUsageAndFiles(t *testing.T) {
 		"--state-root", stateRoot, "--workdir", workDir, "--from-preview", writeRunStartPreviewFile(t, "not json"), "--apply"); code == 0 || !strings.Contains(stderr, "invalid preview") {
 		t.Fatalf("malformed preview: code=%d stderr=%s", code, stderr)
 	}
+
+	// A real preview whose nested manifest metadata is incompatible must fail closed.
+	previewBytes, err := os.ReadFile(validPreview)
+	if err != nil {
+		t.Fatalf("read valid preview: %v", err)
+	}
+	for _, mutation := range []struct {
+		name string
+		edit func(report *gira.RunStartReport)
+		want string
+	}{
+		{name: "manifest_schema", edit: func(r *gira.RunStartReport) { r.Manifest.SchemaVersion = "gira-run/v2" }, want: "preview manifest schema_version"},
+		{name: "manifest_status", edit: func(r *gira.RunStartReport) { r.Manifest.Status = "running" }, want: "preview manifest status"},
+	} {
+		var report gira.RunStartReport
+		if err := json.Unmarshal(previewBytes, &report); err != nil {
+			t.Fatalf("decode preview: %v", err)
+		}
+		mutation.edit(&report)
+		encoded, err := json.Marshal(report)
+		if err != nil {
+			t.Fatalf("encode mutated preview: %v", err)
+		}
+		mutatedRoot := t.TempDir()
+		code, _, stderr := runStartPreviewTest(t, "run", "start", "1069", "--repo", "StatPan/gira", "--role", "reviewer",
+			"--state-root", mutatedRoot, "--workdir", workDir, "--from-preview", writeRunStartPreviewFile(t, string(encoded)), "--apply", "--exec")
+		if code == 0 || !strings.Contains(stderr, mutation.want) {
+			t.Fatalf("%s mutation should refuse: code=%d stderr=%s", mutation.name, code, stderr)
+		}
+		if _, err := os.Stat(filepath.Join(mutatedRoot, "runs")); !os.IsNotExist(err) {
+			t.Fatalf("%s mutation created run state, stat err=%v", mutation.name, err)
+		}
+	}
+
+	// An apply report is not a dry-run preview.
 	code, applyOut, stderr := runStartPreviewTest(t, "run", "start", "1069", "--repo", "StatPan/gira", "--role", "reviewer",
 		"--state-root", stateRoot, "--workdir", workDir, "--apply", "--json")
 	if code != 0 {
@@ -279,5 +472,4 @@ func TestRunStartFromPreviewRejectsInvalidUsageAndFiles(t *testing.T) {
 	if len(*execCalls) != 0 {
 		t.Fatalf("exec calls = %d, want 0", len(*execCalls))
 	}
-	_ = previewPath
 }

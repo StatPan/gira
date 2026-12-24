@@ -4760,12 +4760,6 @@ func runRunStart(args []string, stdout io.Writer, stderr io.Writer) int {
 		}
 		*workDir = wd
 	}
-	resolvedWorkDir, err := gira.ResolveRunWorkDir(*workDir)
-	if err != nil {
-		fmt.Fprintf(stderr, "%v\n", err)
-		return 1
-	}
-	*workDir = resolvedWorkDir
 	// Read and parse the pinned preview before any live lookup so a slow or
 	// blocking preview source cannot let a stale live binding be cached first.
 	var previewReport gira.RunStartReport
@@ -4839,11 +4833,20 @@ func runRunStart(args []string, stdout io.Writer, stderr io.Writer) int {
 		runInput.BaseSHA = handoff.LinkedPR.BaseSHA
 	}
 	if fromPreviewSet {
+		// Validate resolves the original workdir path again at pin time and
+		// returns that physical path for manifest and execution.
 		runInput, err = gira.ValidateRunStartPreview(runInput, previewReport)
 		if err != nil {
 			fmt.Fprintf(stderr, "%v\n", err)
 			return 1
 		}
+	} else {
+		resolvedWorkDir, err := gira.ResolveRunWorkDir(runInput.WorkDir)
+		if err != nil {
+			fmt.Fprintf(stderr, "%v\n", err)
+			return 1
+		}
+		runInput.WorkDir = resolvedWorkDir
 	}
 	report, err := gira.BuildRunStartReport(runInput)
 	if err != nil {

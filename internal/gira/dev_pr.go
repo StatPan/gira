@@ -380,7 +380,7 @@ func graphQLStatusRollupValidByNumber(out []byte, prs []prSummary) map[int]bool 
 }
 
 func devPRStatusRESTFirst(repo RepoRef, issueNumber int, bindingPolicy devPRBindingPolicy, runner CommandRunner) (DevPRStatusResult, bool) {
-	prNumbers, ok := linkedPRNumbersFromIssueTimeline(repo, issueNumber, runner)
+	prNumbers, ok, refIncomplete := linkedPRNumbersFromIssueTimeline(repo, issueNumber, runner)
 	if !ok {
 		return DevPRStatusResult{}, false
 	}
@@ -388,6 +388,7 @@ func devPRStatusRESTFirst(repo RepoRef, issueNumber int, bindingPolicy devPRBind
 	if len(prNumbers) == 0 {
 		result.Blockers = append(result.Blockers, "missing_linked_pr")
 		result.Ready = false
+		result.LookupIncomplete = refIncomplete
 		return result, true
 	}
 	candidates := []restPull{}
@@ -404,7 +405,7 @@ func devPRStatusRESTFirst(repo RepoRef, issueNumber int, bindingPolicy devPRBind
 		candidates = append(candidates, pr)
 	}
 	result = devPRStatusFromRESTCandidates(repo, issueNumber, candidates, bindingPolicy, runner)
-	if detailFailed {
+	if detailFailed || refIncomplete {
 		result.LookupIncomplete = true
 	}
 	return result, true
@@ -609,32 +610,40 @@ func ambiguousDevPRStatus(repo RepoRef, issueNumber int, representative prSummar
 	return result
 }
 
-func linkedPRNumbersFromIssueTimeline(repo RepoRef, issueNumber int, runner CommandRunner) ([]int, bool) {
+// linkedPRNumbersFromIssueTimeline returns (numbers, ok, incomplete). It reports
+// incomplete when a local pull-request cross-reference cannot be resolved to a
+// positive pull request number.
+func linkedPRNumbersFromIssueTimeline(repo RepoRef, issueNumber int, runner CommandRunner) ([]int, bool, bool) {
 	out, err := runner.Run("gh", "api", fmt.Sprintf("repos/%s/issues/%d/timeline", repo.FullName(), issueNumber), "--paginate")
 	if err != nil {
-		return nil, false
+		return nil, false, false
 	}
 	trimmed := bytes.TrimSpace(out)
 	if len(trimmed) == 0 || trimmed[0] != '[' {
-		return nil, false
+		return nil, false, false
 	}
 	var events []restTimelineEvent
 	if err := json.Unmarshal(trimmed, &events); err != nil {
-		return nil, false
+		return nil, false, false
 	}
 	numbers := []int{}
+	incomplete := false
 	for _, event := range events {
 		source := event.Source.Issue
-		if source == nil || source.PullRequest == nil || source.Number <= 0 {
+		if source == nil || source.PullRequest == nil {
 			continue
 		}
 		if knownForeignPullReference(repo, source.PullRequest.URL, source.PullRequest.HTMLURL, source.HTMLURL) {
 			continue
 		}
+		if source.Number <= 0 {
+			incomplete = true
+			continue
+		}
 		numbers = appendUniqueInts(numbers, source.Number)
 	}
 	sort.Sort(sort.Reverse(sort.IntSlice(numbers)))
-	return numbers, true
+	return numbers, true, incomplete
 }
 
 // knownForeignPullReference reports whether any GitHub URL on a timeline
@@ -691,6 +700,15 @@ func fetchRESTPull(repo RepoRef, prNumber int, runner CommandRunner) (restPull, 
 	}
 	trimmed := bytes.TrimSpace(out)
 	if len(trimmed) == 0 || trimmed[0] != '{' {
+		return restPull{}, false
+	}
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(trimmed, &fields); err != nil {
+		return restPull{}, false
+	}
+	// The body field is required to decide whether the pull request closes the
+	// issue; an explicit null body is allowed and means an empty body.
+	if _, hasBody := fields["body"]; !hasBody {
 		return restPull{}, false
 	}
 	var pr restPull

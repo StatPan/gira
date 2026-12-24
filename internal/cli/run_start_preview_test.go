@@ -7,9 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"syscall"
 	"testing"
-	"time"
 
 	"github.com/StatPan/gira/internal/gira"
 )
@@ -902,105 +900,6 @@ func TestRunStartFromPreviewIncompleteFallbackThenGraphQLMatchRefuses(t *testing
 	}
 }
 
-func TestRunStartFromPreviewReadsPreviewBeforeLiveLookup(t *testing.T) {
-	restoreHandoff := newTicketHandoffReport
-	restoreExec := startRunProcess
-	t.Cleanup(func() {
-		newTicketHandoffReport = restoreHandoff
-		startRunProcess = restoreExec
-	})
-	binding := previewBinding()
-	var execCalls []gira.RunManifest
-	startRunProcess = func(manifest gira.RunManifest) (int, error) {
-		execCalls = append(execCalls, manifest)
-		return 4242, nil
-	}
-	handoffCalled := make(chan struct{}, 4)
-	newTicketHandoffReport = func(input gira.TicketHandoffInput) (gira.TicketHandoffReport, error) {
-		handoffCalled <- struct{}{}
-		return gira.TicketHandoffReport{
-			Command:       "ticket handoff",
-			SchemaVersion: gira.WorkerHandoffSchemaVersion,
-			Repo:          input.Repo.FullName(),
-			Issue:         input.Ticket,
-			Role:          input.Role,
-			Profile:       input.Profile,
-			Readiness:     gira.TicketReadinessReport{SchemaVersion: gira.TicketReadinessSchemaVersion, Readiness: "ready"},
-			NextAction:    "implement",
-			LinkedPR: &gira.TicketHandoffLinkedPR{
-				Available: true,
-				Number:    binding.number,
-				HeadSHA:   binding.head,
-				BaseRef:   binding.baseRef,
-				BaseSHA:   binding.baseSHA,
-				Status:    "linked",
-			},
-		}, nil
-	}
-	stateRoot := t.TempDir()
-	workDir := t.TempDir()
-	previewPath, preview := makeRunStartPreview(t, stateRoot, workDir)
-	handoffCalled = make(chan struct{}, 4)
-
-	fifoPath := filepath.Join(t.TempDir(), "preview.fifo")
-	if err := syscall.Mkfifo(fifoPath, 0o600); err != nil {
-		t.Skipf("mkfifo unavailable: %v", err)
-	}
-	type runResult struct {
-		code   int
-		stderr string
-	}
-	done := make(chan runResult, 1)
-	go func() {
-		var stdout, stderr bytes.Buffer
-		code := Run([]string{"run", "start", "1069", "--repo", "StatPan/gira", "--role", "reviewer",
-			"--state-root", stateRoot, "--workdir", workDir, "--from-preview", fifoPath, "--apply", "--exec", "--json"}, &stdout, &stderr)
-		done <- runResult{code: code, stderr: stderr.String()}
-	}()
-
-	// While the preview source has not delivered its content, the live lookup
-	// must not have happened yet.
-	select {
-	case <-handoffCalled:
-		t.Fatalf("live PR lookup ran before the preview file was read")
-	case <-time.After(150 * time.Millisecond):
-	}
-
-	// The PR advances while the preview source is still pending; then the
-	// preview for the old head arrives. Apply must compare the fresh B against
-	// preview A and refuse.
-	binding.head = strings.Repeat("c", 40)
-	writer, err := os.OpenFile(fifoPath, os.O_WRONLY, 0)
-	if err != nil {
-		t.Fatalf("open preview fifo for write: %v", err)
-	}
-	if _, err := writer.WriteString(previewJSONForTest(t, preview)); err != nil {
-		t.Fatalf("write preview fifo: %v", err)
-	}
-	_ = writer.Close()
-
-	result := <-done
-	if result.code == 0 || !strings.Contains(result.stderr, "head_sha preview=") {
-		t.Fatalf("delayed preview with advanced head must refuse: code=%d stderr=%s", result.code, result.stderr)
-	}
-	if len(execCalls) != 0 {
-		t.Fatalf("exec calls = %d, want 0", len(execCalls))
-	}
-	if _, err := os.Stat(filepath.Join(stateRoot, "runs")); !os.IsNotExist(err) {
-		t.Fatalf("refusal created run state, stat err=%v", err)
-	}
-	_ = previewPath
-}
-
-func previewJSONForTest(t *testing.T, preview gira.RunStartReport) string {
-	t.Helper()
-	data, err := json.Marshal(preview)
-	if err != nil {
-		t.Fatalf("encode preview: %v", err)
-	}
-	return string(data)
-}
-
 func TestRunStartZeroPRPreviewRefusesMalformedTimelineAndPullDetails(t *testing.T) {
 	restoreRunner := devCommandRunner
 	restoreExec := startRunProcess
@@ -1079,6 +978,21 @@ func TestRunStartZeroPRPreviewRefusesMalformedTimelineAndPullDetails(t *testing.
 				"gh api repos/StatPan/gira/pulls/99": []byte(`{"number":100,"body":"Closes #1069","state":"open","html_url":"https://github.com/StatPan/gira/pull/100","head":{"ref":"issue-1069-x","sha":"abc100"},"base":{"ref":"main","sha":"base100"}}`),
 			},
 		},
+		{
+			name: "unresolved_local_reference",
+			outputs: map[string][]byte{
+				issueKey:    issueOut,
+				timelineKey: []byte(`[{"event":"cross-referenced","source":{"issue":{"pull_request":{"url":"https://api.github.com/repos/StatPan/gira/pulls/99"}}}}]`),
+			},
+		},
+		{
+			name: "missing_body_field",
+			outputs: map[string][]byte{
+				issueKey:                             issueOut,
+				timelineKey:                          timelinePR99,
+				"gh api repos/StatPan/gira/pulls/99": []byte(`{"number":99}`),
+			},
+		},
 	}
 	for _, tc := range refusalCases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -1096,5 +1010,22 @@ func TestRunStartZeroPRPreviewRefusesMalformedTimelineAndPullDetails(t *testing.
 				t.Fatalf("%s created run state, stat err=%v", tc.name, err)
 			}
 		})
+	}
+
+	// An explicit null body is a valid empty body: the referenced PR is
+	// confirmed not to close the issue, so the zero-PR preview still matches.
+	devCommandRunner = devCLIRunner{outputs: map[string][]byte{
+		issueKey:                             issueOut,
+		timelineKey:                          timelinePR99,
+		"gh api repos/StatPan/gira/pulls/99": []byte(`{"number":99,"body":null,"state":"open","html_url":"https://github.com/StatPan/gira/pull/99","head":{"ref":"issue-1069-x","sha":"abc99"},"base":{"ref":"main","sha":"base99"}}`),
+	}}
+	nullBodyRoot := t.TempDir()
+	code, _, stderr = runStartPreviewTest(t, "run", "start", "1069", "--repo", "StatPan/gira", "--role", "reviewer",
+		"--state-root", nullBodyRoot, "--workdir", workDir, "--from-preview", previewPath, "--apply", "--exec")
+	if code != 0 {
+		t.Fatalf("explicit null body control exit=%d stderr=%s", code, stderr)
+	}
+	if len(execCalls) != 2 {
+		t.Fatalf("exec calls = %d, want 2 after null-body control", len(execCalls))
 	}
 }

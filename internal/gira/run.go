@@ -706,5 +706,6 @@ func ValidateRunStartPreview(input RunStartInput, preview RunStartReport) (RunSt
 	if strings.TrimSpace(input.RunID) == "" {
 		input.RunID = strings.TrimSpace(pinned.RunID)
 	}
+	input.WorkDir = currentWorkDir
 	return input, nil
 }

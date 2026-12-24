@@ -526,3 +526,129 @@ exec "$GIRA_TEST_REAL_GIT" "$@"
 		t.Fatalf("tracked edit during final head lookup error = %v, want tracked-change refusal", err)
 	}
 }
+
+func TestCaptureDetectsCommitDuringFinalStatusQuery(t *testing.T) {
+	realGit, err := exec.LookPath("git")
+	if err != nil {
+		t.Skip("git unavailable")
+	}
+	if _, err := exec.LookPath("sh"); err != nil {
+		t.Skip("sh unavailable")
+	}
+	repo, cwd := newBindingRepo(t)
+	stateRoot := filepath.Join(t.TempDir(), "state")
+	binDir := t.TempDir()
+	counter := filepath.Join(t.TempDir(), "status-count")
+	wrapper := filepath.Join(binDir, "git")
+	script := `#!/bin/sh
+if [ "$1" = "-C" ] && [ "$3" = "status" ]; then
+  n=0
+  if [ -f "$GIRA_TEST_STATUS_COUNTER" ]; then read n < "$GIRA_TEST_STATUS_COUNTER"; fi
+  n=$((n + 1))
+  printf '%s\n' "$n" > "$GIRA_TEST_STATUS_COUNTER"
+  if [ "$n" = "3" ]; then "$GIRA_TEST_REAL_GIT" -C "$GIRA_TEST_REPO" -c user.name=Test -c user.email=test@example.invalid commit --allow-empty -q -m late-commit; fi
+fi
+exec "$GIRA_TEST_REAL_GIT" "$@"
+`
+	if err := os.WriteFile(wrapper, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("GIRA_TEST_REAL_GIT", realGit)
+	t.Setenv("GIRA_TEST_STATUS_COUNTER", counter)
+	t.Setenv("GIRA_TEST_REPO", repo)
+	t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	if _, err := Capture(Options{WorkDir: repo, Cwd: cwd, StateRoot: stateRoot, Prompt: []byte("prompt")}); err == nil || !strings.Contains(err.Error(), "HEAD changed") {
+		t.Fatalf("commit during final status query error = %v, want HEAD-change refusal", err)
+	}
+}
+
+func TestCaptureTrackedDigestIgnoresDiffContextConfig(t *testing.T) {
+	repo, cwd := newBindingRepo(t)
+	if err := os.WriteFile(filepath.Join(repo, "tracked.txt"), []byte("one\nchanged\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	stateRoot := filepath.Join(t.TempDir(), "state")
+	expected, err := Capture(Options{WorkDir: repo, Cwd: cwd, StateRoot: stateRoot, Prompt: []byte("prompt")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	runTestGit(t, repo, "config", "diff.context", "0")
+	current, err := Capture(Options{WorkDir: repo, Cwd: cwd, StateRoot: stateRoot, Prompt: []byte("prompt")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if mismatches := Compare(expected, current, CompareOptions{}); len(mismatches) != 0 {
+		t.Fatalf("diff.context change altered binding: %v", mismatches)
+	}
+}
+
+func TestCaptureIncludesAllAncestorInstructionFiles(t *testing.T) {
+	repo, cwd := newBindingRepo(t)
+	nested := filepath.Join(repo, "nested")
+	if err := os.MkdirAll(nested, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(nested, "AGENTS.md"), []byte("# nested policy\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	stateRoot := filepath.Join(t.TempDir(), "state")
+	expected, err := Capture(Options{WorkDir: nested, Cwd: cwd, StateRoot: stateRoot, Prompt: []byte("prompt")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	foundNested, foundRoot := false, false
+	for _, file := range expected.InstructionFiles {
+		if file.Source == "workdir" && file.Name == "AGENTS.md" {
+			foundNested = true
+		}
+		if file.Source == "workdir" && file.Name == "../AGENTS.md" {
+			foundRoot = true
+		}
+	}
+	if !foundNested || !foundRoot {
+		t.Fatalf("nested instruction files = %+v, want nested and ancestor AGENTS.md", expected.InstructionFiles)
+	}
+	if err := os.WriteFile(filepath.Join(repo, "AGENTS.md"), []byte("# changed ancestor policy\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	current, err := Capture(Options{WorkDir: nested, Cwd: cwd, StateRoot: stateRoot, Prompt: []byte("prompt")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if mismatches := Compare(expected, current, CompareOptions{}); !hasMismatch(mismatches, "instruction_files[workdir:../AGENTS.md].sha256 preview=") {
+		t.Fatalf("ancestor AGENTS change mismatches = %v", mismatches)
+	}
+}
+
+func TestCaptureRejectsDirtySubmoduleWithStagedRename(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git unavailable")
+	}
+	subRepo := t.TempDir()
+	runTestGit(t, subRepo, "init", "-b", "main")
+	if err := os.WriteFile(filepath.Join(subRepo, "a.txt"), []byte("one\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	runTestGit(t, subRepo, "add", "a.txt")
+	runTestGit(t, subRepo, "commit", "-m", "sub one")
+	repo := t.TempDir()
+	cwd := t.TempDir()
+	runTestGit(t, repo, "init", "-b", "main")
+	if err := os.WriteFile(filepath.Join(repo, "tracked.txt"), []byte("one\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	runTestGit(t, repo, "add", "tracked.txt")
+	runTestGit(t, repo, "commit", "-m", "initial")
+	if _, err := runTestGitAllowFail(repo, "-c", "protocol.file.allow=always", "submodule", "add", subRepo, "sub"); err != nil {
+		t.Skipf("submodule add unavailable: %v", err)
+	}
+	runTestGit(t, repo, "commit", "-m", "add submodule")
+	runTestGit(t, repo, "mv", "sub", "moved")
+	if err := os.WriteFile(filepath.Join(repo, "moved", "a.txt"), []byte("dirty\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	stateRoot := filepath.Join(t.TempDir(), "state")
+	if _, err := Capture(Options{WorkDir: repo, Cwd: cwd, StateRoot: stateRoot, Prompt: []byte("prompt")}); err == nil || !strings.Contains(err.Error(), "dirty submodule") {
+		t.Fatalf("renamed dirty submodule capture error = %v, want dirty-submodule refusal", err)
+	}
+}

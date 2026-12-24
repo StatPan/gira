@@ -373,3 +373,35 @@ func TestVerifiedStorageAnchorSurvivesRunsPathSymlinkSwap(t *testing.T) {
 		t.Fatalf("anchored writes were redirected into foreign symlink target: %+v", entries)
 	}
 }
+
+func TestRunResultRefreshAndReadRejectSymlinkReplacement(t *testing.T) {
+	stateRoot := t.TempDir()
+	runID := "symlink-result-run"
+	runDir := filepath.Join(stateRoot, "runs", runID)
+	if err := os.MkdirAll(runDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	foreign := filepath.Join(t.TempDir(), "foreign.md")
+	if err := os.WriteFile(foreign, []byte("foreign verdict\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(foreign, filepath.Join(runDir, "result.md")); err != nil {
+		t.Skipf("symlink unavailable: %v", err)
+	}
+	manifest := RunManifest{
+		RunID:        runID,
+		Repo:         "StatPan/gira",
+		Ticket:       1071,
+		Status:       "running",
+		PID:          os.Getpid(),
+		ManifestPath: filepath.Join(runDir, "manifest.json"),
+		ResultPath:   filepath.Join(runDir, "result.md"),
+	}
+	refreshed, _ := RefreshRunManifest(manifest, time.Now().UTC())
+	if refreshed.Status == "completed" {
+		t.Fatalf("symlinked result marked run completed: %+v", refreshed)
+	}
+	if result, err := ReadRunResult(manifest); err == nil {
+		t.Fatalf("symlinked result was consumed as %q", result)
+	}
+}

@@ -135,10 +135,11 @@ paths. Pass `--verify-local` with the dry run to add a `local_binding` object
 (`gira-run-local-binding/v1`) to the preview JSON. It records the resolved
 physical work directory, the work directory's git HEAD and top-level path, a
 SHA-256 digest of tracked changes relative to HEAD, the resolved path, content
-digest, and existence of `AGENTS.md` found upward from the current directory
-and from the work directory, the physical state root and runs directory, and a
-SHA-256 digest of the generated prompt. A git work directory with a commit is
-required; the state root itself may not exist yet.
+digest, and existence of every applicable `AGENTS.md` found upward from the
+current directory and from the work directory (not only the nearest one), the
+physical state root and runs directory, and a SHA-256 digest of the generated
+prompt. A git work directory with a commit is required; the state root itself
+may not exist yet.
 
 On `--apply`, a preview that carries `local_binding` is always enforced, and
 `--verify-local` requires `--from-preview` plus a preview with that binding.
@@ -147,7 +148,9 @@ prompt, manifest, or process is created, Gira captures the current binding and
 refuses with `run start local binding mismatch` when the work directory HEAD,
 tracked changes, `AGENTS.md` path/content/existence, prompt, physical state
 root, or physical runs directory differs. The tracked diff is read from the
-repository top level with config-independent options and ignores inherited
+repository top level with explicit config-independent options and command
+configuration overrides (including `diff.context`, `diff.algorithm`,
+`diff.relative`, prefix, and submodule presentation) and ignores inherited
 `GIT_*` environment overrides; unmerged index entries fail closed, and tracked
 entries carrying assume-unchanged or skip-worktree index flags fail closed
 because git diff can hide their edits.
@@ -165,11 +168,15 @@ worktree changes and staged index changes, so restoring working-tree bytes
 after staging does not hide an index change. It explicitly disables submodule
 ignoring, forces short submodule output regardless of `diff.submodule`, and
 fails closed on dirty submodule working trees whose different contents would
-otherwise share the same dirty marker; dirty submodules are identified from
-structured `git status --porcelain=2` metadata rather than arbitrary patch text.
-The runtime pass ends with the active HEAD check followed by the tracked-diff
-and storage checks, and the runtime and instruction passes are repeated in
-sequence so a change made during an earlier query is observed by a later check.
+otherwise share the same dirty marker; dirty submodules, including renamed
+submodule records, are identified from structured `git status --porcelain=2`
+metadata rather than arbitrary patch text. After the final git subprocesses,
+the capture rechecks HEAD directly from the git directory files, rehashes the
+git index, tracked entries, and tracked worktree contents without spawning
+git, and revalidates the physical state root, runs directory, and workdir
+identity; this final no-subprocess pass runs after the instruction recheck so
+a commit or tracked edit made during the final git queries cannot return a
+stale binding.
 Allocation and manifest paths use
 the verified physical runs directory rather than re-resolving the symlink;
 storage directories are created and opened component by component without
@@ -181,21 +188,30 @@ supervisor process keeps a descriptor to that result inode open while it
 launches the resolved executor with the supervisor's `/proc/<pid>/fd/3`
 destination, so a launcher that does not forward extra descriptors still
 writes to the verified file and replacing the result pathname with a symlink
-cannot redirect the write. The supervisor acknowledges the actual executor
-start back to the parent before the run is reported started, so a failure to
-launch the executor is returned synchronously instead of being hidden behind a
-shell exit. After the executor exits, the supervisor removes an empty result
-reservation only if the directory entry still names the reserved inode and
-size; startup abort uses the same identity-and-size check, so a replacement or
-written result is never removed. Verified prompt intake rechecks the prompt
-digest against the verified write, verified event and stderr logs are created
-exclusively and retained as descriptors so pre-existing or hard-linked log
-destinations fail closed, and the executor executable is resolved through
-`exec.LookPath` to an absolute regular path and validated during preflight
-before verified storage is allocated. Verified executor processes also drop
-inherited `GIT_*` repository-selection variables. Platforms whose executor
-prerequisites are unavailable fail verified `--exec` preflight closed before
-any write. The
+cannot redirect the write. The verified workdir is similarly opened through a
+directory handle before allocation and passed to the supervisor, which checks
+the workdir path still names that directory and uses the descriptor path for
+the child's working directory and matching `-C` argument, so swapping the
+checkout path after verification cannot redirect execution. The supervisor
+acknowledges the actual executor start back to the parent before the run is
+reported started, so a failure to launch the executor is returned
+synchronously instead of being hidden behind a shell exit; an acknowledgement
+timeout kills the supervisor process group. Result cleanup and startup abort
+first quarantine the result directory entry by atomic rename, verify the
+quarantined entry against the still-open reserved descriptor by identity and
+size, and only then unlink the quarantine entry, so a replacement installed
+during validation or after startup is not removed. After the executor exits,
+the supervisor removes an empty result reservation by the same quarantine
+check. Verified prompt intake reads and checks the prompt digest once, then
+serves the executor from a private unlinked snapshot descriptor so rewriting
+the prompt inode after verification cannot change stdin. Verified event and
+stderr logs are created exclusively and retained as descriptors so pre-existing
+or hard-linked log destinations fail closed, and the executor executable is
+resolved through `exec.LookPath` to an absolute regular path and validated
+during preflight before verified storage is allocated. Verified executor
+processes also drop inherited `GIT_*` repository-selection variables.
+Platforms whose executor prerequisites are unavailable fail verified `--exec`
+preflight closed before any write. The
 non-Unix storage fallback uses `os.Root` handle-relative operations, checks
 opened directory identity against the inspected component, and rejects
 symlinked components. Replacing a verified storage pathname with a symlink after capture
@@ -206,9 +222,12 @@ started through that symlink can be completed through the same state root.
 Run completion requires a safe run ID (rejecting `.` and `..`), matches the
 manifest directory name, opens files nonblocking through no-follow handles and
 requires regular files, and unmarshals the entire manifest so trailing data is
-rejected. It creates the result exclusively and replaces the manifest
-atomically with a newly created file rather than truncating a potentially
-hard-linked inode, with relative cleanup on failure. It accepts only exact
+rejected. Status refresh, result collection, and receipt generation read
+`result.md` through a verified no-follow run-directory handle instead of
+following a substituted pathname. It reconciles an abandoned empty result
+reservation only through that handle, then creates the result exclusively and
+replaces the manifest atomically with a newly created file rather than
+truncating a potentially hard-linked inode, with relative cleanup on failure. It accepts only exact
 independently constructed path spellings: physical runs paths, current
 lexical paths, or a verified legacy lexical state-root spelling whose symlinks
 still resolve to the selected physical state root and runs directory, and

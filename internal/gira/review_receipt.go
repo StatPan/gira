@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
-	"os"
 	"path/filepath"
 	"regexp"
 	"strconv"
@@ -127,7 +126,7 @@ func BuildReviewReceiptReport(input ReviewReceiptInput, status *DevPRStatusResul
 	if resultPath == "" {
 		resultPath = filepath.Join(filepath.Dir(manifest.ManifestPath), "result.md")
 	}
-	resultBytes, err := os.ReadFile(resultPath)
+	resultBytes, err := readRunResultBytes(*manifest)
 	if err != nil {
 		return ReviewReceiptReport{}, fmt.Errorf("read reviewer result: %w", err)
 	}

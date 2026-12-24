@@ -226,6 +226,9 @@ func BuildRunCompleteReport(input RunCompleteInput) (RunCompleteReport, error) {
 	if input.DryRun {
 		return report, nil
 	}
+	if err := runDirHandle.removeEmptyResultReservation("result.md"); err != nil {
+		return RunCompleteReport{}, fmt.Errorf("remove abandoned empty run result: %w", err)
+	}
 	file, err := runDirHandle.createExclusive("result.md")
 	if err != nil {
 		if os.IsExist(err) {

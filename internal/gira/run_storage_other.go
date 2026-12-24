@@ -25,6 +25,15 @@ func openVerifiedExistingDirPath(path string) (*anchoredDir, error) {
 
 func markSupervisorFDsCloseOnExec() {}
 
+func procInitialDirPath(dir *anchoredDir) string { return "" }
+
+func (d *anchoredDir) identityInfo() (os.FileInfo, error) {
+	if d == nil || d.root == nil {
+		return nil, fmt.Errorf("verified directory handle is closed")
+	}
+	return d.root.Stat(".")
+}
+
 var verifiedExecutorBindingSupported = platformVerifiedExecutorSupported
 
 func platformVerifiedExecutorSupported() bool { return false }
@@ -311,6 +320,30 @@ func cleanupVerifiedResultDescriptors(resultFile, dirFile *os.File) {
 	if resultFile != nil {
 		_ = resultFile.Close()
 	}
+}
+
+func (d *anchoredDir) removeEmptyResultReservation(name string) error {
+	file, err := d.openRead(name)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil
+		}
+		return err
+	}
+	info, statErr := file.Stat()
+	if statErr != nil {
+		_ = file.Close()
+		return statErr
+	}
+	var removeErr error
+	if info.Mode().IsRegular() && info.Size() == 0 {
+		removeErr = d.removeIfMatches(name, info)
+	}
+	closeErr := file.Close()
+	if removeErr != nil {
+		return removeErr
+	}
+	return closeErr
 }
 
 func (d *anchoredDir) removeIfMatches(name string, expected os.FileInfo) error {

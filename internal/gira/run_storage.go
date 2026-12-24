@@ -18,17 +18,29 @@ import (
 // directory pathname after verification cannot redirect private writes.
 type runStorageAnchor struct {
 	dir          *anchoredDir
+	workDir      *anchoredDir
 	path         string
 	promptSHA256 string
 }
 
 func (a *runStorageAnchor) Close() error {
-	if a == nil || a.dir == nil {
+	if a == nil {
 		return nil
 	}
-	err := a.dir.close()
-	a.dir = nil
-	return err
+	var firstErr error
+	if a.dir != nil {
+		if err := a.dir.close(); err != nil {
+			firstErr = err
+		}
+		a.dir = nil
+	}
+	if a.workDir != nil {
+		if err := a.workDir.close(); err != nil && firstErr == nil {
+			firstErr = err
+		}
+		a.workDir = nil
+	}
+	return firstErr
 }
 
 func (a *runStorageAnchor) writeFileExclusive(name string, data []byte) error {
@@ -95,18 +107,24 @@ func allocateRunIDAnchored(runsDir *anchoredDir, initialRunID string, repo RepoR
 	return "", nil, fmt.Errorf("could not allocate unique run id")
 }
 
-// VerifiedResultFDToken is replaced by the supervisor process with the
-// per-process /proc descriptor path of the verified result inode.
-const VerifiedResultFDToken = "__GIRA_VERIFIED_RESULT_FD__"
+// VerifiedResultFDToken and VerifiedWorkDirFDToken are replaced by the
+// supervisor process with per-process /proc descriptor paths for the verified
+// result inode and verified working directory.
+const (
+	VerifiedResultFDToken  = "__GIRA_VERIFIED_RESULT_FD__"
+	VerifiedWorkDirFDToken = "__GIRA_VERIFIED_WORKDIR_FD__"
+)
 
 type PreparedExecutor struct {
 	Executable  string
 	Args        []string
+	InitialDir  string
 	ExtraFiles  []*os.File
 	ackRead     *os.File
 	parentFiles []*os.File
 	resultInfo  os.FileInfo
 	dir         *anchoredDir
+	keepResult  *os.File
 }
 
 // ResolveRunExecutorExecutable resolves an executor command name through
@@ -164,6 +182,30 @@ func PrepareRunExecutor(manifest RunManifest, command []string) (*PreparedExecut
 	if !verifiedExecutorBindingSupported() {
 		return nil, fmt.Errorf("verified run execution is not supported on this platform")
 	}
+	hasWorkDir := strings.TrimSpace(manifest.WorkDir) != ""
+	if hasWorkDir && manifest.storage.workDir == nil {
+		return nil, fmt.Errorf("verified work directory handle is missing")
+	}
+	if hasWorkDir {
+		resolvedWorkDir, resolveErr := ResolveRunWorkDir(manifest.WorkDir)
+		if resolveErr != nil {
+			return nil, fmt.Errorf("verify run workdir: %w", resolveErr)
+		}
+		if resolvedWorkDir != manifest.WorkDir {
+			return nil, fmt.Errorf("run workdir changed from %q to %q after local verification", manifest.WorkDir, resolvedWorkDir)
+		}
+		expectedInfo, infoErr := manifest.storage.workDir.identityInfo()
+		if infoErr != nil {
+			return nil, fmt.Errorf("inspect verified workdir handle: %w", infoErr)
+		}
+		currentInfo, statErr := os.Stat(resolvedWorkDir)
+		if statErr != nil {
+			return nil, fmt.Errorf("verify run workdir: %w", statErr)
+		}
+		if !currentInfo.IsDir() || !os.SameFile(expectedInfo, currentInfo) {
+			return nil, fmt.Errorf("run workdir %q no longer matches the verified directory", manifest.WorkDir)
+		}
+	}
 	resolvedExecutable, err := ResolveRunExecutorExecutable(command[0])
 	if err != nil {
 		return nil, err
@@ -179,6 +221,15 @@ func PrepareRunExecutor(manifest RunManifest, command []string) (*PreparedExecut
 		}
 		supervisorExecutable = absolute
 	}
+	var workDirClone *os.File
+	initialDir := ""
+	if hasWorkDir {
+		workDirClone, err = manifest.storage.workDir.cloneHandle()
+		if err != nil {
+			return nil, fmt.Errorf("clone verified workdir handle: %w", err)
+		}
+		initialDir = procInitialDirPath(manifest.storage.workDir)
+	}
 	resultFile, err := manifest.storage.dir.createExclusive("result.md")
 	if err != nil {
 		return nil, fmt.Errorf("create anchored run result: %w", err)
@@ -186,12 +237,18 @@ func PrepareRunExecutor(manifest RunManifest, command []string) (*PreparedExecut
 	resultInfo, err := resultFile.Stat()
 	if err != nil {
 		_ = resultFile.Close()
+		if workDirClone != nil {
+			_ = workDirClone.Close()
+		}
 		_ = manifest.storage.dir.removeIfMatches("result.md", resultInfo)
 		return nil, fmt.Errorf("inspect anchored run result: %w", err)
 	}
 	dirClone, err := manifest.storage.dir.cloneHandle()
 	if err != nil {
 		_ = resultFile.Close()
+		if workDirClone != nil {
+			_ = workDirClone.Close()
+		}
 		_ = manifest.storage.dir.removeIfMatches("result.md", resultInfo)
 		return nil, fmt.Errorf("clone verified directory handle: %w", err)
 	}
@@ -199,6 +256,9 @@ func PrepareRunExecutor(manifest RunManifest, command []string) (*PreparedExecut
 	if err != nil {
 		_ = resultFile.Close()
 		_ = dirClone.Close()
+		if workDirClone != nil {
+			_ = workDirClone.Close()
+		}
 		_ = manifest.storage.dir.removeIfMatches("result.md", resultInfo)
 		return nil, fmt.Errorf("create executor launch acknowledgement pipe: %w", err)
 	}
@@ -209,37 +269,67 @@ func PrepareRunExecutor(manifest RunManifest, command []string) (*PreparedExecut
 			resolvedCommand[i] = resolvedExecutable
 		case arg == manifest.ResultPath:
 			resolvedCommand[i] = VerifiedResultFDToken
+		case hasWorkDir && arg == manifest.WorkDir:
+			resolvedCommand[i] = VerifiedWorkDirFDToken
 		default:
 			resolvedCommand[i] = arg
 		}
 	}
-	supervisorArgs := append([]string{"__verified-run-supervisor"}, resolvedCommand...)
+	supervisorArgs := []string{"__verified-run-supervisor"}
+	if hasWorkDir {
+		supervisorArgs = append(supervisorArgs, "--workdir-fd=6", "--workdir-check="+manifest.WorkDir)
+	}
+	supervisorArgs = append(supervisorArgs, resolvedCommand...)
+	extraFiles := []*os.File{resultFile, ackWrite, dirClone}
+	parentFiles := []*os.File{resultFile, ackWrite, dirClone}
+	if workDirClone != nil {
+		extraFiles = append(extraFiles, workDirClone)
+		parentFiles = append(parentFiles, workDirClone)
+	}
 	return &PreparedExecutor{
 		Executable:  supervisorExecutable,
 		Args:        supervisorArgs,
-		ExtraFiles:  []*os.File{resultFile, ackWrite, dirClone},
+		InitialDir:  initialDir,
+		ExtraFiles:  extraFiles,
 		ackRead:     ackRead,
-		parentFiles: []*os.File{resultFile, ackWrite, dirClone},
+		parentFiles: parentFiles,
 		resultInfo:  resultInfo,
 		dir:         manifest.storage.dir,
+		keepResult:  resultFile,
 	}, nil
 }
 
 // CloseParent closes the parent copies of the descriptors passed to the
-// executor supervisor. It must be called after the child process starts.
+// executor supervisor except the result descriptor. Keeping the result
+// descriptor open until launch is acknowledged or aborted prevents the
+// reserved inode from being recycled before ownership is checked.
 func (p *PreparedExecutor) CloseParent() {
 	if p == nil {
 		return
 	}
 	for _, file := range p.parentFiles {
-		if file != nil {
-			_ = file.Close()
+		if file == nil || file == p.keepResult {
+			continue
 		}
+		_ = file.Close()
 	}
+	p.parentFiles = p.parentFiles[:0]
 	p.parentFiles = nil
 }
 
-// Abort releases the result reservation if startup fails.
+// ReleaseResult closes the parent copy of the reserved result descriptor
+// after the supervisor has acknowledged launching the executor.
+func (p *PreparedExecutor) ReleaseResult() {
+	if p == nil || p.keepResult == nil {
+		return
+	}
+	_ = p.keepResult.Close()
+	p.keepResult = nil
+}
+
+// Abort releases the result reservation if startup fails. The reserved
+// descriptor remains open until after the ownership-checked removal, so its
+// inode cannot be recycled into a replacement file during the check.
 func (p *PreparedExecutor) Abort() {
 	if p == nil {
 		return
@@ -252,6 +342,7 @@ func (p *PreparedExecutor) Abort() {
 	if p.dir != nil && p.resultInfo != nil {
 		_ = p.dir.removeIfMatches("result.md", p.resultInfo)
 	}
+	p.ReleaseResult()
 }
 
 // WaitStarted waits for the supervisor to confirm that the resolved executor
@@ -294,16 +385,59 @@ func RunVerifiedExecutorSupervisor(args []string) int {
 		_ = ack.Close()
 		return 1
 	}
+	hasWorkDir := false
+	workDirCheck := ""
+	if args[0] == "--workdir-fd=6" {
+		hasWorkDir = true
+		if len(args) < 2 || !strings.HasPrefix(args[1], "--workdir-check=") {
+			return reportFailure(fmt.Errorf("missing verified workdir check path"))
+		}
+		workDirCheck = strings.TrimPrefix(args[1], "--workdir-check=")
+		args = args[2:]
+	}
+	if len(args) == 0 {
+		return reportFailure(fmt.Errorf("missing executor command"))
+	}
 	resultPath := fmt.Sprintf("/proc/%d/fd/3", os.Getpid())
+	workDirPath := ""
+	var workDirFile *os.File
+	if hasWorkDir {
+		workDirFile = os.NewFile(6, "gira-verified-workdir")
+		if workDirFile == nil {
+			return reportFailure(fmt.Errorf("verified workdir descriptor is unavailable"))
+		}
+		defer workDirFile.Close()
+		handleInfo, err := workDirFile.Stat()
+		if err != nil {
+			return reportFailure(fmt.Errorf("inspect verified workdir descriptor: %w", err))
+		}
+		pathInfo, err := os.Stat(workDirCheck)
+		if err != nil {
+			return reportFailure(fmt.Errorf("verify run workdir: %w", err))
+		}
+		if !pathInfo.IsDir() || !os.SameFile(handleInfo, pathInfo) {
+			return reportFailure(fmt.Errorf("run workdir %q no longer matches the verified directory", workDirCheck))
+		}
+		workDirPath = fmt.Sprintf("/proc/%d/fd/6", os.Getpid())
+	}
 	resolved := make([]string, len(args))
 	for i, arg := range args {
-		if arg == VerifiedResultFDToken {
+		switch arg {
+		case VerifiedResultFDToken:
 			resolved[i] = resultPath
-		} else {
+		case VerifiedWorkDirFDToken:
+			if !hasWorkDir {
+				return reportFailure(fmt.Errorf("verified workdir descriptor is unavailable"))
+			}
+			resolved[i] = workDirPath
+		default:
 			resolved[i] = arg
 		}
 	}
 	cmd := exec.Command(resolved[0], resolved[1:]...)
+	if hasWorkDir {
+		cmd.Dir = workDirPath
+	}
 	cmd.Stdin = os.Stdin
 	cmd.Stdout = os.Stdout
 	cmd.Stderr = os.Stderr
@@ -368,24 +502,45 @@ func OpenRunPromptFile(manifest RunManifest) (*os.File, error) {
 		if err != nil {
 			return nil, err
 		}
-		if manifest.storage.promptSHA256 != "" {
-			data, readErr := io.ReadAll(file)
-			if readErr != nil {
-				_ = file.Close()
-				return nil, readErr
-			}
-			if sha256HexBytes(data) != manifest.storage.promptSHA256 {
-				_ = file.Close()
-				return nil, fmt.Errorf("verified prompt file changed after capture")
-			}
-			if _, seekErr := file.Seek(0, io.SeekStart); seekErr != nil {
-				_ = file.Close()
-				return nil, seekErr
-			}
+		data, readErr := io.ReadAll(file)
+		_ = file.Close()
+		if readErr != nil {
+			return nil, readErr
 		}
-		return file, nil
+		if manifest.storage.promptSHA256 != "" && sha256HexBytes(data) != manifest.storage.promptSHA256 {
+			return nil, fmt.Errorf("verified prompt file changed after capture")
+		}
+		return snapshotPromptBytes(data)
 	}
 	return os.Open(manifest.PromptPath)
+}
+
+func snapshotPromptBytes(data []byte) (*os.File, error) {
+	file, err := os.CreateTemp("", "gira-verified-prompt-*")
+	if err != nil {
+		return nil, fmt.Errorf("create verified prompt snapshot: %w", err)
+	}
+	name := file.Name()
+	cleanup := func() {
+		_ = file.Close()
+		_ = os.Remove(name)
+	}
+	if err := file.Chmod(0o600); err != nil {
+		cleanup()
+		return nil, fmt.Errorf("protect verified prompt snapshot: %w", err)
+	}
+	if _, err := file.Write(data); err != nil {
+		cleanup()
+		return nil, fmt.Errorf("write verified prompt snapshot: %w", err)
+	}
+	if _, err := file.Seek(0, io.SeekStart); err != nil {
+		cleanup()
+		return nil, fmt.Errorf("rewind verified prompt snapshot: %w", err)
+	}
+	// Remove the pathname on platforms where an open file may be unlinked so
+	// only the snapshot descriptor remains readable.
+	_ = os.Remove(name)
+	return file, nil
 }
 
 func sha256HexBytes(data []byte) string {

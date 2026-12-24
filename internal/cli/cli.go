@@ -5212,7 +5212,9 @@ func startRunProcessImpl(manifest gira.RunManifest) (int, error) {
 	cmd.Stdin = prompt
 	cmd.Stdout = events
 	cmd.Stderr = stderrLog
-	if strings.TrimSpace(manifest.WorkDir) != "" {
+	if launch.InitialDir != "" {
+		cmd.Dir = launch.InitialDir
+	} else if strings.TrimSpace(manifest.WorkDir) != "" {
 		cmd.Dir = filepath.Clean(manifest.WorkDir)
 	}
 	configureRunProcess(cmd)
@@ -5223,9 +5225,11 @@ func startRunProcessImpl(manifest gira.RunManifest) (int, error) {
 	launch.CloseParent()
 	if err := launch.WaitStarted(); err != nil {
 		launch.Abort()
+		killRunProcessTree(cmd)
 		_ = cmd.Wait()
 		return 0, err
 	}
+	launch.ReleaseResult()
 	pid := cmd.Process.Pid
 	if err := cmd.Process.Release(); err != nil {
 		return 0, fmt.Errorf("release run process: %w", err)

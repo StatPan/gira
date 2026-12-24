@@ -3,6 +3,8 @@
 package gira
 
 import (
+	"crypto/rand"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -32,9 +34,23 @@ func openVerifiedExistingDirPath(path string) (*anchoredDir, error) {
 }
 
 func markSupervisorFDsCloseOnExec() {
-	for _, fd := range []int{3, 4, 5} {
+	for _, fd := range []int{3, 4, 5, 6} {
 		unix.CloseOnExec(fd)
 	}
+}
+
+func procInitialDirPath(dir *anchoredDir) string {
+	if dir == nil || dir.file == nil {
+		return ""
+	}
+	return fmt.Sprintf("/proc/%d/fd/%d", os.Getpid(), int(dir.file.Fd()))
+}
+
+func (d *anchoredDir) identityInfo() (os.FileInfo, error) {
+	if d == nil || d.file == nil {
+		return nil, fmt.Errorf("verified directory handle is closed")
+	}
+	return d.file.Stat()
 }
 
 var verifiedExecutorBindingSupported = platformVerifiedExecutorSupported
@@ -268,23 +284,75 @@ func cleanupVerifiedResultDescriptors(resultFile, dirFile *os.File) {
 	}
 }
 
+func (d *anchoredDir) removeEmptyResultReservation(name string) error {
+	file, err := d.openRead(name)
+	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) || os.IsNotExist(err) {
+			return nil
+		}
+		return err
+	}
+	info, statErr := file.Stat()
+	if statErr != nil {
+		_ = file.Close()
+		return statErr
+	}
+	var removeErr error
+	if info.Mode().IsRegular() && info.Size() == 0 {
+		removeErr = d.removeIfMatches(name, info)
+	}
+	closeErr := file.Close()
+	if removeErr != nil {
+		return removeErr
+	}
+	return closeErr
+}
+
 func (d *anchoredDir) removeIfMatches(name string, expected os.FileInfo) error {
 	if expected == nil {
 		return nil
 	}
-	current, err := d.openRead(name)
+	fd, err := d.dirFD()
 	if err != nil {
+		return err
+	}
+	var random [16]byte
+	if _, err := rand.Read(random[:]); err != nil {
+		return err
+	}
+	quarantine := ".gira-cleanup-" + hex.EncodeToString(random[:])
+	// Atomically move whatever currently occupies name into a private
+	// quarantine entry. The entry inspected below is then the exact entry
+	// removed, so a replacement installed at name after this rename cannot be
+	// deleted by our cleanup.
+	if err := unix.Renameat(fd, name, fd, quarantine); err != nil {
+		if errors.Is(err, fs.ErrNotExist) || errors.Is(err, unix.ENOENT) {
+			return nil
+		}
+		return err
+	}
+	restore := func() {
+		_ = renameNoReplaceFD(fd, quarantine, name)
+	}
+	current, err := d.openRead(quarantine)
+	if err != nil {
+		restore()
 		return nil
 	}
 	info, statErr := current.Stat()
-	_ = current.Close()
 	if statErr != nil {
+		_ = current.Close()
+		restore()
 		return statErr
 	}
 	if !os.SameFile(expected, info) || info.Size() != expected.Size() {
+		_ = current.Close()
+		restore()
 		return nil
 	}
-	return d.remove(name)
+	removeErr := unix.Unlinkat(fd, quarantine, 0)
+	_ = current.Close()
+	return removeErr
 }
 
 func (d *anchoredDir) cloneHandle() (*os.File, error) {

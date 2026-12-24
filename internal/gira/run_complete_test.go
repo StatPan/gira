@@ -757,3 +757,58 @@ func TestRunCompleteRejectsTrailingManifestData(t *testing.T) {
 		t.Fatalf("result written despite malformed manifest: %v", statErr)
 	}
 }
+
+func TestRunCompleteReconcilesAbandonedEmptyReservation(t *testing.T) {
+	repo := RepoRef{Owner: "StatPan", Name: "gira"}
+	stateRoot := t.TempDir()
+	start, err := BuildRunStartReport(RunStartInput{
+		Repo:      repo,
+		Ticket:    1071,
+		Role:      "reviewer",
+		StateRoot: stateRoot,
+		WorkDir:   t.TempDir(),
+		Prompt:    []byte("{}\n"),
+		Apply:     true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(start.Manifest.ResultPath, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	dryRun, err := BuildRunCompleteReport(RunCompleteInput{
+		Repo:      repo,
+		Ticket:    1071,
+		RunID:     start.Manifest.RunID,
+		StateRoot: stateRoot,
+		Result:    []byte("review verdict\n"),
+		DryRun:    true,
+	})
+	if err != nil {
+		t.Fatalf("dry-run with abandoned empty reservation: %v", err)
+	}
+	if dryRun.Applied {
+		t.Fatal("dry-run reported applied")
+	}
+	applied, err := BuildRunCompleteReport(RunCompleteInput{
+		Repo:      repo,
+		Ticket:    1071,
+		RunID:     start.Manifest.RunID,
+		StateRoot: stateRoot,
+		Result:    []byte("review verdict\n"),
+		Apply:     true,
+	})
+	if err != nil {
+		t.Fatalf("apply with abandoned empty reservation: %v", err)
+	}
+	if !applied.Applied {
+		t.Fatal("apply did not record completion")
+	}
+	stored, err := os.ReadFile(start.Manifest.ResultPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(stored) != "review verdict\n" {
+		t.Fatalf("stored result = %q", stored)
+	}
+}

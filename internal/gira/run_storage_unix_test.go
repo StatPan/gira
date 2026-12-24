@@ -172,6 +172,7 @@ func TestPrepareRunExecutorAbortPreservesReplacementResult(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	prepared.CloseParent()
 	movedResult := filepath.Join(movedRuns, runID, "result.md")
 	if err := os.Remove(movedResult); err != nil {
 		t.Fatal(err)
@@ -325,6 +326,128 @@ func TestPrepareRunExecutorReportsActualLaunchFailure(t *testing.T) {
 	_ = cmd.Wait()
 	if _, err := os.Stat(filepath.Join(movedRuns, runID, "result.md")); !os.IsNotExist(err) {
 		t.Fatalf("failed launch left result reservation: %v", err)
+	}
+}
+
+func TestPrepareRunExecutorUsesVerifiedWorkDir(t *testing.T) {
+	if !VerifiedExecutorSupported() {
+		t.Skip("verified executor requires /proc fd path support")
+	}
+	if _, err := exec.LookPath("sh"); err != nil {
+		t.Skipf("sh unavailable: %v", err)
+	}
+	workDir := filepath.Join(t.TempDir(), "work")
+	if err := os.MkdirAll(workDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	physicalWorkDir, err := ResolveRunWorkDir(workDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	workDirHandle, err := openVerifiedExistingDirPath(physicalWorkDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer workDirHandle.close()
+	_, _, _, _, movedRuns, runID, anchorPath, runDir := newAnchoredTestRun(t)
+	defer runDir.close()
+	anchor := &runStorageAnchor{dir: runDir, workDir: workDirHandle, path: anchorPath}
+	resultPath := filepath.Join(anchorPath, "result.md")
+	manifest := RunManifest{WorkDir: physicalWorkDir, ResultPath: resultPath, storage: anchor}
+	command := []string{"sh", "-c", `pwd -P > "$1"`, "sh", resultPath}
+	cmd, _ := startPrepared(t, manifest, command)
+	if err := cmd.Wait(); err != nil {
+		t.Fatalf("supervisor command failed: %v", err)
+	}
+	written, err := os.ReadFile(filepath.Join(movedRuns, runID, "result.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.TrimSpace(string(written)) != physicalWorkDir {
+		t.Fatalf("verified executor cwd = %q, want %q", strings.TrimSpace(string(written)), physicalWorkDir)
+	}
+}
+
+func TestPrepareRunExecutorRejectsWorkDirSwapBeforeLaunch(t *testing.T) {
+	if !VerifiedExecutorSupported() {
+		t.Skip("verified executor requires /proc fd path support")
+	}
+	base := t.TempDir()
+	workDir := filepath.Join(base, "work")
+	if err := os.MkdirAll(workDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	physicalWorkDir, err := ResolveRunWorkDir(workDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	workDirHandle, err := openVerifiedExistingDirPath(physicalWorkDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer workDirHandle.close()
+	_, _, _, _, movedRuns, runID, anchorPath, runDir := newAnchoredTestRun(t)
+	defer runDir.close()
+	anchor := &runStorageAnchor{dir: runDir, workDir: workDirHandle, path: anchorPath}
+	resultPath := filepath.Join(anchorPath, "result.md")
+	manifest := RunManifest{WorkDir: physicalWorkDir, ResultPath: resultPath, storage: anchor}
+	prepared, err := PrepareRunExecutor(manifest, []string{"sh", "-c", "exit 0", "sh", resultPath})
+	if err != nil {
+		t.Fatalf("PrepareRunExecutor: %v", err)
+	}
+	replacement := t.TempDir()
+	movedWorkDir := filepath.Join(base, "moved-work")
+	if err := os.Rename(workDir, movedWorkDir); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(replacement, workDir); err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command(prepared.Executable, prepared.Args...)
+	cmd.ExtraFiles = prepared.ExtraFiles
+	if err := cmd.Start(); err != nil {
+		prepared.Abort()
+		t.Fatalf("start supervisor: %v", err)
+	}
+	prepared.CloseParent()
+	launchErr := prepared.WaitStarted()
+	if launchErr == nil || !strings.Contains(launchErr.Error(), "no longer matches the verified directory") {
+		prepared.Abort()
+		_ = cmd.Wait()
+		t.Fatalf("workdir swap launch error = %v, want verified workdir refusal", launchErr)
+	}
+	prepared.Abort()
+	_ = cmd.Wait()
+	if _, err := os.Stat(filepath.Join(movedRuns, runID, "result.md")); !os.IsNotExist(err) {
+		t.Fatalf("workdir swap left result reservation: %v", err)
+	}
+}
+
+func TestOpenRunPromptFileSnapshotIsImmutable(t *testing.T) {
+	_, _, _, _, movedRuns, runID, anchorPath, runDir := newAnchoredTestRun(t)
+	defer runDir.close()
+	anchor := &runStorageAnchor{dir: runDir, path: anchorPath}
+	prompt := []byte("approved prompt\n")
+	if err := anchor.writeFileExclusive("prompt.json", prompt); err != nil {
+		t.Fatal(err)
+	}
+	anchor.promptSHA256 = sha256HexBytes(prompt)
+	manifest := RunManifest{PromptPath: filepath.Join(anchorPath, "prompt.json"), storage: anchor}
+	file, err := OpenRunPromptFile(manifest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer file.Close()
+	promptPath := filepath.Join(movedRuns, runID, "prompt.json")
+	if err := os.WriteFile(promptPath, []byte("mutated same inode\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	data, err := io.ReadAll(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(data) != string(prompt) {
+		t.Fatalf("verified prompt snapshot = %q, want original %q", data, prompt)
 	}
 }
 

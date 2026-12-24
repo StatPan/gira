@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"sort"
@@ -205,6 +206,7 @@ func BuildRunStartReport(input RunStartInput) (RunStartReport, error) {
 		return RunStartReport{}, fmt.Errorf("run id must contain only letters, digits, dot, underscore, or dash")
 	}
 	var verifiedRunDir *anchoredDir
+	var verifiedWorkDir *anchoredDir
 	if input.Apply && localBinding != nil {
 		if input.Exec || input.ExecRequested {
 			if !verifiedExecutorBindingSupported() {
@@ -218,17 +220,32 @@ func BuildRunStartReport(input RunStartInput) (RunStartReport, error) {
 				return RunStartReport{}, fmt.Errorf("verify local executor: %v; nothing was written or executed", err)
 			}
 		}
+		verifiedWorkDir, err = openVerifiedExistingDirPath(localBinding.WorkDir)
+		if err != nil {
+			return RunStartReport{}, fmt.Errorf("verify local workdir: %v; nothing was written or executed", err)
+		}
+		workDirInfo, infoErr := verifiedWorkDir.identityInfo()
+		if infoErr != nil || !localBinding.MatchesWorkDir(workDirInfo) {
+			_ = verifiedWorkDir.close()
+			if infoErr != nil {
+				return RunStartReport{}, fmt.Errorf("inspect verified workdir: %v; nothing was written or executed", infoErr)
+			}
+			return RunStartReport{}, fmt.Errorf("workdir %q no longer matches the verified local binding; nothing was written or executed", localBinding.WorkDir)
+		}
 		runsDirHandle, err := openVerifiedStorageDirs(localBinding.StateRoot, localBinding.RunsDir)
 		if err != nil {
+			_ = verifiedWorkDir.close()
 			return RunStartReport{}, fmt.Errorf("verify local storage: %v; nothing was written or executed", err)
 		}
 		allocatedRunID, runDirHandle, allocErr := allocateRunIDAnchored(runsDirHandle, runID, input.Repo, input.Ticket, now, customRunID)
 		closeErr := runsDirHandle.close()
 		if allocErr != nil {
+			_ = verifiedWorkDir.close()
 			return RunStartReport{}, allocErr
 		}
 		if closeErr != nil {
 			_ = runDirHandle.close()
+			_ = verifiedWorkDir.close()
 			return RunStartReport{}, fmt.Errorf("close verified runs directory: %w", closeErr)
 		}
 		runID = allocatedRunID
@@ -287,7 +304,7 @@ func BuildRunStartReport(input RunStartInput) (RunStartReport, error) {
 		SafeSummary:    strings.TrimSpace(input.SafeSummary),
 	}
 	if verifiedRunDir != nil {
-		manifest.storage = &runStorageAnchor{dir: verifiedRunDir, path: runDir}
+		manifest.storage = &runStorageAnchor{dir: verifiedRunDir, workDir: verifiedWorkDir, path: runDir}
 	}
 	report := RunStartReport{
 		SchemaVersion: RunStartReportVersion,
@@ -422,7 +439,7 @@ func RefreshRunManifest(manifest RunManifest, now time.Time) (RunManifest, bool)
 	}
 	refreshed := manifest
 	refreshed.LastObservedAt = now.Format(time.RFC3339)
-	if fileHasContent(manifest.ResultPath) {
+	if runResultHasContent(manifest) {
 		refreshed.Status = "completed"
 		refreshed.FinishedAt = refreshed.LastObservedAt
 		return refreshed, true
@@ -548,11 +565,61 @@ func FormatRunStatus(report RunStatusReport) string {
 	return b.String()
 }
 
+func openRunDirForManifest(manifest RunManifest) (*anchoredDir, error) {
+	manifestPath := strings.TrimSpace(manifest.ManifestPath)
+	if manifestPath == "" {
+		resultPath := strings.TrimSpace(manifest.ResultPath)
+		if resultPath == "" {
+			return nil, fmt.Errorf("run result path is missing")
+		}
+		if filepath.Base(resultPath) != "result.md" {
+			return nil, fmt.Errorf("run result path %q is not a run result file", resultPath)
+		}
+		manifestPath = filepath.Join(filepath.Dir(resultPath), "manifest.json")
+	}
+	runDirPath, err := runbinding.ResolveTargetPath(filepath.Dir(manifestPath))
+	if err != nil {
+		return nil, err
+	}
+	return openVerifiedExistingDirPath(runDirPath)
+}
+
+func readRunResultBytes(manifest RunManifest) ([]byte, error) {
+	runDir, err := openRunDirForManifest(manifest)
+	if err != nil {
+		return nil, err
+	}
+	defer runDir.close()
+	file, err := runDir.openRead("result.md")
+	if err != nil {
+		return nil, err
+	}
+	data, readErr := io.ReadAll(file)
+	closeErr := file.Close()
+	if readErr != nil {
+		return nil, readErr
+	}
+	if closeErr != nil {
+		return nil, closeErr
+	}
+	return data, nil
+}
+
+func runResultHasContent(manifest RunManifest) bool {
+	runDir, err := openRunDirForManifest(manifest)
+	if err != nil {
+		return false
+	}
+	defer runDir.close()
+	hasContent, err := runDir.resultHasContent("result.md")
+	return err == nil && hasContent
+}
+
 func ReadRunResult(manifest RunManifest) (string, error) {
 	if strings.TrimSpace(manifest.ResultPath) == "" {
 		return "", fmt.Errorf("run result path is missing")
 	}
-	data, err := os.ReadFile(manifest.ResultPath)
+	data, err := readRunResultBytes(manifest)
 	if err != nil {
 		return "", fmt.Errorf("read run result: %w", err)
 	}

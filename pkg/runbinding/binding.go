@@ -63,6 +63,8 @@ type Binding struct {
 	StateRoot         string        `json:"state_root"`
 	RunsDir           string        `json:"runs_dir"`
 	PromptSHA256      string        `json:"prompt_sha256"`
+
+	workDirInfo os.FileInfo
 }
 
 // Options controls Capture.
@@ -89,6 +91,13 @@ func Capture(opts Options) (Binding, error) {
 	workDir, err := ResolveExistingDir(opts.WorkDir)
 	if err != nil {
 		return Binding{}, fmt.Errorf("resolve workdir: %w", err)
+	}
+	workDirInfo, err := os.Stat(workDir)
+	if err != nil {
+		return Binding{}, fmt.Errorf("inspect workdir: %w", err)
+	}
+	if !workDirInfo.IsDir() {
+		return Binding{}, fmt.Errorf("workdir %q is not a directory", workDir)
 	}
 	cwd := opts.Cwd
 	if cwd == "" {
@@ -121,11 +130,11 @@ func Capture(opts Options) (Binding, error) {
 		files := make([]FileBinding, 0, len(names)*len(sources))
 		for _, source := range sources {
 			for _, fileName := range names {
-				file, err := captureInstructionFile(source.name, source.dir, fileName)
+				captured, err := captureInstructionFiles(source.name, source.dir, fileName)
 				if err != nil {
 					return nil, err
 				}
-				files = append(files, file)
+				files = append(files, captured...)
 			}
 		}
 		return files, nil
@@ -164,6 +173,14 @@ func Capture(opts Options) (Binding, error) {
 	if err != nil {
 		return Binding{}, fmt.Errorf("resolve workdir tracked diff: %w", err)
 	}
+	initialEntries, err := gitOutput(topLevelPath, "ls-files", "-s", "-z")
+	if err != nil {
+		return Binding{}, fmt.Errorf("inspect tracked entries: %w", err)
+	}
+	directDigest, err := directTrackedStateDigest(topLevelPath, initialEntries)
+	if err != nil {
+		return Binding{}, fmt.Errorf("capture direct tracked state: %w", err)
+	}
 	stateRoot, err := ResolveTargetPath(opts.StateRoot)
 	if err != nil {
 		return Binding{}, fmt.Errorf("resolve state root: %w", err)
@@ -187,6 +204,50 @@ func Capture(opts Options) (Binding, error) {
 	// The instruction recheck can be slow (for example when an instruction file
 	// is large), so re-read and revalidate HEAD, the tracked diff, and the
 	// original storage expressions after it completes.
+	lastEntries := initialEntries
+	checkDirectState := func() error {
+		if directNow, err := directTrackedStateDigest(topLevelPath, lastEntries); err != nil {
+			return fmt.Errorf("recheck direct tracked state: %w", err)
+		} else if directNow != directDigest {
+			return fmt.Errorf("direct tracked changes changed during capture; retry")
+		}
+		directHead, err := resolveHeadDirect(topLevelPath)
+		if err != nil {
+			return fmt.Errorf("recheck workdir git HEAD directly: %w", err)
+		}
+		if directHead != headSHA {
+			return fmt.Errorf("workdir git HEAD changed from %s to %s during capture; retry", headSHA, directHead)
+		}
+		resolvedWorkDir, err := ResolveExistingDir(workDir)
+		if err != nil {
+			return fmt.Errorf("recheck workdir: %w", err)
+		}
+		if resolvedWorkDir != workDir {
+			return fmt.Errorf("workdir changed from %q to %q during capture; retry", workDir, resolvedWorkDir)
+		}
+		currentInfo, err := os.Stat(workDir)
+		if err != nil {
+			return fmt.Errorf("recheck workdir: %w", err)
+		}
+		if !currentInfo.IsDir() || !os.SameFile(workDirInfo, currentInfo) {
+			return fmt.Errorf("workdir identity changed during capture; retry")
+		}
+		recheckStateRoot, err := ResolveTargetPath(opts.StateRoot)
+		if err != nil {
+			return fmt.Errorf("recheck state root: %w", err)
+		}
+		if recheckStateRoot != stateRoot {
+			return fmt.Errorf("state root changed from %q to %q during capture; retry", stateRoot, recheckStateRoot)
+		}
+		recheckRunsDir, err := ResolveTargetPath(filepath.Join(recheckStateRoot, "runs"))
+		if err != nil {
+			return fmt.Errorf("recheck runs directory: %w", err)
+		}
+		if recheckRunsDir != runsDir {
+			return fmt.Errorf("runs directory changed from %q to %q during capture; retry", runsDir, recheckRunsDir)
+		}
+		return nil
+	}
 	checkRuntimeConsistency := func() error {
 		headOutput, err := gitOutput(workDir, "rev-parse", "--verify", "HEAD")
 		if err != nil {
@@ -217,21 +278,12 @@ func Capture(opts Options) (Binding, error) {
 		if recheckDiffDigest != diffDigest {
 			return fmt.Errorf("workdir tracked changes changed during capture; retry")
 		}
-		recheckStateRoot, err := ResolveTargetPath(opts.StateRoot)
+		entries, err := gitOutput(topLevelPath, "ls-files", "-s", "-z")
 		if err != nil {
-			return fmt.Errorf("recheck state root: %w", err)
+			return fmt.Errorf("recheck tracked entries: %w", err)
 		}
-		if recheckStateRoot != stateRoot {
-			return fmt.Errorf("state root changed from %q to %q during capture; retry", stateRoot, recheckStateRoot)
-		}
-		recheckRunsDir, err := ResolveTargetPath(filepath.Join(recheckStateRoot, "runs"))
-		if err != nil {
-			return fmt.Errorf("recheck runs directory: %w", err)
-		}
-		if recheckRunsDir != runsDir {
-			return fmt.Errorf("runs directory changed from %q to %q during capture; retry", runsDir, recheckRunsDir)
-		}
-		return nil
+		lastEntries = entries
+		return checkDirectState()
 	}
 	if err := checkRuntimeConsistency(); err != nil {
 		return Binding{}, err
@@ -261,6 +313,9 @@ func Capture(opts Options) (Binding, error) {
 		return Binding{}, fmt.Errorf("instruction files changed during capture; retry")
 	}
 	files = finalInstructionFiles
+	if err := checkDirectState(); err != nil {
+		return Binding{}, err
+	}
 	binding := Binding{
 		SchemaVersion:     SchemaVersion,
 		WorkDir:           workDir,
@@ -271,8 +326,16 @@ func Capture(opts Options) (Binding, error) {
 		StateRoot:         stateRoot,
 		RunsDir:           runsDir,
 		PromptSHA256:      sha256Hex(opts.Prompt),
+		workDirInfo:       workDirInfo,
 	}
 	return binding, nil
+}
+
+// MatchesWorkDir reports whether info identifies the same physical directory
+// captured as WorkDir. Bindings decoded from JSON do not carry filesystem
+// identity and return false.
+func (b Binding) MatchesWorkDir(info os.FileInfo) bool {
+	return b.workDirInfo != nil && info != nil && os.SameFile(b.workDirInfo, info)
 }
 
 func captureTrackedDiffDigest(topLevelPath, headSHA string) (string, error) {
@@ -284,6 +347,9 @@ func captureTrackedDiffDigest(topLevelPath, headSHA string) (string, error) {
 		"--no-color",
 		"--no-renames",
 		"--binary",
+		"--unified=3",
+		"--src-prefix=a/",
+		"--dst-prefix=b/",
 		"--ignore-submodules=none",
 		"--submodule=short",
 	}
@@ -316,7 +382,7 @@ func rejectDirtySubmodulesStatus(topLevelPath string) error {
 			continue
 		}
 		parts := strings.SplitN(string(record), " ", 4)
-		if len(parts) < 3 || parts[0] != "1" || !strings.HasPrefix(parts[2], "S") {
+		if len(parts) < 3 || (parts[0] != "1" && parts[0] != "2") || !strings.HasPrefix(parts[2], "S") {
 			continue
 		}
 		sub := parts[2]
@@ -339,52 +405,27 @@ func sameInstructionBindings(a, b []FileBinding) bool {
 	return true
 }
 
-func captureInstructionFile(source, dir, name string) (FileBinding, error) {
+func captureInstructionFiles(source, dir, name string) ([]FileBinding, error) {
 	if strings.TrimSpace(name) == "" {
-		return FileBinding{}, fmt.Errorf("instruction file name is empty")
+		return nil, fmt.Errorf("instruction file name is empty")
 	}
+	var files []FileBinding
 	current := dir
 	for {
 		candidate := filepath.Join(current, name)
 		if _, err := os.Lstat(candidate); err == nil {
-			resolved, err := filepath.EvalSymlinks(candidate)
+			file, err := captureInstructionCandidate(source, candidate)
 			if err != nil {
-				return FileBinding{}, fmt.Errorf("resolve %s instruction file %q: %w", source, candidate, err)
+				return nil, err
 			}
-			first, err := readRegularInstructionFile(resolved)
-			if err != nil {
-				return FileBinding{}, fmt.Errorf("read %s instruction file %q: %w", source, resolved, err)
+			relative, relErr := filepath.Rel(dir, candidate)
+			if relErr != nil {
+				return nil, fmt.Errorf("resolve instruction file name for %q: %w", candidate, relErr)
 			}
-			second, err := readRegularInstructionFile(resolved)
-			if err != nil {
-				return FileBinding{}, fmt.Errorf("recheck %s instruction file %q: %w", source, resolved, err)
-			}
-			if !os.SameFile(first.info, second.info) || !bytes.Equal(first.data, second.data) {
-				return FileBinding{}, fmt.Errorf("%s instruction file %q changed while it was read; retry", source, resolved)
-			}
-			finalResolved, err := filepath.EvalSymlinks(candidate)
-			if err != nil {
-				return FileBinding{}, fmt.Errorf("recheck %s instruction file %q: %w", source, candidate, err)
-			}
-			if finalResolved != resolved {
-				return FileBinding{}, fmt.Errorf("%s instruction file %q now resolves to %q; retry", source, candidate, finalResolved)
-			}
-			currentInfo, err := os.Stat(resolved)
-			if err != nil {
-				return FileBinding{}, fmt.Errorf("recheck %s instruction file %q: %w", source, resolved, err)
-			}
-			if !currentInfo.Mode().IsRegular() || !os.SameFile(second.info, currentInfo) {
-				return FileBinding{}, fmt.Errorf("%s instruction file %q changed while it was read; retry", source, resolved)
-			}
-			return FileBinding{
-				Source: source,
-				Name:   name,
-				Path:   resolved,
-				Exists: true,
-				SHA256: sha256Hex(second.data),
-			}, nil
+			file.Name = filepath.ToSlash(relative)
+			files = append(files, file)
 		} else if !os.IsNotExist(err) {
-			return FileBinding{}, fmt.Errorf("inspect %s instruction file %q: %w", source, candidate, err)
+			return nil, fmt.Errorf("inspect %s instruction file %q: %w", source, candidate, err)
 		}
 		parent := filepath.Dir(current)
 		if parent == current {
@@ -392,7 +433,49 @@ func captureInstructionFile(source, dir, name string) (FileBinding, error) {
 		}
 		current = parent
 	}
-	return FileBinding{Source: source, Name: name, Exists: false}, nil
+	if len(files) == 0 {
+		return []FileBinding{{Source: source, Name: name, Exists: false}}, nil
+	}
+	return files, nil
+}
+
+func captureInstructionCandidate(source, candidate string) (FileBinding, error) {
+	resolved, err := filepath.EvalSymlinks(candidate)
+	if err != nil {
+		return FileBinding{}, fmt.Errorf("resolve %s instruction file %q: %w", source, candidate, err)
+	}
+	first, err := readRegularInstructionFile(resolved)
+	if err != nil {
+		return FileBinding{}, fmt.Errorf("read %s instruction file %q: %w", source, resolved, err)
+	}
+	second, err := readRegularInstructionFile(resolved)
+	if err != nil {
+		return FileBinding{}, fmt.Errorf("recheck %s instruction file %q: %w", source, resolved, err)
+	}
+	if !os.SameFile(first.info, second.info) || !bytes.Equal(first.data, second.data) {
+		return FileBinding{}, fmt.Errorf("%s instruction file %q changed while it was read; retry", source, resolved)
+	}
+	finalResolved, err := filepath.EvalSymlinks(candidate)
+	if err != nil {
+		return FileBinding{}, fmt.Errorf("recheck %s instruction file %q: %w", source, candidate, err)
+	}
+	if finalResolved != resolved {
+		return FileBinding{}, fmt.Errorf("%s instruction file %q now resolves to %q; retry", source, candidate, finalResolved)
+	}
+	currentInfo, err := os.Stat(resolved)
+	if err != nil {
+		return FileBinding{}, fmt.Errorf("recheck %s instruction file %q: %w", source, resolved, err)
+	}
+	if !currentInfo.Mode().IsRegular() || !os.SameFile(second.info, currentInfo) {
+		return FileBinding{}, fmt.Errorf("%s instruction file %q changed while it was read; retry", source, resolved)
+	}
+	return FileBinding{
+		Source: source,
+		Name:   filepath.Base(candidate),
+		Path:   resolved,
+		Exists: true,
+		SHA256: sha256Hex(second.data),
+	}, nil
 }
 
 type instructionSnapshot struct {
@@ -509,7 +592,23 @@ func gitEnvironment() []string {
 		}
 		env = append(env, entry)
 	}
-	return append(env, "GIT_OPTIONAL_LOCKS=0", "GIT_TERMINAL_PROMPT=0")
+	env = append(env, "GIT_OPTIONAL_LOCKS=0", "GIT_TERMINAL_PROMPT=0")
+	config := [][2]string{
+		{"core.quotepath", "false"},
+		{"diff.algorithm", "myers"},
+		{"diff.indentHeuristic", "false"},
+		{"diff.interHunkContext", "0"},
+		{"diff.context", "3"},
+		{"diff.suppressBlankEmpty", "false"},
+		{"diff.renames", "false"},
+		{"diff.relative", "false"},
+		{"diff.submodule", "short"},
+	}
+	env = append(env, fmt.Sprintf("GIT_CONFIG_COUNT=%d", len(config)))
+	for i, pair := range config {
+		env = append(env, fmt.Sprintf("GIT_CONFIG_KEY_%d=%s", i, pair[0]), fmt.Sprintf("GIT_CONFIG_VALUE_%d=%s", i, pair[1]))
+	}
+	return env
 }
 
 // ResolveTargetPath returns the absolute physical path for an existing or

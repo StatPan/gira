@@ -29,33 +29,41 @@ Added:
   binding.
 
 - `gira run start --verify-local` adds an opt-in local binding to the preview:
-  physical workdir, git HEAD and top-level path, tracked-change digest,
-  `AGENTS.md` path/content/existence from the current directory and workdir,
-  physical state root and runs path, and prompt digest. Apply with a bound
-  preview re-captures this after the final remote lookup and before any run
-  directory, manifest, prompt, or process is created; local HEAD, file,
-  prompt, or storage path changes (including symlink retargeting) fail closed
-  with `run start local binding mismatch` and make no writes or exec. Capture
-  opens regular instruction files nonblocking before git/storage snapshots and
-  revalidates runtime and instruction snapshots through final consistency
-  passes, rejects unmerged index entries, binds worktree and staged index
-  diffs against the captured commit with submodule ignoring disabled, short
-  submodule output, structured dirty-submodule detection, pins HEAD with a
-  final recheck followed by tracked-diff and storage checks, and performs
-  verified allocation/writes, manifest/log openings, prompt digest
-  verification, and the child result write through no-follow directory handles
-  and a Gira supervisor process that holds the verified result descriptor,
-  acknowledges the actual executor start, and removes an empty reservation
-  only when the directory entry still matches the reserved inode and size.
-  Verified executors resolve and preflight their executable absolutely before
-  allocation, drop inherited `GIT_*` variables, and unsupported executor
-  prerequisites fail verified `--exec` before writes. Run completion rejects `.`/`..` run
-  IDs, requires manifest directory and content agreement, opens regular files
-  nonblocking through no-follow handles, atomically replaces the manifest
-  without truncating hard links, and accepts verified physical runs paths,
-  current lexical paths, or legacy lexical state-root paths whose symlinks
-  still resolve to the selected state root. The same capture/compare logic is
-  exposed in `pkg/runbinding` for external copy checks.
+  physical workdir, git HEAD and top-level path, tracked-change digest, all
+  applicable `AGENTS.md` path/content/existence upward from the current
+  directory and workdir, physical state root and runs path, and prompt digest.
+  Apply with a bound preview re-captures this after the final remote lookup and
+  before any run directory, manifest, prompt, or process is created; local
+  HEAD, file, prompt, or storage path changes (including symlink retargeting)
+  fail closed with `run start local binding mismatch` and make no writes or
+  exec. Capture opens regular instruction files nonblocking before
+  git/storage snapshots, rejects unmerged index entries, binds worktree and
+  staged index diffs against the captured commit with explicit
+  config-independent diff and Git configuration overrides, submodule ignoring
+  disabled, short submodule output, and structured dirty-submodule detection
+  including renamed records, and ends with a no-subprocess pass that reads
+  HEAD directly from git files, rehashes the index and tracked worktree
+  contents, and revalidates storage and workdir identity so commits or edits
+  during the final git queries cannot return a stale binding. Verified
+  allocation/writes, manifest/log openings, prompt verification, and execution
+  use no-follow directory handles; the prompt is snapshotted to an unlinked
+  descriptor, the verified workdir handle supplies the child's working
+  directory and matching `-C` argument, and a Gira supervisor process holds
+  the verified result descriptor, acknowledges actual executor start with a
+  bounded timeout, and quarantines then verifies an empty reservation by
+  identity and size before unlinking so replacements or written results are
+  never removed. Verified executors resolve and preflight their executable
+  absolutely before allocation, drop inherited `GIT_*` variables, and
+  unsupported executor prerequisites fail verified `--exec` before writes.
+  Status, collection, receipt, and completion read results through verified
+  no-follow handles, and completion reconciles abandoned empty reservations.
+  Run completion rejects `.`/`..` run IDs, requires manifest directory and
+  content agreement, opens regular files nonblocking through no-follow
+  handles, atomically replaces the manifest without truncating hard links, and
+  accepts verified physical runs paths, current lexical paths, or legacy
+  lexical state-root paths whose symlinks still resolve to the selected state
+  root. The same capture/compare logic is exposed in `pkg/runbinding` for
+  external copy checks.
 
 Changed:
 

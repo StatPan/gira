@@ -250,6 +250,9 @@ func buildTicketHandoffLinkedPR(repo RepoRef, issueNumber int, runner CommandRun
 		}
 		return &TicketHandoffLinkedPR{Available: false, Ready: false, Status: "unavailable: linked PR binding is ambiguous or untrusted (" + source + ")", LookupIncomplete: true}
 	}
+	if status.PRNumber > 0 && (strings.TrimSpace(status.HeadSHA) == "" || strings.TrimSpace(status.Binding.BaseRef) == "" || strings.TrimSpace(status.BaseSHA) == "") {
+		return &TicketHandoffLinkedPR{Available: false, Ready: false, Status: "unavailable: linked PR revision metadata is incomplete (head SHA, base ref, and base SHA are required)", LookupIncomplete: true}
+	}
 	linked := &TicketHandoffLinkedPR{
 		Available:      status.PRNumber > 0,
 		Number:         status.PRNumber,

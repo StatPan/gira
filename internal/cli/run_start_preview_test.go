@@ -736,7 +736,7 @@ func TestRunStartFromPreviewRealHandoffBindingDriftIsRefused(t *testing.T) {
 	uniqueRunner := recordingCLIRunner{outputs: map[string][]byte{
 		issueKey:                             issueOut,
 		timelineKey:                          []byte(`[{"event":"cross-referenced","source":{"issue":{"number":99,"pull_request":{"url":"https://api.github.com/repos/StatPan/gira/pulls/99"}}}}]`),
-		"gh api repos/StatPan/gira/pulls/99": []byte(`{"number":99,"body":"Closes #1069","state":"open","html_url":"https://github.com/StatPan/gira/pull/99","head":{"ref":"issue-1069-x","sha":"abc99"},"base":{"ref":"main"}}`),
+		"gh api repos/StatPan/gira/pulls/99": []byte(`{"number":99,"body":"Closes #1069","state":"open","html_url":"https://github.com/StatPan/gira/pull/99","head":{"ref":"issue-1069-x","sha":"abc99"},"base":{"ref":"main","sha":"base000"}}`),
 		"gh api repos/StatPan/gira/pulls/99/reviews --paginate":                                                      []byte(`[{"state":"APPROVED","submitted_at":"2026-06-18T09:00:00Z"}]`),
 		"gh api repos/StatPan/gira/commits/abc99/check-runs -X GET -f per_page=100 -f filter=all --paginate --slurp": checksOut,
 		"gh api repos/StatPan/gira/commits/abc99/status -X GET -f per_page=100 --paginate --slurp":                   statusesOut,
@@ -764,8 +764,8 @@ func TestRunStartFromPreviewRealHandoffBindingDriftIsRefused(t *testing.T) {
 			{"event":"cross-referenced","source":{"issue":{"number":99,"pull_request":{"url":"https://api.github.com/repos/StatPan/gira/pulls/99"}}}},
 			{"event":"cross-referenced","source":{"issue":{"number":98,"pull_request":{"url":"https://api.github.com/repos/StatPan/gira/pulls/98"}}}}
 		]`),
-		"gh api repos/StatPan/gira/pulls/99": []byte(`{"number":99,"body":"Closes #1069","state":"closed","html_url":"https://github.com/StatPan/gira/pull/99","head":{"ref":"issue-1069-x","sha":"abc99"},"base":{"ref":"main"}}`),
-		"gh api repos/StatPan/gira/pulls/98": []byte(`{"number":98,"body":"Closes #1069","state":"closed","html_url":"https://github.com/StatPan/gira/pull/98","head":{"ref":"issue-1069-y","sha":"abc98"},"base":{"ref":"main"}}`),
+		"gh api repos/StatPan/gira/pulls/99": []byte(`{"number":99,"body":"Closes #1069","state":"closed","html_url":"https://github.com/StatPan/gira/pull/99","head":{"ref":"issue-1069-x","sha":"abc99"},"base":{"ref":"main","sha":"base000"}}`),
+		"gh api repos/StatPan/gira/pulls/98": []byte(`{"number":98,"body":"Closes #1069","state":"closed","html_url":"https://github.com/StatPan/gira/pull/98","head":{"ref":"issue-1069-y","sha":"abc98"},"base":{"ref":"main","sha":"base000"}}`),
 	}}
 	devCommandRunner = ambiguousRunner
 	code, _, stderr = runStartPreviewTest(t, "run", "start", "1069", "--repo", "StatPan/gira", "--role", "reviewer",
@@ -790,7 +790,7 @@ func TestRunStartFromPreviewRealHandoffBindingDriftIsRefused(t *testing.T) {
 				{"event":"cross-referenced","source":{"issue":{"number":99,"html_url":"https://github.com/Other/repo/pull/99","pull_request":{"url":"https://api.github.com/repos/Other/repo/pulls/99","html_url":"https://github.com/Other/repo/pull/99"}}}},
 				{"event":"cross-referenced","source":{"issue":{"number":50,"html_url":"https://github.com/StatPan/gira/pull/50","pull_request":{"url":"https://api.github.com/repos/StatPan/gira/pulls/50","html_url":"https://github.com/StatPan/gira/pull/50"}}}}
 			]`),
-			"gh api repos/StatPan/gira/pulls/50":                                                                         []byte(`{"number":50,"body":"Closes #1069","state":"open","html_url":"https://github.com/StatPan/gira/pull/50","head":{"ref":"issue-1069-local","sha":"abc50"},"base":{"ref":"main"}}`),
+			"gh api repos/StatPan/gira/pulls/50":                                                                         []byte(`{"number":50,"body":"Closes #1069","state":"open","html_url":"https://github.com/StatPan/gira/pull/50","head":{"ref":"issue-1069-local","sha":"abc50"},"base":{"ref":"main","sha":"base000"}}`),
 			"gh api repos/StatPan/gira/pulls/50/reviews --paginate":                                                      []byte(`[{"state":"APPROVED","submitted_at":"2026-06-18T09:00:00Z"}]`),
 			"gh api repos/StatPan/gira/commits/abc50/check-runs -X GET -f per_page=100 -f filter=all --paginate --slurp": checksOut,
 			"gh api repos/StatPan/gira/commits/abc50/status -X GET -f per_page=100 --paginate --slurp":                   statusesOut,
@@ -824,5 +824,78 @@ func TestRunStartFromPreviewRealHandoffBindingDriftIsRefused(t *testing.T) {
 	}
 	if len(execCalls) != 1 || execCalls[0].PullRequest != 50 || execCalls[0].HeadSHA != "abc50" {
 		t.Fatalf("pinned apply did not execute the local binding: %+v", execCalls)
+	}
+}
+
+func TestRunStartFromPreviewIncompleteFallbackThenGraphQLMatchRefuses(t *testing.T) {
+	restoreRunner := devCommandRunner
+	restoreExec := startRunProcess
+	t.Cleanup(func() {
+		devCommandRunner = restoreRunner
+		startRunProcess = restoreExec
+	})
+	var execCalls []gira.RunManifest
+	startRunProcess = func(manifest gira.RunManifest) (int, error) {
+		execCalls = append(execCalls, manifest)
+		return 4242, nil
+	}
+
+	issueKey := "gh api repos/StatPan/gira/issues/1069"
+	timelineKey := "gh api repos/StatPan/gira/issues/1069/timeline --paginate"
+	pullsKey := "gh api repos/StatPan/gira/pulls -X GET -f state=all -f sort=updated -f direction=desc -f per_page=100"
+	graphQLKey := "gh pr list --repo StatPan/gira --state all --search repo:StatPan/gira is:pr 1069 --json number,title,body,state,url,author,reviewDecision,isDraft,mergeStateStatus,statusCheckRollup,headRefName,baseRefName,headRefOid,baseRefOid --limit 20"
+	issueOut := []byte(`{"number":1069,"title":"ticket","state":"open","body":"## Goal\nx\n","labels":[]}`)
+	checksOut := []byte(`{"check_runs":[{"name":"test","status":"completed","conclusion":"success"}]}`)
+	statusesOut := []byte(`{"statuses":[]}`)
+
+	// Preview a unique trusted PR through the timeline path.
+	t.Setenv("GIRA_DEV_PR_GRAPHQL_FALLBACK", "")
+	stateRoot := t.TempDir()
+	workDir := t.TempDir()
+	devCommandRunner = recordingCLIRunner{outputs: map[string][]byte{
+		issueKey:                             issueOut,
+		timelineKey:                          []byte(`[{"event":"cross-referenced","source":{"issue":{"number":99,"pull_request":{"url":"https://api.github.com/repos/StatPan/gira/pulls/99"}}}}]`),
+		"gh api repos/StatPan/gira/pulls/99": []byte(`{"number":99,"body":"Closes #1069","state":"open","html_url":"https://github.com/StatPan/gira/pull/99","head":{"ref":"issue-1069-x","sha":"abc99"},"base":{"ref":"main","sha":"base99"}}`),
+		"gh api repos/StatPan/gira/pulls/99/reviews --paginate":                                                      []byte(`[{"state":"APPROVED","submitted_at":"2026-06-18T09:00:00Z"}]`),
+		"gh api repos/StatPan/gira/commits/abc99/check-runs -X GET -f per_page=100 -f filter=all --paginate --slurp": checksOut,
+		"gh api repos/StatPan/gira/commits/abc99/status -X GET -f per_page=100 --paginate --slurp":                   statusesOut,
+	}}
+	code, previewOut, stderr := runStartPreviewTest(t, "run", "start", "1069", "--repo", "StatPan/gira", "--role", "reviewer",
+		"--state-root", stateRoot, "--workdir", workDir, "--dry-run", "--json")
+	if code != 0 {
+		t.Fatalf("preview exit=%d stderr=%s", code, stderr)
+	}
+	previewPath := writeRunStartPreviewFile(t, previewOut)
+
+	// Both REST paths fail; GraphQL returns a full 20-result page containing the
+	// same PR as the only visible closing match. The bounded page cannot prove
+	// uniqueness, so pinned apply must refuse.
+	t.Setenv("GIRA_DEV_PR_GRAPHQL_FALLBACK", "1")
+	items := make([]string, 0, 20)
+	items = append(items, `{"number":99,"title":"x","body":"Closes #1069","state":"OPEN","url":"https://github.com/StatPan/gira/pull/99","reviewDecision":"APPROVED","isDraft":false,"mergeStateStatus":"CLEAN","headRefName":"issue-1069-x","baseRefName":"main","headRefOid":"abc99","baseRefOid":"base99","statusCheckRollup":[]}`)
+	for i := 0; i < 19; i++ {
+		items = append(items, fmt.Sprintf(`{"number":%d,"title":"other","body":"relates to work","state":"OPEN","url":"https://github.com/StatPan/gira/pull/%d","reviewDecision":"","isDraft":false,"mergeStateStatus":"CLEAN","headRefName":"other-%d","baseRefName":"main","headRefOid":"other%d","baseRefOid":"base","statusCheckRollup":[]}`, 200+i, 200+i, i, i))
+	}
+	devCommandRunner = recordingCLIRunner{
+		outputs: map[string][]byte{
+			issueKey:   issueOut,
+			graphQLKey: []byte(`[` + strings.Join(items, ",") + `]`),
+		},
+		errs: map[string]error{
+			timelineKey: fmt.Errorf("timeline unavailable"),
+			pullsKey:    fmt.Errorf("list unavailable"),
+		},
+	}
+	applyRoot := t.TempDir()
+	code, _, stderr = runStartPreviewTest(t, "run", "start", "1069", "--repo", "StatPan/gira", "--role", "reviewer",
+		"--state-root", applyRoot, "--workdir", workDir, "--from-preview", previewPath, "--apply", "--exec", "--json")
+	if code == 0 || !strings.Contains(stderr, "live PR lookup unavailable") {
+		t.Fatalf("bounded GraphQL match after REST failure must refuse: code=%d stderr=%s", code, stderr)
+	}
+	if len(execCalls) != 0 {
+		t.Fatalf("exec calls = %d, want 0", len(execCalls))
+	}
+	if _, err := os.Stat(filepath.Join(applyRoot, "runs")); !os.IsNotExist(err) {
+		t.Fatalf("refusal created run state, stat err=%v", err)
 	}
 }

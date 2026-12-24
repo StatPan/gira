@@ -282,7 +282,9 @@ func DevPRStatus(repo RepoRef, issueNumber int, runner CommandRunner) (DevPRStat
 		if err != nil {
 			return DevPRStatusResult{}, err
 		}
-		if incomplete && status.PRNumber == 0 && containsString(status.Blockers, "missing_linked_pr") {
+		if incomplete {
+			// A bounded GraphQL search cannot establish completeness after the
+			// REST discovery path failed, even when it returns a match.
 			status.LookupIncomplete = true
 		}
 		return finalizeDevPRStatus(repo, status, runner), nil

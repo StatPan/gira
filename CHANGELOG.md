@@ -20,8 +20,9 @@ Added:
   failed candidate detail), and `run start` fails closed instead of treating
   that as a missing PR, so an outage cannot produce or satisfy a zero-PR
   preview. Ambiguous or untrusted PR bindings are likewise reported as
-  unavailable, and timeline cross-references from other repositories are no
-  longer fetched as local pull requests.
+  unavailable, a positive binding requires head SHA, base ref, and base SHA,
+  and timeline cross-references from other repositories are no longer fetched
+  as local pull requests.
 
 Changed:
 

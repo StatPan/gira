@@ -129,7 +129,7 @@ func TestDevPRStatusRESTFallbackMatchIsStillIncomplete(t *testing.T) {
 			"state":"open",
 			"html_url":"https://github.com/StatPan/gira/pull/99",
 			"head":{"ref":"issue-60-rest-fallback","sha":"abc123"},
-			"base":{"ref":"main"}
+			"base":{"ref":"main","sha":"base60"}
 		}`),
 		"gh api repos/StatPan/gira/pulls/99/reviews --paginate":                                                       []byte(`[{"state":"APPROVED","submitted_at":"2026-06-18T09:00:00Z"}]`),
 		"gh api repos/StatPan/gira/commits/abc123/check-runs -X GET -f per_page=100 -f filter=all --paginate --slurp": []byte(`{"check_runs":[{"name":"test","status":"completed","conclusion":"success"}]}`),
@@ -190,7 +190,7 @@ func TestDevPRStatusFiltersForeignTimelinePullReferences(t *testing.T) {
 				"state":"open",
 				"html_url":"https://github.com/StatPan/gira/pull/50",
 				"head":{"ref":"issue-60-local","sha":"abc123"},
-				"base":{"ref":"main"}
+				"base":{"ref":"main","sha":"base60"}
 			}`),
 			"gh api repos/StatPan/gira/pulls/50/reviews --paginate":                                                       []byte(`[{"state":"APPROVED","submitted_at":"2026-06-18T09:00:00Z"}]`),
 			"gh api repos/StatPan/gira/commits/abc123/check-runs -X GET -f per_page=100 -f filter=all --paginate --slurp": []byte(`{"check_runs":[{"name":"test","status":"completed","conclusion":"success"}]}`),
@@ -218,7 +218,7 @@ func TestDevPRStatusFiltersForeignTimelinePullReferences(t *testing.T) {
 func TestBuildTicketHandoffLinkedPRRefusesAmbiguousBinding(t *testing.T) {
 	repo := RepoRef{Owner: "StatPan", Name: "gira"}
 	prDetail := func(number int) []byte {
-		return []byte(fmt.Sprintf(`{"number":%d,"body":"Closes #60","state":"closed","html_url":"https://github.com/StatPan/gira/pull/%d","head":{"ref":"issue-60-x","sha":"abc%d"},"base":{"ref":"main"}}`, number, number, number))
+		return []byte(fmt.Sprintf(`{"number":%d,"body":"Closes #60","state":"closed","html_url":"https://github.com/StatPan/gira/pull/%d","head":{"ref":"issue-60-x","sha":"abc%d"},"base":{"ref":"main","sha":"base60"}}`, number, number, number))
 	}
 	// Unique open PR 99 is a trusted binding first.
 	uniqueRunner := devPRRunner{
@@ -226,7 +226,7 @@ func TestBuildTicketHandoffLinkedPRRefusesAmbiguousBinding(t *testing.T) {
 			"gh api repos/StatPan/gira/issues/60/timeline --paginate": []byte(`[
 				{"event":"cross-referenced","source":{"issue":{"number":99,"pull_request":{"url":"https://api.github.com/repos/StatPan/gira/pulls/99"}}}}
 			]`),
-			"gh api repos/StatPan/gira/pulls/99":                                                                         []byte(`{"number":99,"body":"Closes #60","state":"open","html_url":"https://github.com/StatPan/gira/pull/99","head":{"ref":"issue-60-x","sha":"abc99"},"base":{"ref":"main"}}`),
+			"gh api repos/StatPan/gira/pulls/99":                                                                         []byte(`{"number":99,"body":"Closes #60","state":"open","html_url":"https://github.com/StatPan/gira/pull/99","head":{"ref":"issue-60-x","sha":"abc99"},"base":{"ref":"main","sha":"base60"}}`),
 			"gh api repos/StatPan/gira/pulls/99/reviews --paginate":                                                      []byte(`[{"state":"APPROVED","submitted_at":"2026-06-18T09:00:00Z"}]`),
 			"gh api repos/StatPan/gira/commits/abc99/check-runs -X GET -f per_page=100 -f filter=all --paginate --slurp": []byte(`{"check_runs":[{"name":"test","status":"completed","conclusion":"success"}]}`),
 			"gh api repos/StatPan/gira/commits/abc99/status -X GET -f per_page=100 --paginate --slurp":                   []byte(`{"statuses":[]}`),
@@ -258,5 +258,36 @@ func TestBuildTicketHandoffLinkedPRRefusesAmbiguousBinding(t *testing.T) {
 	ambiguous := buildTicketHandoffLinkedPR(repo, 60, ambiguousRunner)
 	if ambiguous.Available || !ambiguous.LookupIncomplete || !strings.HasPrefix(ambiguous.Status, "unavailable:") {
 		t.Fatalf("ambiguous binding must not be available: %+v", ambiguous)
+	}
+}
+
+func TestBuildTicketHandoffLinkedPRRequiresRevisionMetadata(t *testing.T) {
+	repo := RepoRef{Owner: "StatPan", Name: "gira"}
+	cases := []struct {
+		name string
+		pr   string
+	}{
+		{name: "missing_base_sha", pr: `{"number":99,"body":"Closes #60","state":"open","html_url":"https://github.com/StatPan/gira/pull/99","head":{"ref":"issue-60-x","sha":"abc99"},"base":{"ref":"main"}}`},
+		{name: "missing_head_sha", pr: `{"number":99,"body":"Closes #60","state":"open","html_url":"https://github.com/StatPan/gira/pull/99","head":{"ref":"issue-60-x"},"base":{"ref":"main","sha":"base99"}}`},
+		{name: "missing_base_ref", pr: `{"number":99,"body":"Closes #60","state":"open","html_url":"https://github.com/StatPan/gira/pull/99","head":{"ref":"issue-60-x","sha":"abc99"},"base":{"sha":"base99"}}`},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			runner := devPRRunner{
+				outputs: map[string][]byte{
+					"gh api repos/StatPan/gira/issues/60/timeline --paginate": []byte(`[
+						{"event":"cross-referenced","source":{"issue":{"number":99,"pull_request":{"url":"https://api.github.com/repos/StatPan/gira/pulls/99"}}}}
+					]`),
+					"gh api repos/StatPan/gira/pulls/99": []byte(tc.pr),
+				},
+				errs: map[string]error{
+					"gh issue view 60 --repo StatPan/gira --json number,title,body": fmt.Errorf("issue view unavailable"),
+				},
+			}
+			linked := buildTicketHandoffLinkedPR(repo, 60, runner)
+			if linked.Available || !linked.LookupIncomplete || !strings.Contains(linked.Status, "revision metadata is incomplete") {
+				t.Fatalf("%s should refuse positive binding: %+v", tc.name, linked)
+			}
+		})
 	}
 }

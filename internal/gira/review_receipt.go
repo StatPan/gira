@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
-	"os"
 	"path/filepath"
 	"regexp"
 	"strconv"
@@ -102,7 +101,11 @@ func BuildReviewReceiptReport(input ReviewReceiptInput, status *DevPRStatusResul
 	if manifest == nil {
 		return ReviewReceiptReport{}, fmt.Errorf("reviewer run %q was not found for ticket #%d", runID, input.Ticket)
 	}
-	refreshed, _ := RefreshRunManifest(*manifest, time.Now().UTC())
+	defer func() { _ = manifest.CloseSelectedRun() }()
+	refreshed, err := refreshAndPersistSelectedRunManifest(*manifest, time.Now().UTC())
+	if err != nil {
+		return ReviewReceiptReport{}, err
+	}
 	manifest = &refreshed
 	ticket := input.Ticket
 	if ticket <= 0 {
@@ -127,7 +130,7 @@ func BuildReviewReceiptReport(input ReviewReceiptInput, status *DevPRStatusResul
 	if resultPath == "" {
 		resultPath = filepath.Join(filepath.Dir(manifest.ManifestPath), "result.md")
 	}
-	resultBytes, err := os.ReadFile(resultPath)
+	resultBytes, err := readRunResultBytes(*manifest)
 	if err != nil {
 		return ReviewReceiptReport{}, fmt.Errorf("read reviewer result: %w", err)
 	}

@@ -7199,8 +7199,15 @@ func TestRunStartStatusAndCollectUseLocalState(t *testing.T) {
 		t.Fatalf("status manifest = %+v, want %s", status.Manifest, start.Manifest.RunID)
 	}
 
-	if err := os.WriteFile(start.Manifest.ResultPath, []byte("collected\n"), 0o600); err != nil {
-		t.Fatalf("write result: %v", err)
+	if _, err := gira.BuildRunCompleteReport(gira.RunCompleteInput{
+		Repo:      gira.RepoRef{Owner: "StatPan", Name: "gira"},
+		Ticket:    688,
+		RunID:     start.Manifest.RunID,
+		StateRoot: stateRoot,
+		Result:    []byte("collected\n"),
+		Apply:     true,
+	}); err != nil {
+		t.Fatalf("complete run with result: %v", err)
 	}
 	var collectOut, collectErr bytes.Buffer
 	code = Run([]string{"run", "collect", "--id", start.Manifest.RunID, "--state-root", stateRoot}, &collectOut, &collectErr)
@@ -7209,6 +7216,38 @@ func TestRunStartStatusAndCollectUseLocalState(t *testing.T) {
 	}
 	if collectOut.String() != "collected\n" {
 		t.Fatalf("collect output = %q", collectOut.String())
+	}
+}
+
+func TestRunCollectRejectsRunningOrdinaryPartialResult(t *testing.T) {
+	stateRoot := t.TempDir()
+	start, err := gira.BuildRunStartReport(gira.RunStartInput{
+		Repo:      gira.RepoRef{Owner: "StatPan", Name: "gira"},
+		Ticket:    689,
+		Role:      "reviewer",
+		RunID:     "running-partial-collect",
+		StateRoot: stateRoot,
+		WorkDir:   t.TempDir(),
+		Apply:     true,
+		Exec:      true,
+		PID:       os.Getpid(),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(start.Manifest.ResultPath, []byte("partial output\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var stdout, stderr bytes.Buffer
+	code := Run([]string{"run", "collect", "--id", start.Manifest.RunID, "--state-root", stateRoot}, &stdout, &stderr)
+	if code == 0 {
+		t.Fatalf("running ordinary partial result was collected: %q", stdout.String())
+	}
+	if !strings.Contains(stderr.String(), "completed") {
+		t.Fatalf("collect refusal stderr = %q, want completed-status requirement", stderr.String())
+	}
+	if strings.Contains(stdout.String(), "partial output") {
+		t.Fatalf("collect leaked partial output: %q", stdout.String())
 	}
 }
 

@@ -1,0 +1,686 @@
+package gira
+
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"time"
+)
+
+const (
+	runResultSealName          = ".gira-result-seal.json"
+	runResultSealSchemaVersion = "gira-run-result-seal/v2"
+)
+
+type runResultSeal struct {
+	SchemaVersion string `json:"schema_version"`
+	Identity      string `json:"identity"`
+	Size          int64  `json:"size"`
+	SHA256        string `json:"sha256"`
+	ExitCode      int    `json:"exit_code"`
+}
+
+func readRunResultSeal(dir *anchoredDir) (*runResultSeal, error) {
+	if dir == nil {
+		return nil, fmt.Errorf("verified run directory handle is missing")
+	}
+	file, err := dir.openRead(runResultSealName)
+	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) || os.IsNotExist(err) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	data, readErr := io.ReadAll(file)
+	closeErr := file.Close()
+	if readErr != nil {
+		return nil, readErr
+	}
+	if closeErr != nil {
+		return nil, closeErr
+	}
+	var seal runResultSeal
+	if err := json.Unmarshal(data, &seal); err != nil {
+		return nil, fmt.Errorf("decode supervisor result seal: %w", err)
+	}
+	if seal.SchemaVersion != runResultSealSchemaVersion || seal.Identity == "" || seal.Size < 0 || len(seal.SHA256) != 64 || seal.ExitCode < 0 {
+		return nil, fmt.Errorf("supervisor result seal is invalid")
+	}
+	return &seal, nil
+}
+
+func verifyRunResultSeal(seal *runResultSeal, identity string, size int64, digest string) error {
+	if seal == nil {
+		return nil
+	}
+	if seal.Identity != identity {
+		return fmt.Errorf("verified run result identity does not match supervisor seal")
+	}
+	if seal.Size != size {
+		return fmt.Errorf("verified run result size does not match supervisor seal")
+	}
+	if seal.SHA256 != digest {
+		return fmt.Errorf("verified run result content does not match supervisor seal")
+	}
+	return nil
+}
+
+// runStorageAnchor pins writes for a verified run to the physical run
+// directory handle obtained during allocation. Operations on the directory are
+// component-relative and do not follow symlinks, so replacing the runs or run
+// directory pathname after verification cannot redirect private writes.
+type runStorageAnchor struct {
+	dir            *anchoredDir
+	workDir        *anchoredDir
+	path           string
+	promptSHA256   string
+	resultIdentity string
+}
+
+func (a *runStorageAnchor) Close() error {
+	if a == nil {
+		return nil
+	}
+	var firstErr error
+	if a.dir != nil {
+		if err := a.dir.close(); err != nil {
+			firstErr = err
+		}
+		a.dir = nil
+	}
+	if a.workDir != nil {
+		if err := a.workDir.close(); err != nil && firstErr == nil {
+			firstErr = err
+		}
+		a.workDir = nil
+	}
+	return firstErr
+}
+
+func (a *runStorageAnchor) verifyPath() error {
+	if a == nil || a.dir == nil {
+		return fmt.Errorf("verified run storage is closed")
+	}
+	return verifyAnchoredDirPath(a.dir, a.path)
+}
+
+func verifyAnchoredDirPath(dir *anchoredDir, path string) error {
+	if dir == nil {
+		return fmt.Errorf("verified directory handle is missing")
+	}
+	current, err := openVerifiedExistingDirPath(path)
+	if err != nil {
+		return fmt.Errorf("directory %q is no longer available: %w", path, err)
+	}
+	defer current.close()
+	pinnedInfo, err := dir.identityInfo()
+	if err != nil {
+		return fmt.Errorf("inspect verified directory handle for %q: %w", path, err)
+	}
+	currentInfo, err := current.identityInfo()
+	if err != nil {
+		return fmt.Errorf("inspect directory %q: %w", path, err)
+	}
+	if !os.SameFile(pinnedInfo, currentInfo) {
+		return fmt.Errorf("directory %q changed after verification", path)
+	}
+	return nil
+}
+
+// VerifyRunStoragePath verifies that a verified manifest's recorded run
+// directory pathname still names the held run-directory handle.
+func VerifyRunStoragePath(manifest RunManifest) error {
+	if manifest.storage == nil || manifest.storage.dir == nil {
+		return nil
+	}
+	return manifest.storage.verifyPath()
+}
+
+func (a *runStorageAnchor) writeFileExclusive(name string, data []byte) error {
+	if a == nil || a.dir == nil {
+		return fmt.Errorf("verified run storage is closed")
+	}
+	return a.dir.writeFile(name, data, true)
+}
+
+func (a *runStorageAnchor) writeManifest(manifestPath string, data []byte) error {
+	if a == nil || a.dir == nil {
+		return fmt.Errorf("verified run storage is closed")
+	}
+	expected := filepath.Join(a.path, "manifest.json")
+	if manifestPath != expected {
+		return fmt.Errorf("anchored manifest path %q does not match %q", manifestPath, expected)
+	}
+	return a.dir.writeFileAtomic("manifest.json", data)
+}
+
+func openVerifiedStorageDirs(stateRoot, runsDir string) (*anchoredDir, error) {
+	if !filepath.IsAbs(stateRoot) || !filepath.IsAbs(runsDir) {
+		return nil, fmt.Errorf("verified storage paths must be absolute (state_root=%q runs_dir=%q)", stateRoot, runsDir)
+	}
+	stateHandle, err := openVerifiedDirPath(stateRoot)
+	if err != nil {
+		return nil, err
+	}
+	if err := stateHandle.close(); err != nil {
+		return nil, fmt.Errorf("close verified state root: %w", err)
+	}
+	runsHandle, err := openVerifiedDirPath(runsDir)
+	if err != nil {
+		return nil, err
+	}
+	return runsHandle, nil
+}
+
+func ensureVerifiedStorageDirs(stateRoot, runsDir string) error {
+	handle, err := openVerifiedStorageDirs(stateRoot, runsDir)
+	if err != nil {
+		return err
+	}
+	return handle.close()
+}
+
+func allocateRunIDAnchored(runsDir *anchoredDir, initialRunID string, repo RepoRef, ticket int, now time.Time, customRunID bool) (string, *anchoredDir, error) {
+	runID := initialRunID
+	for attempt := 0; attempt < 5; attempt++ {
+		if err := runsDir.mkdir(runID); err == nil {
+			runDir, err := runsDir.openSubdir(runID)
+			if err != nil {
+				return "", nil, fmt.Errorf("open run directory: %w", err)
+			}
+			return runID, runDir, nil
+		} else if !os.IsExist(err) {
+			return "", nil, fmt.Errorf("create run directory: %w", err)
+		}
+		if customRunID {
+			return "", nil, fmt.Errorf("run id %q already exists", runID)
+		}
+		runID = generateRunID(now, repo, ticket)
+	}
+	return "", nil, fmt.Errorf("could not allocate unique run id")
+}
+
+// VerifiedResultFDToken and VerifiedWorkDirFDToken are replaced by the
+// supervisor process with per-process /proc descriptor paths for the verified
+// result inode and verified working directory.
+const (
+	VerifiedResultFDToken  = "__GIRA_VERIFIED_RESULT_FD__"
+	VerifiedWorkDirFDToken = "__GIRA_VERIFIED_WORKDIR_FD__"
+)
+
+type PreparedExecutor struct {
+	Executable  string
+	Args        []string
+	InitialDir  string
+	ExtraFiles  []*os.File
+	ackRead     *os.File
+	parentFiles []*os.File
+	resultInfo  os.FileInfo
+	dir         *anchoredDir
+	keepResult  *os.File
+}
+
+// ResolveRunExecutorExecutable resolves an executor command name through
+// exec.LookPath to an absolute regular executable path.
+func ResolveRunExecutorExecutable(name string) (string, error) {
+	resolved, err := exec.LookPath(name)
+	if err != nil {
+		return "", fmt.Errorf("resolve executor executable %q: %w", name, err)
+	}
+	if !filepath.IsAbs(resolved) {
+		absolute, absErr := filepath.Abs(resolved)
+		if absErr != nil {
+			return "", fmt.Errorf("resolve executor executable %q: %w", name, absErr)
+		}
+		resolved = absolute
+	}
+	info, err := os.Stat(resolved)
+	if err != nil {
+		return "", fmt.Errorf("inspect executor executable %q: %w", resolved, err)
+	}
+	if !info.Mode().IsRegular() {
+		return "", fmt.Errorf("executor executable %q is not a regular file", resolved)
+	}
+	return resolved, nil
+}
+
+// PrepareRunExecutor prepares an executor launch. For a verified run it
+// creates the result reservation exclusively, starts a small supervisor
+// process that keeps the result descriptor open while launching the resolved
+// executable, and reports startup success or failure synchronously.
+func PrepareRunExecutor(manifest RunManifest, command []string) (*PreparedExecutor, error) {
+	if len(command) == 0 {
+		return nil, fmt.Errorf("run command is empty")
+	}
+	if manifest.storage == nil {
+		return &PreparedExecutor{Executable: command[0], Args: append([]string(nil), command[1:]...)}, nil
+	}
+	if manifest.storage.dir == nil {
+		return nil, fmt.Errorf("verified run storage is closed")
+	}
+	expected := filepath.Join(manifest.storage.path, "result.md")
+	if manifest.ResultPath != expected {
+		return nil, fmt.Errorf("verified result path %q does not match %q", manifest.ResultPath, expected)
+	}
+	referencesResult := false
+	for _, arg := range command {
+		if arg == manifest.ResultPath {
+			referencesResult = true
+			break
+		}
+	}
+	if !referencesResult {
+		return nil, fmt.Errorf("verified run command does not reference result path %q", manifest.ResultPath)
+	}
+	if !verifiedExecutorBindingSupported() {
+		return nil, fmt.Errorf("verified run execution is not supported on this platform")
+	}
+	hasWorkDir := strings.TrimSpace(manifest.WorkDir) != ""
+	if hasWorkDir && manifest.storage.workDir == nil {
+		return nil, fmt.Errorf("verified work directory handle is missing")
+	}
+	if hasWorkDir {
+		resolvedWorkDir, resolveErr := ResolveRunWorkDir(manifest.WorkDir)
+		if resolveErr != nil {
+			return nil, fmt.Errorf("verify run workdir: %w", resolveErr)
+		}
+		if resolvedWorkDir != manifest.WorkDir {
+			return nil, fmt.Errorf("run workdir changed from %q to %q after local verification", manifest.WorkDir, resolvedWorkDir)
+		}
+		expectedInfo, infoErr := manifest.storage.workDir.identityInfo()
+		if infoErr != nil {
+			return nil, fmt.Errorf("inspect verified workdir handle: %w", infoErr)
+		}
+		currentInfo, statErr := os.Stat(resolvedWorkDir)
+		if statErr != nil {
+			return nil, fmt.Errorf("verify run workdir: %w", statErr)
+		}
+		if !currentInfo.IsDir() || !os.SameFile(expectedInfo, currentInfo) {
+			return nil, fmt.Errorf("run workdir %q no longer matches the verified directory", manifest.WorkDir)
+		}
+	}
+	resolvedExecutable, err := ResolveRunExecutorExecutable(command[0])
+	if err != nil {
+		return nil, err
+	}
+	supervisorExecutable, err := os.Executable()
+	if err != nil {
+		return nil, fmt.Errorf("resolve gira executable for verified executor supervisor: %w", err)
+	}
+	if !filepath.IsAbs(supervisorExecutable) {
+		absolute, absErr := filepath.Abs(supervisorExecutable)
+		if absErr != nil {
+			return nil, fmt.Errorf("resolve gira executable for verified executor supervisor: %w", absErr)
+		}
+		supervisorExecutable = absolute
+	}
+	var workDirClone *os.File
+	initialDir := ""
+	if hasWorkDir {
+		workDirClone, err = manifest.storage.workDir.cloneHandle()
+		if err != nil {
+			return nil, fmt.Errorf("clone verified workdir handle: %w", err)
+		}
+		initialDir = procInitialDirPath(manifest.storage.workDir)
+	}
+	resultFile, err := manifest.storage.dir.createExclusive("result.md")
+	if err != nil {
+		if workDirClone != nil {
+			_ = workDirClone.Close()
+		}
+		return nil, fmt.Errorf("create anchored run result: %w", err)
+	}
+	resultInfo, err := resultFile.Stat()
+	if err != nil {
+		_ = resultFile.Close()
+		if workDirClone != nil {
+			_ = workDirClone.Close()
+		}
+		_ = manifest.storage.dir.removeIfMatches("result.md", resultInfo)
+		return nil, fmt.Errorf("inspect anchored run result: %w", err)
+	}
+	manifest.storage.resultIdentity = fileSystemIdentity(resultFile, resultInfo)
+	dirClone, err := manifest.storage.dir.cloneHandle()
+	if err != nil {
+		_ = resultFile.Close()
+		if workDirClone != nil {
+			_ = workDirClone.Close()
+		}
+		_ = manifest.storage.dir.removeIfMatches("result.md", resultInfo)
+		return nil, fmt.Errorf("clone verified directory handle: %w", err)
+	}
+	ackRead, ackWrite, err := os.Pipe()
+	if err != nil {
+		_ = resultFile.Close()
+		_ = dirClone.Close()
+		if workDirClone != nil {
+			_ = workDirClone.Close()
+		}
+		_ = manifest.storage.dir.removeIfMatches("result.md", resultInfo)
+		return nil, fmt.Errorf("create executor launch acknowledgement pipe: %w", err)
+	}
+	resolvedCommand := make([]string, len(command))
+	for i, arg := range command {
+		switch {
+		case i == 0:
+			resolvedCommand[i] = resolvedExecutable
+		case arg == manifest.ResultPath:
+			resolvedCommand[i] = VerifiedResultFDToken
+		case hasWorkDir && arg == manifest.WorkDir:
+			resolvedCommand[i] = VerifiedWorkDirFDToken
+		default:
+			resolvedCommand[i] = arg
+		}
+	}
+	supervisorArgs := []string{"__verified-run-supervisor"}
+	if hasWorkDir {
+		supervisorArgs = append(supervisorArgs, "--workdir-fd=6", "--workdir-check="+manifest.WorkDir)
+	}
+	supervisorArgs = append(supervisorArgs, resolvedCommand...)
+	extraFiles := []*os.File{resultFile, ackWrite, dirClone}
+	parentFiles := []*os.File{resultFile, ackWrite, dirClone}
+	if workDirClone != nil {
+		extraFiles = append(extraFiles, workDirClone)
+		parentFiles = append(parentFiles, workDirClone)
+	}
+	return &PreparedExecutor{
+		Executable:  supervisorExecutable,
+		Args:        supervisorArgs,
+		InitialDir:  initialDir,
+		ExtraFiles:  extraFiles,
+		ackRead:     ackRead,
+		parentFiles: parentFiles,
+		resultInfo:  resultInfo,
+		dir:         manifest.storage.dir,
+		keepResult:  resultFile,
+	}, nil
+}
+
+// CloseParent closes the parent copies of the descriptors passed to the
+// executor supervisor except the result descriptor. Keeping the result
+// descriptor open until launch is acknowledged or aborted prevents the
+// reserved inode from being recycled before ownership is checked.
+func (p *PreparedExecutor) CloseParent() {
+	if p == nil {
+		return
+	}
+	for _, file := range p.parentFiles {
+		if file == nil || file == p.keepResult {
+			continue
+		}
+		_ = file.Close()
+	}
+	p.parentFiles = p.parentFiles[:0]
+	p.parentFiles = nil
+}
+
+// ReleaseResult closes the parent copy of the reserved result descriptor
+// after the supervisor has acknowledged launching the executor.
+func (p *PreparedExecutor) ReleaseResult() {
+	if p == nil || p.keepResult == nil {
+		return
+	}
+	_ = p.keepResult.Close()
+	p.keepResult = nil
+}
+
+// Abort releases the result reservation if startup fails. The reserved
+// descriptor remains open until after the ownership-checked removal, so its
+// inode cannot be recycled into a replacement file during the check.
+func (p *PreparedExecutor) Abort() error {
+	if p == nil {
+		return nil
+	}
+	if p.ackRead != nil {
+		_ = p.ackRead.Close()
+		p.ackRead = nil
+	}
+	p.CloseParent()
+	var removeErr error
+	if p.dir != nil && p.resultInfo != nil {
+		removeErr = p.dir.removeIfMatches("result.md", p.resultInfo)
+	}
+	p.ReleaseResult()
+	return removeErr
+}
+
+// WaitStarted waits for the supervisor to confirm that the resolved executor
+// executable actually started.
+func (p *PreparedExecutor) WaitStarted() error {
+	if p == nil || p.ackRead == nil {
+		return nil
+	}
+	_ = p.ackRead.SetReadDeadline(time.Now().Add(30 * time.Second))
+	data, err := io.ReadAll(p.ackRead)
+	_ = p.ackRead.Close()
+	p.ackRead = nil
+	if err != nil {
+		return fmt.Errorf("wait for executor launch acknowledgement: %w", err)
+	}
+	message := string(data)
+	if message == "OK" {
+		return nil
+	}
+	if strings.HasPrefix(message, "ERR:") {
+		return fmt.Errorf("start executor: %s", strings.TrimPrefix(message, "ERR:"))
+	}
+	return fmt.Errorf("executor launch acknowledgement %q", message)
+}
+
+// RunVerifiedExecutorSupervisor is the hidden entry point that keeps the
+// verified result descriptor open while launching the executor and reports
+// the actual start result to the parent.
+func RunVerifiedExecutorSupervisor(args []string) int {
+	if len(args) == 0 {
+		return 2
+	}
+	markSupervisorFDsCloseOnExec()
+	ack := os.NewFile(4, "gira-executor-ack")
+	if ack == nil {
+		return 2
+	}
+	reportFailure := func(err error) int {
+		_, _ = fmt.Fprintf(ack, "ERR:%v", err)
+		_ = ack.Close()
+		return 1
+	}
+	hasWorkDir := false
+	workDirCheck := ""
+	if args[0] == "--workdir-fd=6" {
+		hasWorkDir = true
+		if len(args) < 2 || !strings.HasPrefix(args[1], "--workdir-check=") {
+			return reportFailure(fmt.Errorf("missing verified workdir check path"))
+		}
+		workDirCheck = strings.TrimPrefix(args[1], "--workdir-check=")
+		args = args[2:]
+	}
+	if len(args) == 0 {
+		return reportFailure(fmt.Errorf("missing executor command"))
+	}
+	resultPath := fmt.Sprintf("/proc/%d/fd/3", os.Getpid())
+	workDirPath := ""
+	var workDirFile *os.File
+	if hasWorkDir {
+		workDirFile = os.NewFile(6, "gira-verified-workdir")
+		if workDirFile == nil {
+			return reportFailure(fmt.Errorf("verified workdir descriptor is unavailable"))
+		}
+		defer workDirFile.Close()
+		handleInfo, err := workDirFile.Stat()
+		if err != nil {
+			return reportFailure(fmt.Errorf("inspect verified workdir descriptor: %w", err))
+		}
+		pathInfo, err := os.Stat(workDirCheck)
+		if err != nil {
+			return reportFailure(fmt.Errorf("verify run workdir: %w", err))
+		}
+		if !pathInfo.IsDir() || !os.SameFile(handleInfo, pathInfo) {
+			return reportFailure(fmt.Errorf("run workdir %q no longer matches the verified directory", workDirCheck))
+		}
+		workDirPath = fmt.Sprintf("/proc/%d/fd/6", os.Getpid())
+	}
+	resolved := make([]string, len(args))
+	for i, arg := range args {
+		switch arg {
+		case VerifiedResultFDToken:
+			resolved[i] = resultPath
+		case VerifiedWorkDirFDToken:
+			if !hasWorkDir {
+				return reportFailure(fmt.Errorf("verified workdir descriptor is unavailable"))
+			}
+			resolved[i] = workDirPath
+		default:
+			resolved[i] = arg
+		}
+	}
+	cmd := exec.Command(resolved[0], resolved[1:]...)
+	if hasWorkDir {
+		cmd.Dir = workDirPath
+	}
+	cmd.Stdin = os.Stdin
+	cmd.Stdout = os.Stdout
+	cmd.Stderr = os.Stderr
+	if err := cmd.Start(); err != nil {
+		return reportFailure(err)
+	}
+	if _, err := io.WriteString(ack, "OK"); err != nil {
+		_ = cmd.Process.Kill()
+		_ = cmd.Wait()
+		_ = ack.Close()
+		return 1
+	}
+	_ = ack.Close()
+	waitErr := cmd.Wait()
+	exitCode := supervisorResultExitCode(waitErr)
+	if err := cleanupVerifiedResultDescriptors(
+		os.NewFile(3, "gira-verified-result"),
+		os.NewFile(5, "gira-verified-run-dir"),
+		exitCode,
+	); err != nil {
+		_, _ = fmt.Fprintf(os.Stderr, "gira verified result cleanup: %v\n", err)
+	}
+	if exitCode == 0 {
+		return 0
+	}
+	if exitCode < 0 || exitCode > 255 {
+		return 1
+	}
+	return exitCode
+}
+
+func supervisorResultExitCode(waitErr error) int {
+	if waitErr == nil {
+		return 0
+	}
+	if exitErr, ok := waitErr.(*exec.ExitError); ok {
+		if code := exitErr.ExitCode(); code > 0 {
+			return code
+		}
+	}
+	return 1
+}
+
+// HasVerifiedRunStorage reports whether the manifest is backed by an
+// anchored verified run directory.
+func HasVerifiedRunStorage(manifest RunManifest) bool {
+	return manifest.storage != nil && manifest.storage.dir != nil
+}
+
+// VerifiedExecutorEnvironment applies the same repository-selection
+// environment policy as binding capture to a verified executor process, so
+// inherited GIT_* variables cannot point executor Git commands at a different
+// repository than the one that was verified.
+func VerifiedExecutorEnvironment() []string {
+	env := make([]string, 0, len(os.Environ())+2)
+	for _, entry := range os.Environ() {
+		key, _, _ := strings.Cut(entry, "=")
+		if strings.HasPrefix(strings.ToUpper(key), "GIT_") {
+			continue
+		}
+		env = append(env, entry)
+	}
+	return append(env, "GIT_OPTIONAL_LOCKS=0", "GIT_TERMINAL_PROMPT=0")
+}
+
+// OpenRunPromptFile opens the prompt through the verified run-directory handle
+// when the manifest carries one, falling back to the recorded path for runs
+// started without local binding verification.
+func OpenRunPromptFile(manifest RunManifest) (*os.File, error) {
+	if manifest.storage != nil {
+		file, err := manifest.storage.dir.openRead("prompt.json")
+		if err != nil {
+			return nil, err
+		}
+		data, readErr := io.ReadAll(file)
+		_ = file.Close()
+		if readErr != nil {
+			return nil, readErr
+		}
+		if manifest.storage.promptSHA256 != "" && sha256HexBytes(data) != manifest.storage.promptSHA256 {
+			return nil, fmt.Errorf("verified prompt file changed after capture")
+		}
+		return snapshotPromptBytes(data)
+	}
+	return os.Open(manifest.PromptPath)
+}
+
+func snapshotPromptBytes(data []byte) (*os.File, error) {
+	file, err := os.CreateTemp("", "gira-verified-prompt-*")
+	if err != nil {
+		return nil, fmt.Errorf("create verified prompt snapshot: %w", err)
+	}
+	name := file.Name()
+	cleanup := func() {
+		_ = file.Close()
+		_ = os.Remove(name)
+	}
+	if err := file.Chmod(0o600); err != nil {
+		cleanup()
+		return nil, fmt.Errorf("protect verified prompt snapshot: %w", err)
+	}
+	if _, err := file.Write(data); err != nil {
+		cleanup()
+		return nil, fmt.Errorf("write verified prompt snapshot: %w", err)
+	}
+	if _, err := file.Seek(0, io.SeekStart); err != nil {
+		cleanup()
+		return nil, fmt.Errorf("rewind verified prompt snapshot: %w", err)
+	}
+	// Remove the pathname so only the snapshot descriptor remains readable.
+	if err := os.Remove(name); err != nil {
+		cleanup()
+		return nil, fmt.Errorf("unlink verified prompt snapshot: %w", err)
+	}
+	return file, nil
+}
+
+func sha256HexBytes(data []byte) string {
+	sum := sha256.Sum256(data)
+	return hex.EncodeToString(sum[:])
+}
+
+// OpenRunEventLogFile opens the event log through the verified run-directory
+// handle when present.
+func OpenRunEventLogFile(manifest RunManifest) (*os.File, error) {
+	if manifest.storage != nil {
+		return manifest.storage.dir.createExclusive("events.jsonl")
+	}
+	return os.OpenFile(manifest.EventLogPath, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
+}
+
+// OpenRunStderrLogFile opens the stderr log through the verified run-directory
+// handle when present.
+func OpenRunStderrLogFile(manifest RunManifest) (*os.File, error) {
+	if manifest.storage != nil {
+		return manifest.storage.dir.createExclusive("stderr.log")
+	}
+	return os.OpenFile(manifest.StderrLogPath, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
+}

@@ -28,6 +28,109 @@ Added:
   at pin time, so a blocking or delayed preview source cannot pin a stale
   binding.
 
+- `gira run start --verify-local` adds an opt-in local binding to the preview:
+  physical workdir, git HEAD and top-level path, tracked-change digest, all
+  applicable `AGENTS.md` path/content/existence upward from the current
+  directory and workdir, physical state root and runs path, and prompt digest.
+  Apply with a bound preview re-captures this after the final remote lookup and
+  before any run directory, manifest, prompt, or process is created; local
+  HEAD, file, prompt, or storage path changes (including symlink retargeting)
+  fail closed with `run start local binding mismatch` and make no writes or
+  exec. Capture opens regular instruction files nonblocking before
+  git/storage snapshots, rejects unmerged index entries, binds worktree and
+  staged index diffs against the captured commit with explicit
+  config-independent diff and Git configuration overrides, submodule ignoring
+  disabled, short submodule output, and structured dirty-submodule detection
+  including renamed records, and ends with a no-subprocess pass that reads
+  HEAD directly from git files, rehashes the index, tracked worktree
+  contents, initialized submodule HEADs, and tracked metadata, and
+  revalidates storage and workdir identity so commits, submodule HEAD drift,
+  or edits during the final git queries cannot return a stale binding. The
+  persisted binding digest includes tracked worktree metadata (size, mode,
+  mtime and inode change) and initialized submodule HEADs without raw index
+  stat-cache bytes, from the same metadata scan used as the consistency
+  baseline, so metadata-only changes between preview and apply are rejected;
+  final pointer checks re-resolve the original workdir expression so a
+  retargeted workdir symlink fails closed. Verified
+  allocation/writes, manifest/log openings, prompt verification, and execution
+  use no-follow directory handles; the prompt is snapshotted to an unlinked
+  descriptor, the verified workdir handle supplies the child's working
+  directory and matching `-C` argument, and a Gira supervisor process holds
+  the verified result descriptor, acknowledges actual executor start with a
+  bounded timeout, and quarantines then verifies an empty reservation by
+  identity and size before unlinking so replacements or written results are
+  never removed. Verified executors resolve and preflight their executable
+  absolutely before allocation, drop inherited `GIT_*` variables, and
+  unsupported executor prerequisites fail verified `--exec` before writes.
+  Run selection enumerates entries through the pinned runs-directory handle,
+  verifies that pathname, retains the verified no-follow selected
+  run-directory handle, normalizes selected paths, and rejects path
+  replacement or inode reuse; status refresh, completion, receipts, and the
+  launcher transition serialize manifest updates with a directory lock. Verified executor manifests record result-file identity and result
+  consumers reject replaced paths; collection refuses empty reservations.
+  Completion consistently refuses existing result entries, syncs/closes the
+  result before publishing, checks the guard content digest before and after
+  revalidating the entry and repeats both immediately before manifest rename,
+  rechecks its pinned run-directory path after acquiring the lock, persists
+  result identity (handle-based on Unix and Windows) and result SHA-256 so
+  completed status, receipts, and collection reject replacement files,
+  same-inode rewrites, and legacy completions without identity, and on
+  rollback removes only an entry matching the created identity, size, and
+  digest so edited or replaced content is preserved and reported. A verified
+  supervisor seals nonempty results by identity, size, and SHA-256 after
+  executor exit so post-exit rewrites cannot become authoritative, and
+  refresh checks executor liveness before inspecting results so partial output
+  stays running while the executor lives. The `--exec` launcher transition now
+  verifies the allocated run-directory path against its held handle, takes the
+  run-directory lock, rereads the persisted manifest, refuses already-completed
+  runs before starting, recaptures the full local binding so changes made while
+  waiting for the lock prevent execution, and publishes the running PID and
+  result identity under that lock before releasing executor ownership;
+  publication failure kills the process group and aborts an empty reservation.
+  Receipt-first completion uses the same locked persist path before posting. Running manifests keep partial result output in running state
+  while the launcher PID is alive and record the final digest only after exit;
+  legacy lexical state-root symlink manifests reuse the pinned completion
+  directory handle during running refresh. Publication verifies the guard
+  digest before and after entry revalidation, rollback always verifies
+  identity, size, and content digest (preserving appended or rewritten results
+  even before guard establishment), and non-Unix transitions use a hidden
+  run-directory lock file with exclusive Windows LockFileEx locking. Run
+  metadata baseline is captured before the final direct tracked-content scan,
+  and run selection retains only the current best verified directory handle
+  while propagating descriptor exhaustion.
+  Run completion rejects `.`/`..` run IDs, requires manifest directory and
+  content agreement, opens regular files nonblocking through no-follow
+  handles, atomically replaces the manifest without truncating hard links, and
+  accepts verified physical runs paths, current lexical paths, or legacy
+  lexical state-root paths whose symlinks still resolve to the selected state
+  root. The same capture/compare logic is exposed in `pkg/runbinding` for
+  external copy checks. The launcher preserves the original workdir expression
+  so revalidation after acquiring the transition lock resolves that expression
+  again instead of trusting the already-resolved path. Verified launches mark
+  the running manifest so results written without the supervisor seal are
+  refused once the executor exits; refresh fills missing result identity and
+  digest for legacy completed manifests so receipts and status consumers pin
+  the established baseline, and receipt generation persists that refresh under
+  the run lock. Ordinary non-verified launches also take a run-directory lock,
+  reload the manifest, and refuse runs completed concurrently before starting,
+  and status refresh revalidates the selected run-directory handle and path
+  after acquiring the lock so a renamed or replaced directory fails closed.
+  Result inspection now requires a supervisor seal whenever the bytes actually
+  read are nonempty and refuses any size change during inspection, manual
+  `run complete` refuses a seal-required verified run instead of publishing a
+  manifest its readers reject, running manifests record a platform
+  process-instance identity so zombie processes or reused PIDs count as exited
+  instead of blocking finalized results, and Windows launchers create a job
+  object, assign the suspended executor before resuming it, fail launch if job
+  ownership cannot be established, and terminate that job on rollback. Verified
+  supervisor seals record the executor exit code so failed execution with
+  partial output is never promoted to completed or consumed by collection and
+  receipts; live status tolerates output growth until exit while finalized
+  output keeps strict size and seal checks; manual completion rejects stale or
+  malformed seals before writing and again before publication; collection
+  requires completed status; and ordinary manifests are replaced atomically
+  instead of truncated.
+
 Changed:
 
 - `finish_review_policy: recorded_only` requires a current-head recorded GO

@@ -1045,7 +1045,7 @@ Flags:
 const runHelp = `Local Codex run manifests and execution state.
 
 Usage:
-  gira run start [TICKET] --dry-run|--apply [--repo OWNER/REPO] [--role implementer] [--profile default] [--context TEXT|--context-file PATH|-] [--name NAME] [--state-root PATH] [--workdir PATH] [--from-preview FILE] [--exec] [--json]
+  gira run start [TICKET] --dry-run|--apply [--repo OWNER/REPO] [--role implementer] [--profile default] [--context TEXT|--context-file PATH|-] [--name NAME] [--state-root PATH] [--workdir PATH] [--from-preview FILE] [--verify-local] [--exec] [--json]
   gira run status --latest|--id RUN_ID [--ticket N] [--repo OWNER/REPO] [--state-root PATH] [--json]
   gira run collect --latest|--id RUN_ID [--ticket N] [--repo OWNER/REPO] [--state-root PATH] [--json]
   gira run complete --id RUN_ID --result-file PATH|- [--ticket N] [--repo OWNER/REPO] [--state-root PATH] --dry-run|--apply [--json]
@@ -1072,6 +1072,7 @@ Flags:
   --state-root path   Override private local Gira state root
   --workdir path      Codex working directory for start. Default: current directory
   --from-preview path Pin apply to the JSON emitted by run start --dry-run --json; refuse before writing or executing when any binding differs
+  --verify-local     Pin dry-run previews to local HEAD, tracked changes, AGENTS.md, prompt, and state storage paths and verify them again after the final lookup before any write or exec
   --exec             Start Codex in the background after writing the manifest
   --result-file path Read an externally executed run result from file, or "-" for stdin (run complete)
   --dry-run          Preview without writing local run files, or preview a receipt without posting it
@@ -4685,6 +4686,7 @@ func runRunStart(args []string, stdout io.Writer, stderr io.Writer) int {
 	stateRoot := fs.String("state-root", "", "Override private local Gira state root")
 	workDir := fs.String("workdir", "", "Codex working directory")
 	fromPreview := fs.String("from-preview", "", "Pin the run to a dry-run preview JSON file; apply refuses before writing or executing when any binding differs")
+	verifyLocal := fs.Bool("verify-local", false, "Verify local workdir HEAD, tracked changes, AGENTS.md, prompt, and state storage paths after the final lookup before any write or exec; dry-run records local_binding")
 	execRun := fs.Bool("exec", false, "Start Codex in the background after writing the manifest")
 	dryRun := fs.Bool("dry-run", false, "Preview without writing local run files")
 	apply := fs.Bool("apply", false, "Write private local run files")
@@ -4752,6 +4754,11 @@ func runRunStart(args []string, stdout io.Writer, stderr io.Writer) int {
 		_, _ = io.WriteString(stderr, runHelp)
 		return 2
 	}
+	if *verifyLocal && *apply && !fromPreviewSet {
+		fmt.Fprint(stderr, "--verify-local on --apply requires --from-preview\n\n")
+		_, _ = io.WriteString(stderr, runHelp)
+		return 2
+	}
 	if *workDir == "" {
 		wd, err := os.Getwd()
 		if err != nil {
@@ -4773,6 +4780,15 @@ func runRunStart(args []string, stdout io.Writer, stderr io.Writer) int {
 		if err != nil {
 			fmt.Fprintf(stderr, "invalid preview: %v\n", err)
 			return 1
+		}
+		if *verifyLocal && *apply && previewReport.LocalBinding == nil {
+			fmt.Fprint(stderr, "preview has no local_binding; re-run the preview with --verify-local\n")
+			return 1
+		}
+		if *apply && previewReport.LocalBinding != nil {
+			// A preview that carries local_binding cannot later be applied
+			// without enforcing it, even when the apply flag is omitted.
+			*verifyLocal = true
 		}
 	}
 	contextNotes, err := readRunStartContext(*contextNote, *contextFile, os.Stdin)
@@ -4804,19 +4820,25 @@ func runRunStart(args []string, stdout io.Writer, stderr io.Writer) int {
 	prompt = append(prompt, '\n')
 	promptSummary := gira.SummarizeTicketHandoffPrompt(handoff)
 	runInput := gira.RunStartInput{
-		Repo:          repo,
-		Ticket:        *ticket,
-		Role:          *role,
-		Profile:       *profile,
-		Name:          *name,
-		RunID:         *runID,
-		StateRoot:     *stateRoot,
-		WorkDir:       *workDir,
-		Prompt:        prompt,
-		DryRun:        *dryRun,
-		Apply:         *apply,
-		SafeSummary:   fmt.Sprintf("local Codex run for %s#%d role=%s", repo.FullName(), *ticket, strings.TrimSpace(*role)),
-		PromptSummary: &promptSummary,
+		Repo:              repo,
+		Ticket:            *ticket,
+		Role:              *role,
+		Profile:           *profile,
+		Name:              *name,
+		RunID:             *runID,
+		StateRoot:         *stateRoot,
+		WorkDir:           *workDir,
+		WorkDirExpression: *workDir,
+		Prompt:            prompt,
+		DryRun:            *dryRun,
+		Apply:             *apply,
+		ExecRequested:     *execRun,
+		VerifyLocal:       *verifyLocal,
+		SafeSummary:       fmt.Sprintf("local Codex run for %s#%d role=%s", repo.FullName(), *ticket, strings.TrimSpace(*role)),
+		PromptSummary:     &promptSummary,
+	}
+	if fromPreviewSet && previewReport.LocalBinding != nil {
+		runInput.ExpectedLocalBinding = previewReport.LocalBinding
 	}
 	if handoff.LinkedPR != nil && strings.HasPrefix(strings.TrimSpace(handoff.LinkedPR.Status), "unavailable:") {
 		fmt.Fprintf(stderr, "run start: live PR lookup unavailable (%s); refusing to prepare or execute a run without a verified PR binding\n", strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(handoff.LinkedPR.Status), "unavailable:")))
@@ -4848,24 +4870,64 @@ func runRunStart(args []string, stdout io.Writer, stderr io.Writer) int {
 		}
 		runInput.WorkDir = resolvedWorkDir
 	}
+	beforeRunStartBuild()
 	report, err := gira.BuildRunStartReport(runInput)
 	if err != nil {
 		fmt.Fprintf(stderr, "%v\n", err)
 		return 1
 	}
+	defer func() { _ = report.Manifest.CloseRunStorage() }()
 	if *execRun {
-		pid, err := startRunProcess(report.Manifest)
+		beforeRunStartTransitionLock()
+		unlockRun, err := gira.LockRunManifest(report.Manifest)
+		if err != nil {
+			fmt.Fprintf(stderr, "lock run manifest: %v\n", err)
+			return 1
+		}
+		unlocked := false
+		defer func() {
+			if !unlocked {
+				unlockRun()
+			}
+		}()
+		current, err := gira.ReloadLockedRunManifest(report.Manifest)
+		if err != nil {
+			fmt.Fprintf(stderr, "%v\n", err)
+			return 1
+		}
+		if strings.EqualFold(strings.TrimSpace(current.Status), "completed") {
+			fmt.Fprintf(stderr, "run start: run %s is already completed; refusing to execute or overwrite it\n", report.Manifest.RunID)
+			return 1
+		}
+		if report.LocalBinding != nil {
+			if err := gira.RevalidateRunLocalBinding(*report.LocalBinding, *stateRoot, *workDir, prompt); err != nil {
+				fmt.Fprintf(stderr, "%v\n", err)
+				return 1
+			}
+		}
+		publishStarted := func(pid int, started gira.RunManifest) error {
+			started.Status = "running"
+			started.PID = pid
+			started.ResultSealRequired = gira.HasVerifiedRunStorage(started)
+			started.FillStoredResultIdentity()
+			if err := writeRunningRunManifest(started); err != nil {
+				return err
+			}
+			report.Exec = true
+			report.Manifest = started
+			return nil
+		}
+		pid, err := startRunProcess(report.Manifest, publishStarted)
 		if err != nil {
 			fmt.Fprintf(stderr, "start run process: %v\n", err)
 			return 1
 		}
-		report.Exec = true
-		report.Manifest.Status = "running"
-		report.Manifest.PID = pid
-		if err := gira.WriteRunManifest(report.Manifest); err != nil {
-			fmt.Fprintf(stderr, "%v\n", err)
+		if !report.Exec || report.Manifest.PID != pid {
+			fmt.Fprint(stderr, "start run process: launcher did not publish the running manifest\n")
 			return 1
 		}
+		unlockRun()
+		unlocked = true
 	}
 	if *jsonOutput {
 		out, err := json.MarshalIndent(report, "", "  ")
@@ -4887,6 +4949,9 @@ func runRunStatus(args []string, stdout io.Writer, stderr io.Writer) int {
 	}
 	if report.handled {
 		return 0
+	}
+	if report.status.Manifest != nil {
+		defer func() { _ = report.status.Manifest.CloseSelectedRun() }()
 	}
 	if report.jsonOutput {
 		out, err := json.MarshalIndent(report.status, "", "  ")
@@ -4911,6 +4976,11 @@ func runRunCollect(args []string, stdout io.Writer, stderr io.Writer) int {
 	}
 	if report.status.Manifest == nil {
 		fmt.Fprint(stderr, "no matching local run result\n")
+		return 1
+	}
+	defer func() { _ = report.status.Manifest.CloseSelectedRun() }()
+	if status := strings.ToLower(strings.TrimSpace(report.status.Manifest.Status)); status != "completed" {
+		fmt.Fprintf(stderr, "run %s status is %s; only a completed run result can be collected\n", report.status.Manifest.RunID, status)
 		return 1
 	}
 	result, err := gira.ReadRunResult(*report.status.Manifest)
@@ -5155,39 +5225,113 @@ func selectRunFromFlags(commandName string, args []string, stdout io.Writer, std
 	return runStatusCLIReport{status: status, jsonOutput: *jsonOutput}, 0
 }
 
-var startRunProcess = startRunProcessImpl
+type runProcessPublisher func(pid int, manifest gira.RunManifest) error
 
-func startRunProcessImpl(manifest gira.RunManifest) (int, error) {
+var startRunProcess func(gira.RunManifest, runProcessPublisher) (int, error) = startRunProcessImpl
+
+var beforeRunStartTransitionLock = func() {}
+
+var beforeRunStartBuild = func() {}
+
+var writeRunningRunManifest = func(manifest gira.RunManifest) error {
+	return gira.WriteRunManifest(manifest)
+}
+
+func startRunProcessImpl(manifest gira.RunManifest, publish runProcessPublisher) (int, error) {
 	if len(manifest.Command) == 0 {
 		return 0, fmt.Errorf("run command is missing")
 	}
-	prompt, err := os.Open(manifest.PromptPath)
+	if err := gira.VerifyRunStoragePath(manifest); err != nil {
+		return 0, err
+	}
+	prompt, err := gira.OpenRunPromptFile(manifest)
 	if err != nil {
 		return 0, fmt.Errorf("open run prompt: %w", err)
 	}
 	defer prompt.Close()
-	events, err := os.OpenFile(manifest.EventLogPath, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
+	events, err := gira.OpenRunEventLogFile(manifest)
 	if err != nil {
 		return 0, fmt.Errorf("open run event log: %w", err)
 	}
 	defer events.Close()
-	stderrLog, err := os.OpenFile(manifest.StderrLogPath, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
+	stderrLog, err := gira.OpenRunStderrLogFile(manifest)
 	if err != nil {
 		return 0, fmt.Errorf("open run stderr log: %w", err)
 	}
 	defer stderrLog.Close()
-	cmd := osexec.Command(manifest.Command[0], manifest.Command[1:]...)
+	launch, err := gira.PrepareRunExecutor(manifest, manifest.Command)
+	if err != nil {
+		return 0, fmt.Errorf("prepare run executor: %w", err)
+	}
+	cmd := osexec.Command(launch.Executable, launch.Args...)
+	if len(launch.ExtraFiles) > 0 {
+		cmd.ExtraFiles = launch.ExtraFiles
+	}
+	if gira.HasVerifiedRunStorage(manifest) {
+		cmd.Env = gira.VerifiedExecutorEnvironment()
+	}
 	cmd.Stdin = prompt
 	cmd.Stdout = events
 	cmd.Stderr = stderrLog
-	if strings.TrimSpace(manifest.WorkDir) != "" {
+	if launch.InitialDir != "" {
+		cmd.Dir = launch.InitialDir
+	} else if strings.TrimSpace(manifest.WorkDir) != "" {
 		cmd.Dir = filepath.Clean(manifest.WorkDir)
 	}
-	configureRunProcess(cmd)
+	if err := configureRunProcess(cmd); err != nil {
+		if abortErr := launch.Abort(); abortErr != nil {
+			return 0, fmt.Errorf("%v; release verified result: %w", err, abortErr)
+		}
+		return 0, err
+	}
 	if err := cmd.Start(); err != nil {
+		releaseRunProcessTree(cmd)
+		if abortErr := launch.Abort(); abortErr != nil {
+			return 0, fmt.Errorf("%v; release verified result: %w", err, abortErr)
+		}
+		return 0, err
+	}
+	manifest.PIDIdentity = gira.RunProcessIdentity(cmd.Process.Pid)
+	if err := trackRunProcessTree(cmd); err != nil {
+		killRunProcessTree(cmd)
+		_ = cmd.Wait()
+		abortErr := launch.Abort()
+		if abortErr != nil {
+			return 0, fmt.Errorf("start run process ownership: %v; abort run result: %w", err, abortErr)
+		}
+		return 0, fmt.Errorf("start run process ownership: %w", err)
+	}
+	launch.CloseParent()
+	if err := launch.WaitStarted(); err != nil {
+		abortErr := launch.Abort()
+		killRunProcessTree(cmd)
+		_ = cmd.Wait()
+		if abortErr != nil {
+			return 0, fmt.Errorf("%v; release verified result: %w", err, abortErr)
+		}
+		return 0, err
+	}
+	if err := gira.VerifyRunStoragePath(manifest); err != nil {
+		killRunProcessTree(cmd)
+		_ = cmd.Wait()
+		abortErr := launch.Abort()
+		if abortErr != nil {
+			return 0, fmt.Errorf("%v; abort run result: %w", err, abortErr)
+		}
 		return 0, err
 	}
 	pid := cmd.Process.Pid
+	if err := publish(pid, manifest); err != nil {
+		killRunProcessTree(cmd)
+		_ = cmd.Wait()
+		abortErr := launch.Abort()
+		if abortErr != nil {
+			return 0, fmt.Errorf("publish running run manifest: %v; abort run result: %w", err, abortErr)
+		}
+		return 0, fmt.Errorf("publish running run manifest: %w", err)
+	}
+	launch.ReleaseResult()
+	releaseRunProcessTree(cmd)
 	if err := cmd.Process.Release(); err != nil {
 		return 0, fmt.Errorf("release run process: %w", err)
 	}

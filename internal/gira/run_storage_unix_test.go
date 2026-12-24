@@ -1,0 +1,933 @@
+//go:build unix
+
+package gira
+
+import (
+	"encoding/json"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"syscall"
+	"testing"
+	"time"
+)
+
+func newAnchoredTestRun(t *testing.T) (base, stateRoot, runsDir, runsRoot, movedRuns, runID, anchorPath string, runDir *anchoredDir) {
+	t.Helper()
+	base = t.TempDir()
+	stateRoot = filepath.Join(base, "state")
+	runsDir = filepath.Join(stateRoot, "runs")
+	if err := os.MkdirAll(runsDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	handle, err := openVerifiedStorageDirs(stateRoot, runsDir)
+	if err != nil {
+		t.Fatalf("openVerifiedStorageDirs: %v", err)
+	}
+	now := time.Date(2026, 12, 25, 2, 3, 4, 0, time.UTC)
+	runID, runDir, err = allocateRunIDAnchored(handle, "exec-anchor-run", RepoRef{Owner: "StatPan", Name: "gira"}, 46, now, true)
+	_ = handle.close()
+	if err != nil {
+		t.Fatalf("allocateRunIDAnchored: %v", err)
+	}
+	anchorPath = filepath.Join(runsDir, runID)
+	movedRuns = filepath.Join(base, "moved-runs")
+	if err := os.Rename(runsDir, movedRuns); err != nil {
+		t.Fatal(err)
+	}
+	foreignDir := t.TempDir()
+	if err := os.Symlink(foreignDir, runsDir); err != nil {
+		t.Skipf("symlink unavailable: %v", err)
+	}
+	runsRoot = movedRuns
+	return base, stateRoot, runsDir, runsRoot, movedRuns, runID, anchorPath, runDir
+}
+
+func startPrepared(t *testing.T, manifest RunManifest, command []string) (*exec.Cmd, *PreparedExecutor) {
+	t.Helper()
+	prepared, err := PrepareRunExecutor(manifest, command)
+	if err != nil {
+		t.Fatalf("PrepareRunExecutor: %v", err)
+	}
+	cmd := exec.Command(prepared.Executable, prepared.Args...)
+	cmd.ExtraFiles = prepared.ExtraFiles
+	if err := cmd.Start(); err != nil {
+		prepared.Abort()
+		t.Fatalf("start supervisor: %v", err)
+	}
+	prepared.CloseParent()
+	if err := prepared.WaitStarted(); err != nil {
+		prepared.Abort()
+		_ = cmd.Wait()
+		t.Fatalf("supervisor launch acknowledgement: %v", err)
+	}
+	return cmd, prepared
+}
+
+func TestPrepareRunExecutorSurvivesLauncherAndSymlinkSwap(t *testing.T) {
+	if !VerifiedExecutorSupported() {
+		t.Skip("verified executor requires /proc fd path support")
+	}
+	if _, err := exec.LookPath("sh"); err != nil {
+		t.Skipf("sh unavailable: %v", err)
+	}
+	_, _, _, _, movedRuns, runID, anchorPath, runDir := newAnchoredTestRun(t)
+	defer runDir.close()
+	anchor := &runStorageAnchor{dir: runDir, path: anchorPath}
+	resultPath := filepath.Join(anchorPath, "result.md")
+	manifest := RunManifest{ResultPath: resultPath, storage: anchor}
+	// The inner shell closes fd 3 (simulating a launcher that does not forward
+	// extra descriptors) before writing through the supervisor's fd path.
+	command := []string{"sh", "-c", `exec 3>&-; printf 'result-data\n' > "$1"`, "sh", resultPath}
+	cmd, _ := startPrepared(t, manifest, command)
+	if err := cmd.Wait(); err != nil {
+		t.Fatalf("supervisor command failed: %v", err)
+	}
+	written, err := os.ReadFile(filepath.Join(movedRuns, runID, "result.md"))
+	if err != nil {
+		t.Fatalf("executor result not written through verified inode: %v", err)
+	}
+	if string(written) != "result-data\n" {
+		t.Fatalf("executor result = %q", written)
+	}
+}
+
+func TestPrepareRunExecutorBindsResultInodeAgainstSymlink(t *testing.T) {
+	if !VerifiedExecutorSupported() {
+		t.Skip("verified executor requires /proc fd path support")
+	}
+	if _, err := exec.LookPath("sh"); err != nil {
+		t.Skipf("sh unavailable: %v", err)
+	}
+	_, _, _, _, movedRuns, runID, anchorPath, runDir := newAnchoredTestRun(t)
+	defer runDir.close()
+	anchor := &runStorageAnchor{dir: runDir, path: anchorPath}
+	resultPath := filepath.Join(anchorPath, "result.md")
+	manifest := RunManifest{ResultPath: resultPath, storage: anchor}
+	command := []string{"sh", "-c", `printf 'inode-data\n' > "$1"`, "sh", resultPath}
+	prepared, err := PrepareRunExecutor(manifest, command)
+	if err != nil {
+		t.Fatalf("PrepareRunExecutor: %v", err)
+	}
+	foreignFile := filepath.Join(t.TempDir(), "foreign.md")
+	if err := os.WriteFile(foreignFile, []byte("foreign\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	movedResult := filepath.Join(movedRuns, runID, "result.md")
+	if err := os.Remove(movedResult); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(foreignFile, movedResult); err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command(prepared.Executable, prepared.Args...)
+	cmd.ExtraFiles = prepared.ExtraFiles
+	if err := cmd.Start(); err != nil {
+		prepared.Abort()
+		t.Fatalf("start supervisor: %v", err)
+	}
+	// Close the parent ack/duplicate dir descriptors but keep the result
+	// descriptor open to inspect what was written to the reserved inode.
+	_ = prepared.parentFiles[1].Close()
+	_ = prepared.parentFiles[2].Close()
+	prepared.parentFiles = prepared.parentFiles[:1]
+	if err := prepared.WaitStarted(); err != nil {
+		prepared.Abort()
+		_ = cmd.Wait()
+		t.Fatalf("supervisor launch acknowledgement: %v", err)
+	}
+	if err := cmd.Wait(); err != nil {
+		t.Fatalf("supervisor command failed: %v", err)
+	}
+	foreignAfter, err := os.ReadFile(foreignFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(foreignAfter) != "foreign\n" {
+		t.Fatalf("foreign result modified through symlink: %q", foreignAfter)
+	}
+	info, err := prepared.ExtraFiles[0].Stat()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Size() != int64(len("inode-data\n")) {
+		t.Fatalf("anchored result inode size = %d, want %d", info.Size(), len("inode-data\n"))
+	}
+	prepared.CloseParent()
+}
+
+func TestPrepareRunExecutorAbortPreservesReplacementResult(t *testing.T) {
+	if !VerifiedExecutorSupported() {
+		t.Skip("verified executor requires /proc fd path support")
+	}
+	_, _, _, _, movedRuns, runID, anchorPath, runDir := newAnchoredTestRun(t)
+	defer runDir.close()
+	anchor := &runStorageAnchor{dir: runDir, path: anchorPath}
+	resultPath := filepath.Join(anchorPath, "result.md")
+	manifest := RunManifest{ResultPath: resultPath, storage: anchor}
+	prepared, err := PrepareRunExecutor(manifest, []string{"sh", "-c", "exit 0", "sh", resultPath})
+	if err != nil {
+		t.Fatal(err)
+	}
+	prepared.CloseParent()
+	movedResult := filepath.Join(movedRuns, runID, "result.md")
+	if err := os.Remove(movedResult); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(movedResult, []byte("replacement\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	prepared.Abort()
+	after, err := os.ReadFile(movedResult)
+	if err != nil {
+		t.Fatalf("replacement result was removed by abort: %v", err)
+	}
+	if string(after) != "replacement\n" {
+		t.Fatalf("replacement result changed: %q", after)
+	}
+}
+
+func TestPrepareRunExecutorAbortPreservesWrittenReservation(t *testing.T) {
+	if !VerifiedExecutorSupported() {
+		t.Skip("verified executor requires /proc fd path support")
+	}
+	_, _, _, _, movedRuns, runID, anchorPath, runDir := newAnchoredTestRun(t)
+	defer runDir.close()
+	anchor := &runStorageAnchor{dir: runDir, path: anchorPath}
+	resultPath := filepath.Join(anchorPath, "result.md")
+	manifest := RunManifest{ResultPath: resultPath, storage: anchor}
+	prepared, err := PrepareRunExecutor(manifest, []string{"sh", "-c", "exit 0", "sh", resultPath})
+	if err != nil {
+		t.Fatal(err)
+	}
+	movedResult := filepath.Join(movedRuns, runID, "result.md")
+	if err := os.WriteFile(movedResult, []byte("written result\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	prepared.Abort()
+	after, err := os.ReadFile(movedResult)
+	if err != nil {
+		t.Fatalf("written result removed by abort: %v", err)
+	}
+	if string(after) != "written result\n" {
+		t.Fatalf("written result changed: %q", after)
+	}
+}
+
+func TestPrepareRunExecutorCleansEmptyReservationOnFailure(t *testing.T) {
+	if !VerifiedExecutorSupported() {
+		t.Skip("verified executor requires /proc fd path support")
+	}
+	if _, err := exec.LookPath("sh"); err != nil {
+		t.Skipf("sh unavailable: %v", err)
+	}
+	_, _, _, _, movedRuns, runID, anchorPath, runDir := newAnchoredTestRun(t)
+	defer runDir.close()
+	anchor := &runStorageAnchor{dir: runDir, path: anchorPath}
+	resultPath := filepath.Join(anchorPath, "result.md")
+	manifest := RunManifest{ResultPath: resultPath, storage: anchor}
+	cmd, _ := startPrepared(t, manifest, []string{"sh", "-c", "exit 7", "sh", resultPath})
+	if err := cmd.Wait(); err == nil {
+		t.Fatal("expected failing executor command")
+	}
+	if _, err := os.Stat(filepath.Join(movedRuns, runID, "result.md")); !os.IsNotExist(err) {
+		t.Fatalf("empty result reservation was not cleaned up: %v", err)
+	}
+}
+
+func TestPrepareRunExecutorCleanupPreservesReplacementResult(t *testing.T) {
+	if !VerifiedExecutorSupported() {
+		t.Skip("verified executor requires /proc fd path support")
+	}
+	if _, err := exec.LookPath("sh"); err != nil {
+		t.Skipf("sh unavailable: %v", err)
+	}
+	_, _, _, _, movedRuns, runID, anchorPath, runDir := newAnchoredTestRun(t)
+	defer runDir.close()
+	anchor := &runStorageAnchor{dir: runDir, path: anchorPath}
+	resultPath := filepath.Join(anchorPath, "result.md")
+	marker := filepath.Join(t.TempDir(), "release")
+	manifest := RunManifest{ResultPath: resultPath, storage: anchor}
+	command := []string{"sh", "-c", `while [ ! -f "$2" ]; do sleep 0.01; done; exit 7`, "sh", resultPath, marker}
+	cmd, _ := startPrepared(t, manifest, command)
+	movedResult := filepath.Join(movedRuns, runID, "result.md")
+	if err := os.Remove(movedResult); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(movedResult, []byte("replacement\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(marker, []byte("go"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := cmd.Wait(); err == nil {
+		t.Fatal("expected failing executor command")
+	}
+	after, err := os.ReadFile(movedResult)
+	if err != nil {
+		t.Fatalf("replacement result was removed by supervisor cleanup: %v", err)
+	}
+	if string(after) != "replacement\n" {
+		t.Fatalf("replacement result changed: %q", after)
+	}
+}
+
+func TestPrepareRunExecutorRejectsMissingExecutableBeforeResultCreation(t *testing.T) {
+	if !VerifiedExecutorSupported() {
+		t.Skip("verified executor requires /proc fd path support")
+	}
+	_, _, _, _, movedRuns, runID, anchorPath, runDir := newAnchoredTestRun(t)
+	defer runDir.close()
+	anchor := &runStorageAnchor{dir: runDir, path: anchorPath}
+	resultPath := filepath.Join(anchorPath, "result.md")
+	manifest := RunManifest{ResultPath: resultPath, storage: anchor}
+	if _, err := PrepareRunExecutor(manifest, []string{"gira-missing-codex-executable", "-o", resultPath}); err == nil || !strings.Contains(err.Error(), "resolve executor executable") {
+		t.Fatalf("missing executable error = %v, want resolve refusal", err)
+	}
+	if _, err := os.Stat(filepath.Join(movedRuns, runID, "result.md")); !os.IsNotExist(err) {
+		t.Fatalf("missing executable created result file: %v", err)
+	}
+}
+
+func TestPrepareRunExecutorReportsActualLaunchFailure(t *testing.T) {
+	if !VerifiedExecutorSupported() {
+		t.Skip("verified executor requires /proc fd path support")
+	}
+	_, _, _, _, movedRuns, runID, anchorPath, runDir := newAnchoredTestRun(t)
+	defer runDir.close()
+	anchor := &runStorageAnchor{dir: runDir, path: anchorPath}
+	resultPath := filepath.Join(anchorPath, "result.md")
+	manifest := RunManifest{ResultPath: resultPath, storage: anchor}
+	script := filepath.Join(t.TempDir(), "missing-interpreter")
+	if err := os.WriteFile(script, []byte("#!/nonexistent/gira-interpreter\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	prepared, err := PrepareRunExecutor(manifest, []string{script, resultPath})
+	if err != nil {
+		t.Fatalf("PrepareRunExecutor: %v", err)
+	}
+	cmd := exec.Command(prepared.Executable, prepared.Args...)
+	cmd.ExtraFiles = prepared.ExtraFiles
+	if err := cmd.Start(); err != nil {
+		prepared.Abort()
+		t.Fatalf("start supervisor: %v", err)
+	}
+	prepared.CloseParent()
+	launchErr := prepared.WaitStarted()
+	if launchErr == nil || !strings.Contains(launchErr.Error(), "start executor") {
+		prepared.Abort()
+		_ = cmd.Wait()
+		t.Fatalf("launch acknowledgement error = %v, want actual executor start failure", launchErr)
+	}
+	prepared.Abort()
+	_ = cmd.Wait()
+	if _, err := os.Stat(filepath.Join(movedRuns, runID, "result.md")); !os.IsNotExist(err) {
+		t.Fatalf("failed launch left result reservation: %v", err)
+	}
+}
+
+func TestPrepareRunExecutorUsesVerifiedWorkDir(t *testing.T) {
+	if !VerifiedExecutorSupported() {
+		t.Skip("verified executor requires /proc fd path support")
+	}
+	if _, err := exec.LookPath("sh"); err != nil {
+		t.Skipf("sh unavailable: %v", err)
+	}
+	workDir := filepath.Join(t.TempDir(), "work")
+	if err := os.MkdirAll(workDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	physicalWorkDir, err := ResolveRunWorkDir(workDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	workDirHandle, err := openVerifiedExistingDirPath(physicalWorkDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer workDirHandle.close()
+	_, _, _, _, movedRuns, runID, anchorPath, runDir := newAnchoredTestRun(t)
+	defer runDir.close()
+	anchor := &runStorageAnchor{dir: runDir, workDir: workDirHandle, path: anchorPath}
+	resultPath := filepath.Join(anchorPath, "result.md")
+	manifest := RunManifest{WorkDir: physicalWorkDir, ResultPath: resultPath, storage: anchor}
+	command := []string{"sh", "-c", `pwd -P > "$1"`, "sh", resultPath}
+	cmd, _ := startPrepared(t, manifest, command)
+	if err := cmd.Wait(); err != nil {
+		t.Fatalf("supervisor command failed: %v", err)
+	}
+	written, err := os.ReadFile(filepath.Join(movedRuns, runID, "result.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.TrimSpace(string(written)) != physicalWorkDir {
+		t.Fatalf("verified executor cwd = %q, want %q", strings.TrimSpace(string(written)), physicalWorkDir)
+	}
+}
+
+func TestPrepareRunExecutorRejectsWorkDirSwapBeforeLaunch(t *testing.T) {
+	if !VerifiedExecutorSupported() {
+		t.Skip("verified executor requires /proc fd path support")
+	}
+	base := t.TempDir()
+	workDir := filepath.Join(base, "work")
+	if err := os.MkdirAll(workDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	physicalWorkDir, err := ResolveRunWorkDir(workDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	workDirHandle, err := openVerifiedExistingDirPath(physicalWorkDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer workDirHandle.close()
+	_, _, _, _, movedRuns, runID, anchorPath, runDir := newAnchoredTestRun(t)
+	defer runDir.close()
+	anchor := &runStorageAnchor{dir: runDir, workDir: workDirHandle, path: anchorPath}
+	resultPath := filepath.Join(anchorPath, "result.md")
+	manifest := RunManifest{WorkDir: physicalWorkDir, ResultPath: resultPath, storage: anchor}
+	prepared, err := PrepareRunExecutor(manifest, []string{"sh", "-c", "exit 0", "sh", resultPath})
+	if err != nil {
+		t.Fatalf("PrepareRunExecutor: %v", err)
+	}
+	replacement := t.TempDir()
+	movedWorkDir := filepath.Join(base, "moved-work")
+	if err := os.Rename(workDir, movedWorkDir); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(replacement, workDir); err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command(prepared.Executable, prepared.Args...)
+	cmd.ExtraFiles = prepared.ExtraFiles
+	if err := cmd.Start(); err != nil {
+		prepared.Abort()
+		t.Fatalf("start supervisor: %v", err)
+	}
+	prepared.CloseParent()
+	launchErr := prepared.WaitStarted()
+	if launchErr == nil || !strings.Contains(launchErr.Error(), "no longer matches the verified directory") {
+		prepared.Abort()
+		_ = cmd.Wait()
+		t.Fatalf("workdir swap launch error = %v, want verified workdir refusal", launchErr)
+	}
+	prepared.Abort()
+	_ = cmd.Wait()
+	if _, err := os.Stat(filepath.Join(movedRuns, runID, "result.md")); !os.IsNotExist(err) {
+		t.Fatalf("workdir swap left result reservation: %v", err)
+	}
+}
+
+func TestOpenRunPromptFileSnapshotIsImmutable(t *testing.T) {
+	_, _, _, _, movedRuns, runID, anchorPath, runDir := newAnchoredTestRun(t)
+	defer runDir.close()
+	anchor := &runStorageAnchor{dir: runDir, path: anchorPath}
+	prompt := []byte("approved prompt\n")
+	if err := anchor.writeFileExclusive("prompt.json", prompt); err != nil {
+		t.Fatal(err)
+	}
+	anchor.promptSHA256 = sha256HexBytes(prompt)
+	manifest := RunManifest{PromptPath: filepath.Join(anchorPath, "prompt.json"), storage: anchor}
+	file, err := OpenRunPromptFile(manifest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer file.Close()
+	promptPath := filepath.Join(movedRuns, runID, "prompt.json")
+	if err := os.WriteFile(promptPath, []byte("mutated same inode\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	data, err := io.ReadAll(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(data) != string(prompt) {
+		t.Fatalf("verified prompt snapshot = %q, want original %q", data, prompt)
+	}
+}
+
+func TestOpenRunPromptFileRejectsReplacementAfterCapture(t *testing.T) {
+	_, _, _, _, movedRuns, runID, anchorPath, runDir := newAnchoredTestRun(t)
+	defer runDir.close()
+	anchor := &runStorageAnchor{dir: runDir, path: anchorPath}
+	prompt := []byte("approved prompt\n")
+	if err := anchor.writeFileExclusive("prompt.json", prompt); err != nil {
+		t.Fatal(err)
+	}
+	anchor.promptSHA256 = sha256HexBytes(prompt)
+	manifest := RunManifest{PromptPath: filepath.Join(anchorPath, "prompt.json"), storage: anchor}
+	file, err := OpenRunPromptFile(manifest)
+	if err != nil {
+		t.Fatalf("OpenRunPromptFile approved prompt: %v", err)
+	}
+	data, err := io.ReadAll(file)
+	_ = file.Close()
+	if err != nil || string(data) != string(prompt) {
+		t.Fatalf("approved prompt read = %q, err=%v", data, err)
+	}
+	if err := os.WriteFile(filepath.Join(movedRuns, runID, "prompt.json"), []byte("replacement prompt\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := OpenRunPromptFile(manifest); err == nil || !strings.Contains(err.Error(), "changed after capture") {
+		t.Fatalf("replacement prompt error = %v, want digest refusal", err)
+	}
+}
+
+func TestOpenRunEventLogFileExclusiveRejectsPlantedHardlink(t *testing.T) {
+	_, _, _, _, movedRuns, runID, anchorPath, runDir := newAnchoredTestRun(t)
+	defer runDir.close()
+	anchor := &runStorageAnchor{dir: runDir, path: anchorPath}
+	foreign := filepath.Join(t.TempDir(), "foreign.log")
+	if err := os.WriteFile(foreign, []byte("foreign\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	logPath := filepath.Join(movedRuns, runID, "events.jsonl")
+	if err := os.Link(foreign, logPath); err != nil {
+		t.Skipf("hard link unavailable: %v", err)
+	}
+	manifest := RunManifest{EventLogPath: filepath.Join(anchorPath, "events.jsonl"), storage: anchor}
+	if _, err := OpenRunEventLogFile(manifest); err == nil || !os.IsExist(err) {
+		t.Fatalf("planted event log error = %v, want exclusive-create refusal", err)
+	}
+	after, err := os.ReadFile(foreign)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(after) != "foreign\n" {
+		t.Fatalf("foreign log modified: %q", after)
+	}
+}
+
+func TestOpenReadRejectsFIFOWithoutBlocking(t *testing.T) {
+	base := t.TempDir()
+	stateRoot := filepath.Join(base, "state")
+	runsDir := filepath.Join(stateRoot, "runs")
+	if err := os.MkdirAll(runsDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	handle, err := openVerifiedStorageDirs(stateRoot, runsDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer handle.close()
+	if err := syscall.Mkfifo(filepath.Join(runsDir, "fifo"), 0o600); err != nil {
+		t.Skipf("mkfifo unavailable: %v", err)
+	}
+	done := make(chan error, 1)
+	go func() {
+		_, err := handle.openRead("fifo")
+		done <- err
+	}()
+	select {
+	case err := <-done:
+		if err == nil || !strings.Contains(err.Error(), "not a regular file") {
+			t.Fatalf("openRead FIFO error = %v, want regular-file refusal", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("openRead blocked on FIFO")
+	}
+}
+
+func TestOpenVerifiedStorageDirsUsesSearchOnlyParentPermission(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("search-only directory handles require Linux O_PATH")
+	}
+	base := t.TempDir()
+	shared := filepath.Join(base, "shared")
+	stateRoot := filepath.Join(shared, "state")
+	if err := os.MkdirAll(stateRoot, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(shared, 0o311); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(shared, 0o700) })
+	handle, err := openVerifiedStorageDirs(stateRoot, filepath.Join(stateRoot, "runs"))
+	if err != nil {
+		t.Fatalf("search-only parent rejected: %v", err)
+	}
+	if err := handle.close(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestVerifiedExecutorEnvironmentStripsGitOverrides(t *testing.T) {
+	t.Setenv("GIT_DIR", "/tmp/other")
+	t.Setenv("GIT_WORK_TREE", "/tmp/other")
+	t.Setenv("GIT_CONFIG_PARAMETERS", "'diff.ignoreSubmodules=all'")
+	env := VerifiedExecutorEnvironment()
+	for _, entry := range env {
+		key, _, _ := strings.Cut(entry, "=")
+		if strings.HasPrefix(strings.ToUpper(key), "GIT_DIR") || strings.HasPrefix(strings.ToUpper(key), "GIT_WORK_TREE") || strings.HasPrefix(strings.ToUpper(key), "GIT_CONFIG_PARAMETERS") {
+			t.Fatalf("verified executor environment retained %q", entry)
+		}
+	}
+	foundOptional := false
+	for _, entry := range env {
+		if entry == "GIT_OPTIONAL_LOCKS=0" {
+			foundOptional = true
+		}
+	}
+	if !foundOptional {
+		t.Fatalf("verified executor environment missing GIT_OPTIONAL_LOCKS=0")
+	}
+}
+
+func TestRunCompleteRejectsFIFOWithoutBlocking(t *testing.T) {
+	stateRoot := t.TempDir()
+	repo := RepoRef{Owner: "StatPan", Name: "gira"}
+	cases := []struct {
+		name  string
+		setup func(t *testing.T, runDir string)
+	}{
+		{
+			name: "manifest FIFO",
+			setup: func(t *testing.T, runDir string) {
+				if err := syscall.Mkfifo(filepath.Join(runDir, "manifest.json"), 0o600); err != nil {
+					t.Skipf("mkfifo unavailable: %v", err)
+				}
+			},
+		},
+		{
+			name: "result FIFO",
+			setup: func(t *testing.T, runDir string) {
+				manifest := RunManifest{
+					SchemaVersion:  RunManifestSchemaVersion,
+					RunID:          "fifo-result-run",
+					Repo:           repo.FullName(),
+					Ticket:         46,
+					Role:           "reviewer",
+					Executor:       "codex",
+					Status:         "prepared",
+					StartedAt:      "2026-12-01T00:00:00Z",
+					ManifestPath:   filepath.Join(runDir, "manifest.json"),
+					ResultPath:     filepath.Join(runDir, "result.md"),
+					PrivateStorage: true,
+				}
+				data, err := json.MarshalIndent(manifest, "", "  ")
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(filepath.Join(runDir, "manifest.json"), append(data, '\n'), 0o600); err != nil {
+					t.Fatal(err)
+				}
+				if err := syscall.Mkfifo(filepath.Join(runDir, "result.md"), 0o600); err != nil {
+					t.Skipf("mkfifo unavailable: %v", err)
+				}
+			},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			runID := "fifo-result-run"
+			if tc.name == "manifest FIFO" {
+				runID = "fifo-manifest-run"
+			}
+			runDir := filepath.Join(stateRoot, "runs", runID)
+			if err := os.MkdirAll(runDir, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			tc.setup(t, runDir)
+			done := make(chan error, 1)
+			go func() {
+				_, err := BuildRunCompleteReport(RunCompleteInput{
+					Repo:      repo,
+					Ticket:    46,
+					RunID:     runID,
+					StateRoot: stateRoot,
+					Result:    []byte("recommended_action: approve\n"),
+					Apply:     true,
+				})
+				done <- err
+			}()
+			select {
+			case err := <-done:
+				if err == nil || (!strings.Contains(err.Error(), "not a regular file") && !strings.Contains(err.Error(), "read run manifest")) {
+					t.Fatalf("FIFO completion error = %v, want nonblocking regular-file refusal", err)
+				}
+			case <-time.After(2 * time.Second):
+				t.Fatal("run complete blocked on FIFO")
+			}
+		})
+	}
+}
+
+func TestVerifiedRunResultIdentityRejectsReplacementRegularFile(t *testing.T) {
+	if !VerifiedExecutorSupported() {
+		t.Skip("verified executor requires /proc fd path support")
+	}
+	if _, err := exec.LookPath("sh"); err != nil {
+		t.Skipf("sh unavailable: %v", err)
+	}
+	stateRoot := t.TempDir()
+	runsDir := filepath.Join(stateRoot, "runs")
+	runID := "identity-run"
+	runDirPath := filepath.Join(runsDir, runID)
+	if err := os.MkdirAll(runDirPath, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	runDirHandle, err := openVerifiedExistingDirPath(runDirPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer runDirHandle.close()
+	resultPath := filepath.Join(runDirPath, "result.md")
+	manifestPath := filepath.Join(runDirPath, "manifest.json")
+	anchor := &runStorageAnchor{dir: runDirHandle, path: runDirPath}
+	manifest := RunManifest{
+		SchemaVersion:  RunManifestSchemaVersion,
+		RunID:          runID,
+		Repo:           "StatPan/gira",
+		Ticket:         1071,
+		Role:           "reviewer",
+		Status:         "running",
+		PID:            os.Getpid(),
+		ManifestPath:   manifestPath,
+		ResultPath:     resultPath,
+		PrivateStorage: true,
+		storage:        anchor,
+	}
+	prepared, err := PrepareRunExecutor(manifest, []string{"sh", "-c", "exit 0", "sh", resultPath})
+	if err != nil {
+		t.Fatalf("PrepareRunExecutor: %v", err)
+	}
+	defer prepared.Abort()
+	defer prepared.ReleaseResult()
+	if err := WriteRunManifest(manifest); err != nil {
+		t.Fatal(err)
+	}
+	manifest.ResultIdentity = anchor.resultIdentity
+	if manifest.ResultIdentity == "" {
+		t.Fatal("verified result identity was not recorded")
+	}
+	if err := os.Remove(resultPath); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(resultPath, []byte("replacement verdict\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if refreshed, _, refreshErr := RefreshRunManifest(manifest, time.Now().UTC()); refreshErr == nil || refreshed.Status == "completed" {
+		t.Fatalf("replaced result refresh = status %q err %v, want identity refusal", refreshed.Status, refreshErr)
+	}
+	if result, err := ReadRunResult(manifest); err == nil || !strings.Contains(err.Error(), "identity changed") {
+		t.Fatalf("replaced result read = %q err=%v, want identity refusal", result, err)
+	}
+}
+
+func TestSelectRunManifestKeepsOnlyBestHandleUnderFDLimit(t *testing.T) {
+	var limit syscall.Rlimit
+	if err := syscall.Getrlimit(syscall.RLIMIT_NOFILE, &limit); err != nil {
+		t.Skipf("getrlimit unavailable: %v", err)
+	}
+	if limit.Cur < 64 {
+		t.Skipf("soft fd limit too low for selection stress: %d", limit.Cur)
+	}
+	stateRoot := t.TempDir()
+	workDir := t.TempDir()
+	repo := RepoRef{Owner: "StatPan", Name: "gira"}
+	const runCount = 80
+	base := time.Date(2026, 12, 25, 3, 4, 5, 0, time.UTC)
+	for i := 0; i < runCount; i++ {
+		runID := fmt.Sprintf("fd-run-%03d", i)
+		if _, err := BuildRunStartReport(RunStartInput{
+			Repo:      repo,
+			Ticket:    1071,
+			Role:      "reviewer",
+			RunID:     runID,
+			StateRoot: stateRoot,
+			WorkDir:   workDir,
+			Prompt:    []byte("{}\n"),
+			Apply:     true,
+			Now:       base.Add(time.Duration(i) * time.Minute),
+		}); err != nil {
+			t.Fatalf("create run %d: %v", i, err)
+		}
+	}
+	restricted := limit
+	restricted.Cur = 48
+	if restricted.Cur > restricted.Max {
+		restricted.Cur = restricted.Max
+	}
+	if err := syscall.Setrlimit(syscall.RLIMIT_NOFILE, &restricted); err != nil {
+		t.Skipf("setrlimit unavailable: %v", err)
+	}
+	t.Cleanup(func() { _ = syscall.Setrlimit(syscall.RLIMIT_NOFILE, &limit) })
+	selected, matches, err := selectRunManifest(RunSelectInput{StateRoot: stateRoot, Latest: true})
+	if err != nil {
+		t.Fatalf("selectRunManifest under fd limit: %v", err)
+	}
+	if selected == nil || selected.RunID != fmt.Sprintf("fd-run-%03d", runCount-1) {
+		t.Fatalf("selected = %+v, want newest run", selected)
+	}
+	defer selected.CloseSelectedRun()
+	if len(matches) != runCount {
+		t.Fatalf("matches = %d, want %d", len(matches), runCount)
+	}
+}
+
+func TestVerifiedSupervisorSealsResultAgainstPostExitRewrite(t *testing.T) {
+	if !VerifiedExecutorSupported() {
+		t.Skip("verified executor requires /proc fd path support")
+	}
+	if _, err := exec.LookPath("sh"); err != nil {
+		t.Skipf("sh unavailable: %v", err)
+	}
+	stateRoot := t.TempDir()
+	runsDir := filepath.Join(stateRoot, "runs")
+	runID := "sealed-result-run"
+	runDirPath := filepath.Join(runsDir, runID)
+	if err := os.MkdirAll(runDirPath, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	runDirHandle, err := openVerifiedExistingDirPath(runDirPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer runDirHandle.close()
+	resultPath := filepath.Join(runDirPath, "result.md")
+	manifestPath := filepath.Join(runDirPath, "manifest.json")
+	anchor := &runStorageAnchor{dir: runDirHandle, path: runDirPath}
+	manifest := RunManifest{
+		SchemaVersion:  RunManifestSchemaVersion,
+		RunID:          runID,
+		Repo:           "StatPan/gira",
+		Ticket:         1071,
+		Role:           "reviewer",
+		Status:         "running",
+		PID:            999999,
+		ManifestPath:   manifestPath,
+		ResultPath:     resultPath,
+		PrivateStorage: true,
+		storage:        anchor,
+	}
+	cmd, _ := startPrepared(t, manifest, []string{"sh", "-c", `printf 'approved\n' > "$1"`, "sh", resultPath})
+	if err := cmd.Wait(); err != nil {
+		t.Fatalf("supervisor command failed: %v", err)
+	}
+	manifest.ResultIdentity = anchor.resultIdentity
+	if manifest.ResultIdentity == "" {
+		t.Fatal("supervisor did not record result identity")
+	}
+	if _, err := os.Stat(filepath.Join(runDirPath, runResultSealName)); err != nil {
+		t.Fatalf("supervisor did not write result seal: %v", err)
+	}
+	if err := os.WriteFile(resultPath, []byte("tampered\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if refreshed, _, err := RefreshRunManifest(manifest, time.Now().UTC()); err == nil || refreshed.Status == "completed" || !strings.Contains(err.Error(), "supervisor seal") {
+		t.Fatalf("post-exit same-inode rewrite refresh = status %q err %v, want seal refusal", refreshed.Status, err)
+	}
+}
+
+func TestVerifiedSupervisorFailedExecutorDoesNotComplete(t *testing.T) {
+	if !VerifiedExecutorSupported() {
+		t.Skip("verified executor requires /proc fd path support")
+	}
+	if _, err := exec.LookPath("sh"); err != nil {
+		t.Skipf("sh unavailable: %v", err)
+	}
+	stateRoot := t.TempDir()
+	runsDir := filepath.Join(stateRoot, "runs")
+	runID := "failed-supervisor-result-run"
+	runDirPath := filepath.Join(runsDir, runID)
+	if err := os.MkdirAll(runDirPath, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	runDirHandle, err := openVerifiedExistingDirPath(runDirPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer runDirHandle.close()
+	resultPath := filepath.Join(runDirPath, "result.md")
+	manifestPath := filepath.Join(runDirPath, "manifest.json")
+	anchor := &runStorageAnchor{dir: runDirHandle, path: runDirPath}
+	manifest := RunManifest{
+		SchemaVersion:      RunManifestSchemaVersion,
+		RunID:              runID,
+		Repo:               "StatPan/gira",
+		Ticket:             1071,
+		Role:               "reviewer",
+		Status:             "running",
+		PID:                999999,
+		ManifestPath:       manifestPath,
+		ResultPath:         resultPath,
+		ResultSealRequired: true,
+		PrivateStorage:     true,
+		storage:            anchor,
+	}
+	cmd, _ := startPrepared(t, manifest, []string{"sh", "-c", `printf 'partial verdict\n' > "$1"; exit 7`, "sh", resultPath})
+	waitErr := cmd.Wait()
+	exitErr, ok := waitErr.(*exec.ExitError)
+	if !ok || exitErr.ExitCode() != 7 {
+		t.Fatalf("supervisor wait error = %v, want exit code 7", waitErr)
+	}
+	manifest.ResultIdentity = anchor.resultIdentity
+	if manifest.ResultIdentity == "" {
+		t.Fatal("supervisor did not record result identity")
+	}
+	seal, err := readRunResultSeal(runDirHandle)
+	if err != nil {
+		t.Fatalf("read supervisor seal: %v", err)
+	}
+	if seal == nil || seal.ExitCode != 7 {
+		t.Fatalf("supervisor seal = %+v, want persisted exit code 7", seal)
+	}
+	refreshed, changed, err := RefreshRunManifest(manifest, time.Now().UTC())
+	if err != nil {
+		t.Fatalf("refresh failed executor result: %v", err)
+	}
+	if !changed || refreshed.Status != "exited" || refreshed.ExitCode != 7 || refreshed.ResultSHA256 != "" {
+		t.Fatalf("failed executor refresh = %+v changed=%v, want exited with exit code 7 and no digest", refreshed, changed)
+	}
+	if result, err := ReadRunResult(refreshed); err == nil || !strings.Contains(err.Error(), "unsuccessful executor") {
+		t.Fatalf("failed executor result read = %q err %v, want refusal", result, err)
+	}
+}
+
+func TestRefreshRunManifestRecordsIdentityAndRejectsSameBytesReplacement(t *testing.T) {
+	stateRoot := t.TempDir()
+	start, err := BuildRunStartReport(RunStartInput{
+		Repo:      RepoRef{Owner: "StatPan", Name: "gira"},
+		Ticket:    1071,
+		RunID:     "identity-refresh-run",
+		StateRoot: stateRoot,
+		WorkDir:   t.TempDir(),
+		Apply:     true,
+		Exec:      true,
+		PID:       999999,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(start.Manifest.ResultPath, []byte("same verdict\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	refreshed, _, err := RefreshRunManifest(start.Manifest, time.Now().UTC())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if refreshed.Status != "completed" || refreshed.ResultIdentity == "" || refreshed.ResultSHA256 == "" {
+		t.Fatalf("completed refresh missing identity/digest: %+v", refreshed)
+	}
+	oldFile, err := os.Open(start.Manifest.ResultPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer oldFile.Close()
+	replacement := filepath.Join(t.TempDir(), "replacement.md")
+	if err := os.WriteFile(replacement, []byte("same verdict\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(replacement, start.Manifest.ResultPath); err != nil {
+		t.Fatal(err)
+	}
+	if result, err := ReadRunResult(refreshed); err == nil || !strings.Contains(err.Error(), "identity changed") {
+		t.Fatalf("same-bytes replacement result = %q err %v, want identity refusal", result, err)
+	}
+}

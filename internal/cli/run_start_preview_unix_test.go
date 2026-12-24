@@ -33,8 +33,11 @@ func TestRunStartFromPreviewReadsPreviewBeforeLiveLookup(t *testing.T) {
 	})
 	binding := previewBinding()
 	var execCalls []gira.RunManifest
-	startRunProcess = func(manifest gira.RunManifest) (int, error) {
+	startRunProcess = func(manifest gira.RunManifest, publish runProcessPublisher) (int, error) {
 		execCalls = append(execCalls, manifest)
+		if err := publish(4242, manifest); err != nil {
+			return 0, err
+		}
 		return 4242, nil
 	}
 	handoffCalled := make(chan struct{}, 4)

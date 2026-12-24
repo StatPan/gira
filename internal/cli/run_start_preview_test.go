@@ -22,6 +22,11 @@ type previewPRBinding struct {
 
 func installRunStartPreviewStubs(t *testing.T, binding *previewPRBinding) *[]gira.RunManifest {
 	t.Helper()
+	fakeBin := t.TempDir()
+	if err := os.WriteFile(filepath.Join(fakeBin, "codex"), []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
+		t.Fatalf("write fake codex: %v", err)
+	}
+	t.Setenv("PATH", fakeBin+string(os.PathListSeparator)+os.Getenv("PATH"))
 	restoreHandoff := newTicketHandoffReport
 	restoreExec := startRunProcess
 	t.Cleanup(func() {
@@ -56,8 +61,11 @@ func installRunStartPreviewStubs(t *testing.T, binding *previewPRBinding) *[]gir
 		return report, nil
 	}
 	var execCalls []gira.RunManifest
-	startRunProcess = func(manifest gira.RunManifest) (int, error) {
+	startRunProcess = func(manifest gira.RunManifest, publish runProcessPublisher) (int, error) {
 		execCalls = append(execCalls, manifest)
+		if err := publish(4242, manifest); err != nil {
+			return 0, err
+		}
 		return 4242, nil
 	}
 	return &execCalls
@@ -605,8 +613,11 @@ func TestRunStartRefusesIncompletePRDiscoveryFromRealHandoff(t *testing.T) {
 		startRunProcess = restoreExec
 	})
 	var execCalls []gira.RunManifest
-	startRunProcess = func(manifest gira.RunManifest) (int, error) {
+	startRunProcess = func(manifest gira.RunManifest, publish runProcessPublisher) (int, error) {
 		execCalls = append(execCalls, manifest)
+		if err := publish(4242, manifest); err != nil {
+			return 0, err
+		}
 		return 4242, nil
 	}
 	t.Setenv("GIRA_DEV_PR_GRAPHQL_FALLBACK", "")
@@ -719,8 +730,11 @@ func TestRunStartFromPreviewRealHandoffBindingDriftIsRefused(t *testing.T) {
 		startRunProcess = restoreExec
 	})
 	var execCalls []gira.RunManifest
-	startRunProcess = func(manifest gira.RunManifest) (int, error) {
+	startRunProcess = func(manifest gira.RunManifest, publish runProcessPublisher) (int, error) {
 		execCalls = append(execCalls, manifest)
+		if err := publish(4242, manifest); err != nil {
+			return 0, err
+		}
 		return 4242, nil
 	}
 	t.Setenv("GIRA_DEV_PR_GRAPHQL_FALLBACK", "")
@@ -835,8 +849,11 @@ func TestRunStartFromPreviewIncompleteFallbackThenGraphQLMatchRefuses(t *testing
 		startRunProcess = restoreExec
 	})
 	var execCalls []gira.RunManifest
-	startRunProcess = func(manifest gira.RunManifest) (int, error) {
+	startRunProcess = func(manifest gira.RunManifest, publish runProcessPublisher) (int, error) {
 		execCalls = append(execCalls, manifest)
+		if err := publish(4242, manifest); err != nil {
+			return 0, err
+		}
 		return 4242, nil
 	}
 
@@ -908,8 +925,11 @@ func TestRunStartZeroPRPreviewRefusesMalformedTimelineAndPullDetails(t *testing.
 		startRunProcess = restoreExec
 	})
 	var execCalls []gira.RunManifest
-	startRunProcess = func(manifest gira.RunManifest) (int, error) {
+	startRunProcess = func(manifest gira.RunManifest, publish runProcessPublisher) (int, error) {
 		execCalls = append(execCalls, manifest)
+		if err := publish(4242, manifest); err != nil {
+			return 0, err
+		}
 		return 4242, nil
 	}
 	t.Setenv("GIRA_DEV_PR_GRAPHQL_FALLBACK", "")

@@ -660,3 +660,100 @@ func TestRunCompleteRejectsSymlinkResultAndLeavesForeignUntouched(t *testing.T) 
 		t.Fatalf("foreign result was modified through symlink: %q", after)
 	}
 }
+
+func TestRunCompleteAtomicManifestReplacementLeavesHardlinkUntouched(t *testing.T) {
+	stateRoot := t.TempDir()
+	target := t.TempDir()
+	if err := os.Symlink(target, filepath.Join(stateRoot, "runs")); err != nil {
+		t.Skipf("symlink unavailable: %v", err)
+	}
+	repo := RepoRef{Owner: "StatPan", Name: "gira"}
+	runID := "review-manifest-hardlink"
+	start, err := BuildRunStartReport(RunStartInput{
+		Repo:      repo,
+		Ticket:    46,
+		Role:      "reviewer",
+		RunID:     runID,
+		StateRoot: stateRoot,
+		WorkDir:   t.TempDir(),
+		Apply:     true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	original, err := os.ReadFile(start.Manifest.ManifestPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	foreignHardlink := filepath.Join(t.TempDir(), "manifest-link.json")
+	if err := os.Link(start.Manifest.ManifestPath, foreignHardlink); err != nil {
+		t.Skipf("hard link unavailable: %v", err)
+	}
+	completed, err := BuildRunCompleteReport(RunCompleteInput{
+		Repo:      repo,
+		Ticket:    46,
+		RunID:     runID,
+		StateRoot: stateRoot,
+		Result:    []byte("recommended_action: approve\n"),
+		Apply:     true,
+	})
+	if err != nil {
+		t.Fatalf("complete with hardlinked manifest: %v", err)
+	}
+	if !completed.Applied {
+		t.Fatalf("completion not applied: %+v", completed)
+	}
+	foreignAfter, err := os.ReadFile(foreignHardlink)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(foreignAfter) != string(original) {
+		t.Fatalf("foreign hardlink was modified by manifest update")
+	}
+	updated, err := os.ReadFile(start.Manifest.ManifestPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(updated) == string(original) || !strings.Contains(string(updated), `"status": "completed"`) {
+		t.Fatalf("manifest path was not atomically replaced with completed manifest")
+	}
+}
+
+func TestRunCompleteRejectsTrailingManifestData(t *testing.T) {
+	stateRoot := t.TempDir()
+	repo := RepoRef{Owner: "StatPan", Name: "gira"}
+	runID := "review-trailing-manifest"
+	start, err := BuildRunStartReport(RunStartInput{
+		Repo:      repo,
+		Ticket:    46,
+		Role:      "reviewer",
+		RunID:     runID,
+		StateRoot: stateRoot,
+		WorkDir:   t.TempDir(),
+		Apply:     true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(start.Manifest.ManifestPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(start.Manifest.ManifestPath, append(data, []byte("{\"extra\":true}\n")...), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_, err = BuildRunCompleteReport(RunCompleteInput{
+		Repo:      repo,
+		Ticket:    46,
+		RunID:     runID,
+		StateRoot: stateRoot,
+		Result:    []byte("recommended_action: approve\n"),
+		Apply:     true,
+	})
+	if err == nil || !strings.Contains(err.Error(), "read run manifest") {
+		t.Fatalf("trailing manifest data error = %v, want manifest parse refusal", err)
+	}
+	if _, statErr := os.Stat(filepath.Join(stateRoot, "runs", runID, "result.md")); !os.IsNotExist(statErr) {
+		t.Fatalf("result written despite malformed manifest: %v", statErr)
+	}
+}

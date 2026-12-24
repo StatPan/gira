@@ -53,17 +53,20 @@ type RunManifest struct {
 }
 
 type RunStartInput struct {
-	Repo          RepoRef
-	Ticket        int
-	Role          string
-	Profile       string
-	Name          string
-	StateRoot     string
-	WorkDir       string
-	Prompt        []byte
-	DryRun        bool
-	Apply         bool
-	Exec          bool
+	Repo      RepoRef
+	Ticket    int
+	Role      string
+	Profile   string
+	Name      string
+	StateRoot string
+	WorkDir   string
+	Prompt    []byte
+	DryRun    bool
+	Apply     bool
+	Exec      bool
+	// ExecRequested carries CLI --exec intent into preflight without marking
+	// the initial manifest status as running.
+	ExecRequested bool
 	Now           time.Time
 	RunID         string
 	Command       []string
@@ -203,7 +206,7 @@ func BuildRunStartReport(input RunStartInput) (RunStartReport, error) {
 	}
 	var verifiedRunDir *anchoredDir
 	if input.Apply && localBinding != nil {
-		if input.Exec && !verifiedExecutorBindingSupported() {
+		if (input.Exec || input.ExecRequested) && !verifiedExecutorBindingSupported() {
 			return RunStartReport{}, fmt.Errorf("verify local execution is not supported on this platform; nothing was written or executed")
 		}
 		runsDirHandle, err := openVerifiedStorageDirs(localBinding.StateRoot, localBinding.RunsDir)

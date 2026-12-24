@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 )
 
@@ -40,7 +41,7 @@ func (a *runStorageAnchor) writeManifest(manifestPath string, data []byte) error
 	if manifestPath != expected {
 		return fmt.Errorf("anchored manifest path %q does not match %q", manifestPath, expected)
 	}
-	return a.dir.writeFile("manifest.json", data, false)
+	return a.dir.writeFileAtomic("manifest.json", data)
 }
 
 func openVerifiedStorageDirs(stateRoot, runsDir string) (*anchoredDir, error) {
@@ -89,36 +90,85 @@ func allocateRunIDAnchored(runsDir *anchoredDir, initialRunID string, repo RepoR
 	return "", nil, fmt.Errorf("could not allocate unique run id")
 }
 
-// BindRunExecutorCommand binds a verified run's executor result argument to the
-// anchored run-directory handle. The returned extra file must be passed to
-// exec.Cmd.ExtraFiles so the child can resolve the fd-relative path.
-func BindRunExecutorCommand(manifest RunManifest, command []string) ([]string, []*os.File, error) {
-	args := append([]string(nil), command...)
+// PrepareRunExecutorCommand binds a verified run's executor result write to
+// the anchored run-directory handle. The result file is created exclusively
+// through the handle and passed to a shell that keeps its descriptor open
+// while the command runs; the command receives a per-shell fd path so a
+// launcher that does not forward extra descriptors still writes to the
+// original anchored inode. The abort function closes and removes the empty
+// result file when starting the process fails.
+func PrepareRunExecutorCommand(manifest RunManifest, command []string) (string, []string, []*os.File, func(), error) {
+	if len(command) == 0 {
+		return "", nil, nil, nil, fmt.Errorf("run command is empty")
+	}
 	if manifest.storage == nil {
-		return args, nil, nil
+		return command[0], append([]string(nil), command[1:]...), nil, nil, nil
 	}
 	if manifest.storage.dir == nil {
-		return nil, nil, fmt.Errorf("verified run storage is closed")
+		return "", nil, nil, nil, fmt.Errorf("verified run storage is closed")
 	}
 	expected := filepath.Join(manifest.storage.path, "result.md")
 	if manifest.ResultPath != expected {
-		return nil, nil, fmt.Errorf("verified result path %q does not match %q", manifest.ResultPath, expected)
+		return "", nil, nil, nil, fmt.Errorf("verified result path %q does not match %q", manifest.ResultPath, expected)
 	}
-	anchoredPath, extraFile, err := manifest.storage.dir.executorResult("result.md")
-	if err != nil {
-		return nil, nil, err
-	}
-	replaced := false
-	for i := range args {
-		if args[i] == manifest.ResultPath {
-			args[i] = anchoredPath
-			replaced = true
+	referencesResult := false
+	for _, arg := range command {
+		if arg == manifest.ResultPath {
+			referencesResult = true
+			break
 		}
 	}
-	if !replaced {
-		return nil, nil, fmt.Errorf("verified run command does not reference result path %q", manifest.ResultPath)
+	if !referencesResult {
+		return "", nil, nil, nil, fmt.Errorf("verified run command does not reference result path %q", manifest.ResultPath)
 	}
-	return args, []*os.File{extraFile}, nil
+	template, err := manifest.storage.dir.executorShellResultPathTemplate()
+	if err != nil {
+		return "", nil, nil, nil, err
+	}
+	resultFile, err := manifest.storage.dir.createExclusive("result.md")
+	if err != nil {
+		return "", nil, nil, nil, fmt.Errorf("create anchored run result: %w", err)
+	}
+	parts := make([]string, len(command))
+	for i, arg := range command {
+		if arg == manifest.ResultPath {
+			parts[i] = `"$result_path"`
+		} else {
+			parts[i] = shellSingleQuote(arg)
+		}
+	}
+	script := "result_path=\"" + template + "\"\n" + strings.Join(parts, " ") + "\nstatus=$?\nexit $status\n"
+	abort := func() {
+		_ = resultFile.Close()
+		_ = manifest.storage.dir.remove("result.md")
+	}
+	return "/bin/sh", []string{"-c", script}, []*os.File{resultFile}, abort, nil
+}
+
+func shellSingleQuote(value string) string {
+	return "'" + strings.ReplaceAll(value, "'", "'\\''") + "'"
+}
+
+// HasVerifiedRunStorage reports whether the manifest carries a verified
+// run-directory anchor.
+func HasVerifiedRunStorage(manifest RunManifest) bool {
+	return manifest.storage != nil
+}
+
+// VerifiedExecutorEnvironment applies the same repository-selection
+// environment policy as binding capture to a verified executor process, so
+// inherited GIT_* variables cannot point executor Git commands at a different
+// repository than the one that was verified.
+func VerifiedExecutorEnvironment() []string {
+	env := make([]string, 0, len(os.Environ())+2)
+	for _, entry := range os.Environ() {
+		key, _, _ := strings.Cut(entry, "=")
+		if strings.HasPrefix(strings.ToUpper(key), "GIT_") {
+			continue
+		}
+		env = append(env, entry)
+	}
+	return append(env, "GIT_OPTIONAL_LOCKS=0", "GIT_TERMINAL_PROMPT=0")
 }
 
 // OpenRunPromptFile opens the prompt through the verified run-directory handle

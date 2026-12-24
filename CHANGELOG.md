@@ -37,16 +37,19 @@ Added:
   prompt, or storage path changes (including symlink retargeting) fail closed
   with `run start local binding mismatch` and make no writes or exec. Capture
   reads regular instruction files before git/storage snapshots and revalidates
-  them before returning, pins the diff to the captured commit with a final
-  HEAD recheck and runtime revalidation after the instruction recheck, and
-  performs verified allocation/writes, manifest/log openings, and the child
-  result destination through no-follow directory handles. Run completion
-  rejects `.`/`..` run IDs, opens the run directory and manifest through
-  no-follow handles, rejects symlinked manifests or results, and accepts
-  verified physical runs paths, current lexical paths, or legacy lexical
-  state-root paths whose symlinks still resolve to the selected state root.
-  The same capture/compare logic is exposed in `pkg/runbinding` for external
-  copy checks.
+  them before and after final runtime checks, binds worktree and staged index
+  diffs against the captured commit with submodule ignoring disabled and dirty
+  submodules rejected, pins HEAD with a final recheck, and performs verified
+  allocation/writes, manifest/log openings, and the child result write through
+  no-follow directory handles and a shell-maintained result file descriptor.
+  Verified executors drop inherited `GIT_*` variables and unsupported platforms
+  fail verified `--exec` before writes. Run completion rejects `.`/`..` run
+  IDs, requires manifest directory and content agreement, opens regular files
+  nonblocking through no-follow handles, atomically replaces the manifest
+  without truncating hard links, and accepts verified physical runs paths,
+  current lexical paths, or legacy lexical state-root paths whose symlinks
+  still resolve to the selected state root. The same capture/compare logic is
+  exposed in `pkg/runbinding` for external copy checks.
 
 Changed:
 

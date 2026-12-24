@@ -159,30 +159,40 @@ is read and checked for stable identity and content, and the instruction
 snapshot is read before the git and storage snapshots and verified again
 before the binding is returned. A HEAD, tracked-file, instruction-file, or
 storage change made during capture therefore fails instead of being hidden.
-The tracked diff is computed against the captured HEAD commit, and HEAD is
-re-read before returning so a commit made during other git queries is
-detected. After the final instruction-file recheck, the tracked diff and the
-original state-root and runs expressions are captured and validated again so
-a change made while that recheck was running cannot leave a stale diff or
-storage binding. Allocation and manifest paths use the verified physical runs
-directory rather than re-resolving the symlink; storage directories are
-created and opened component by component without following symlinks, and
+The tracked diff is computed against the captured HEAD commit and binds both
+worktree changes and staged index changes, so restoring working-tree bytes
+after staging does not hide an index change. It explicitly disables submodule
+ignoring and fails closed on dirty submodule working trees whose different
+contents would otherwise share the same dirty marker. HEAD is re-read before
+returning so a commit made during other git queries is detected. After the
+final instruction-file recheck, the tracked diff and the original state-root
+and runs expressions are captured and validated again, and the instruction
+snapshot is rechecked after those final runtime operations, so changes during
+either phase cannot leave a stale binding. Allocation and manifest paths use
+the verified physical runs directory rather than re-resolving the symlink;
+storage directories are created and opened component by component without
+following symlinks, using search-only directory handles where supported, and
 run allocation, prompt/manifest writes, manifest updates, and prompt/log opens
-are performed relative to verified directory handles. On Unix, the executor
-result path passed through `-o` is replaced with an inherited-fd-relative path
-so the child's result write is also anchored to the verified run directory;
-platforms that cannot bind the child result path fail verified `--exec`
-closed before any write. The non-Unix storage fallback uses `os.Root`
-handle-relative operations and rejects symlinked components. Replacing a
-verified storage pathname with a symlink after capture therefore cannot
-redirect private writes. An unchanged existing runs symlink is valid because
-the binding records its physical target, and a verified run started through
-that symlink can be completed through the same state root.
+are performed relative to verified directory handles. On Unix, the result
+file is created exclusively through the verified handle and the executor
+command receives a shell-maintained descriptor path to that result inode, so
+a launcher that does not forward extra descriptors still writes to the
+verified file and replacing the result pathname with a symlink cannot redirect
+the write. Verified executor processes also drop inherited `GIT_*`
+repository-selection variables. Platforms that cannot bind the child result
+path fail verified `--exec` closed before any write. The non-Unix storage
+fallback uses `os.Root` handle-relative operations and rejects symlinked
+components. Replacing a verified storage pathname with a symlink after capture
+therefore cannot redirect private writes. An unchanged existing runs symlink
+is valid because the binding records its physical target, and a verified run
+started through that symlink can be completed through the same state root.
 
-Run completion requires a safe run ID (rejecting `.` and `..`), opens the
-selected run directory and reads its manifest relative to a no-follow
-directory handle, and creates the result and updates the manifest through
-that handle, rejecting symlinked manifests or results. It accepts only exact
+Run completion requires a safe run ID (rejecting `.` and `..`), matches the
+manifest directory name, opens files nonblocking through no-follow handles and
+requires regular files, and unmarshals the entire manifest so trailing data is
+rejected. It creates the result exclusively and replaces the manifest
+atomically with a newly created file rather than truncating a potentially
+hard-linked inode, with relative cleanup on failure. It accepts only exact
 independently constructed path spellings: physical runs paths, current
 lexical paths, or a verified legacy lexical state-root spelling whose symlinks
 still resolve to the selected physical state root and runs directory, and

@@ -2,6 +2,7 @@ package runbinding
 
 import (
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -12,6 +13,7 @@ func withCaptureHooks(t *testing.T, instructionHook, headHook func()) {
 	afterInstructionSnapshot = func() {}
 	afterHeadResolved = func() {}
 	duringInstructionRecheck = func() {}
+	afterRuntimeRecheck = func() {}
 	if instructionHook != nil {
 		afterInstructionSnapshot = instructionHook
 	}
@@ -22,6 +24,7 @@ func withCaptureHooks(t *testing.T, instructionHook, headHook func()) {
 		afterInstructionSnapshot = func() {}
 		afterHeadResolved = func() {}
 		duringInstructionRecheck = func() {}
+		afterRuntimeRecheck = func() {}
 	})
 }
 
@@ -266,4 +269,114 @@ func TestCaptureRevalidatesRuntimeAfterInstructionRecheck(t *testing.T) {
 			t.Fatalf("recheck state root retarget error = %v, want state-root refusal", err)
 		}
 	})
+}
+
+func TestCaptureDetectsInstructionChangeDuringRuntimeRecheck(t *testing.T) {
+	repo, cwd := newBindingRepo(t)
+	stateRoot := filepath.Join(t.TempDir(), "state")
+	old := afterRuntimeRecheck
+	afterRuntimeRecheck = func() {
+		if err := os.WriteFile(filepath.Join(repo, "AGENTS.md"), []byte("# changed during final runtime check\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Cleanup(func() { afterRuntimeRecheck = old })
+	if _, err := Capture(Options{WorkDir: repo, Cwd: cwd, StateRoot: stateRoot, Prompt: []byte("prompt")}); err == nil || !strings.Contains(err.Error(), "instruction files changed during capture") {
+		t.Fatalf("instruction mutation during runtime recheck error = %v, want refusal", err)
+	}
+}
+
+func TestCaptureBindsStagedIndexChanges(t *testing.T) {
+	repo, cwd := newBindingRepo(t)
+	stateRoot := filepath.Join(t.TempDir(), "state")
+	expected, err := Capture(Options{WorkDir: repo, Cwd: cwd, StateRoot: stateRoot, Prompt: []byte("prompt")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(repo, "tracked.txt"), []byte("two\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	runTestGit(t, repo, "add", "tracked.txt")
+	if err := os.WriteFile(filepath.Join(repo, "tracked.txt"), []byte("one\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	current, err := Capture(Options{WorkDir: repo, Cwd: cwd, StateRoot: stateRoot, Prompt: []byte("prompt")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	mismatches := Compare(expected, current, CompareOptions{})
+	if !hasMismatch(mismatches, "workdir_diff_sha256 preview=") {
+		t.Fatalf("staged edit hidden by restored worktree mismatches = %v", mismatches)
+	}
+}
+
+func TestCaptureBindsSubmoduleChangesAndRejectsDirtySubmodules(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git unavailable")
+	}
+	subRepo := t.TempDir()
+	runTestGit(t, subRepo, "init", "-b", "main")
+	if err := os.WriteFile(filepath.Join(subRepo, "a.txt"), []byte("one\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	runTestGit(t, subRepo, "add", "a.txt")
+	runTestGit(t, subRepo, "commit", "-m", "sub one")
+	firstCommit := runTestGit(t, subRepo, "rev-parse", "HEAD")
+	if err := os.WriteFile(filepath.Join(subRepo, "a.txt"), []byte("two\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	runTestGit(t, subRepo, "commit", "-am", "sub two")
+	secondCommit := runTestGit(t, subRepo, "rev-parse", "HEAD")
+
+	repo := t.TempDir()
+	cwd := t.TempDir()
+	runTestGit(t, repo, "init", "-b", "main")
+	if err := os.WriteFile(filepath.Join(repo, "tracked.txt"), []byte("one\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	runTestGit(t, repo, "add", "tracked.txt")
+	runTestGit(t, repo, "commit", "-m", "initial")
+	if _, err := runTestGitAllowFail(repo, "-c", "protocol.file.allow=always", "submodule", "add", subRepo, "sub"); err != nil {
+		t.Skipf("submodule add unavailable: %v", err)
+	}
+	runTestGit(t, repo, "commit", "-m", "add submodule")
+	runTestGit(t, repo, "config", "diff.ignoreSubmodules", "all")
+	stateRoot := filepath.Join(t.TempDir(), "state")
+	expected, err := Capture(Options{WorkDir: repo, Cwd: cwd, StateRoot: stateRoot, Prompt: []byte("prompt")})
+	if err != nil {
+		t.Fatalf("clean submodule capture: %v", err)
+	}
+	subPath := filepath.Join(repo, "sub")
+	runTestGit(t, subPath, "checkout", "-q", firstCommit)
+	runTestGit(t, repo, "add", "sub")
+	current, err := Capture(Options{WorkDir: repo, Cwd: cwd, StateRoot: stateRoot, Prompt: []byte("prompt")})
+	if err != nil {
+		t.Fatalf("staged gitlink capture: %v", err)
+	}
+	mismatches := Compare(expected, current, CompareOptions{})
+	if !hasMismatch(mismatches, "workdir_diff_sha256 preview=") {
+		t.Fatalf("staged gitlink change ignored: %v", mismatches)
+	}
+	runTestGit(t, subPath, "checkout", "-q", secondCommit)
+	runTestGit(t, repo, "add", "sub")
+	if err := os.WriteFile(filepath.Join(subPath, "a.txt"), []byte("dirty\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Capture(Options{WorkDir: repo, Cwd: cwd, StateRoot: stateRoot, Prompt: []byte("prompt")}); err == nil || !strings.Contains(err.Error(), "dirty submodule") {
+		t.Fatalf("dirty submodule capture error = %v, want dirty-submodule refusal", err)
+	}
+}
+
+func runTestGitAllowFail(dir string, args ...string) (string, error) {
+	cmd := exec.Command("git", append([]string{"-C", dir}, args...)...)
+	cmd.Env = append(os.Environ(),
+		"GIT_CONFIG_GLOBAL=/dev/null",
+		"GIT_CONFIG_NOSYSTEM=1",
+		"GIT_AUTHOR_NAME=Test",
+		"GIT_AUTHOR_EMAIL=test@example.invalid",
+		"GIT_COMMITTER_NAME=Test",
+		"GIT_COMMITTER_EMAIL=test@example.invalid",
+	)
+	output, err := cmd.CombinedOutput()
+	return string(output), err
 }

@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"golang.org/x/sys/unix"
 )
@@ -36,7 +37,7 @@ func walkVerifiedDirPath(path string, create bool) (*anchoredDir, error) {
 	if !filepath.IsAbs(path) {
 		return nil, fmt.Errorf("verified state path %q is not absolute", path)
 	}
-	rootFD, err := unix.Open("/", unix.O_RDONLY|unix.O_DIRECTORY|unix.O_CLOEXEC, 0)
+	rootFD, err := unix.Open("/", dirHandleFlags(), 0)
 	if err != nil {
 		return nil, fmt.Errorf("open filesystem root: %w", err)
 	}
@@ -49,7 +50,7 @@ func walkVerifiedDirPath(path string, create bool) (*anchoredDir, error) {
 			_ = unix.Close(current)
 			return nil, fmt.Errorf("verified state path %q contains ..", path)
 		}
-		flags := unix.O_RDONLY | unix.O_DIRECTORY | unix.O_NOFOLLOW | unix.O_CLOEXEC
+		flags := dirHandleFlags()
 		next, openErr := unix.Openat(current, part, flags, 0)
 		if openErr == unix.ENOENT && create {
 			if mkErr := unix.Mkdirat(current, part, 0o700); mkErr != nil && mkErr != unix.EEXIST {
@@ -67,6 +68,17 @@ func walkVerifiedDirPath(path string, create bool) (*anchoredDir, error) {
 				return nil, fmt.Errorf("verified state path %q component %q is not a physical directory: %w", path, part, openErr)
 			}
 			return nil, fmt.Errorf("open verified state directory %q component %q: %w", path, part, openErr)
+		}
+		var stat unix.Stat_t
+		if statErr := unix.Fstat(next, &stat); statErr != nil {
+			_ = unix.Close(next)
+			_ = unix.Close(current)
+			return nil, fmt.Errorf("inspect verified state directory %q component %q: %w", path, part, statErr)
+		}
+		if stat.Mode&unix.S_IFMT != unix.S_IFDIR {
+			_ = unix.Close(next)
+			_ = unix.Close(current)
+			return nil, fmt.Errorf("verified state path %q component %q is not a physical directory", path, part)
 		}
 		_ = unix.Close(current)
 		current = next
@@ -106,9 +118,18 @@ func (d *anchoredDir) openSubdir(name string) (*anchoredDir, error) {
 	if err != nil {
 		return nil, err
 	}
-	childFD, err := unix.Openat(fd, name, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+	childFD, err := unix.Openat(fd, name, dirHandleFlags(), 0)
 	if err != nil {
 		return nil, &os.PathError{Op: "openat", Path: filepath.Join(d.path, name), Err: err}
+	}
+	var stat unix.Stat_t
+	if statErr := unix.Fstat(childFD, &stat); statErr != nil {
+		_ = unix.Close(childFD)
+		return nil, &os.PathError{Op: "fstat", Path: filepath.Join(d.path, name), Err: statErr}
+	}
+	if stat.Mode&unix.S_IFMT != unix.S_IFDIR {
+		_ = unix.Close(childFD)
+		return nil, fmt.Errorf("verified run directory %q is not a physical directory", filepath.Join(d.path, name))
 	}
 	return newAnchoredDir(childFD, filepath.Join(d.path, name)), nil
 }
@@ -137,6 +158,41 @@ func (d *anchoredDir) writeFile(name string, data []byte, exclusive bool) error 
 		return err
 	}
 	return nil
+}
+
+func (d *anchoredDir) writeFileAtomic(name string, data []byte) error {
+	fd, err := d.dirFD()
+	if err != nil {
+		return err
+	}
+	for attempt := 0; attempt < 5; attempt++ {
+		tmpName := fmt.Sprintf(".%s.tmp.%d.%d", name, os.Getpid(), time.Now().UnixNano()+int64(attempt))
+		flags := unix.O_WRONLY | unix.O_CREAT | unix.O_EXCL | unix.O_NOFOLLOW | unix.O_CLOEXEC
+		fileFD, openErr := unix.Openat(fd, tmpName, flags, 0o600)
+		if openErr != nil {
+			if openErr == unix.EEXIST {
+				continue
+			}
+			return &os.PathError{Op: "openat", Path: filepath.Join(d.path, tmpName), Err: openErr}
+		}
+		file := os.NewFile(uintptr(fileFD), filepath.Join(d.path, tmpName))
+		_, writeErr := file.Write(data)
+		closeErr := file.Close()
+		if writeErr != nil {
+			_ = unix.Unlinkat(fd, tmpName, 0)
+			return writeErr
+		}
+		if closeErr != nil {
+			_ = unix.Unlinkat(fd, tmpName, 0)
+			return closeErr
+		}
+		if renameErr := unix.Renameat(fd, tmpName, fd, name); renameErr != nil {
+			_ = unix.Unlinkat(fd, tmpName, 0)
+			return &os.PathError{Op: "renameat", Path: filepath.Join(d.path, name), Err: renameErr}
+		}
+		return nil
+	}
+	return fmt.Errorf("could not allocate a temporary file for %q", filepath.Join(d.path, name))
 }
 
 func (d *anchoredDir) createExclusive(name string) (*os.File, error) {
@@ -175,25 +231,25 @@ func (d *anchoredDir) resultHasContent(name string) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	if info.IsDir() {
-		return false, fmt.Errorf("%q is a directory", filepath.Join(d.path, name))
-	}
 	return info.Size() > 0, nil
 }
 
-func (d *anchoredDir) executorResult(name string) (string, *os.File, error) {
-	if d == nil || d.file == nil {
-		return "", nil, fmt.Errorf("verified directory handle is closed")
-	}
-	fdDir := "/proc/self/fd"
-	if info, err := os.Stat(fdDir); err != nil || !info.IsDir() {
-		fdDir = "/dev/fd"
-		if info, err := os.Stat(fdDir); err != nil || !info.IsDir() {
-			return "", nil, fmt.Errorf("cannot bind executor result destination: no fd directory available")
+func (d *anchoredDir) executorShellResultPathTemplate() (string, error) {
+	info, err := os.Stat("/proc/self/fd")
+	if err != nil || !info.IsDir() {
+		if err == nil {
+			err = fmt.Errorf("not a directory")
 		}
+		return "", fmt.Errorf("verified run execution requires /proc fd path support: %w", err)
 	}
-	// ExtraFiles[0] is fd 3 in the child process on Unix.
-	return fdDir + "/3/" + name, d.file, nil
+	shellInfo, err := os.Stat("/bin/sh")
+	if err != nil || shellInfo.IsDir() {
+		if err == nil {
+			err = fmt.Errorf("is a directory")
+		}
+		return "", fmt.Errorf("verified run execution requires /bin/sh: %w", err)
+	}
+	return "/proc/$$/fd/3", nil
 }
 
 func (d *anchoredDir) openRead(name string) (*os.File, error) {
@@ -201,11 +257,21 @@ func (d *anchoredDir) openRead(name string) (*os.File, error) {
 	if err != nil {
 		return nil, err
 	}
-	fileFD, err := unix.Openat(fd, name, unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+	fileFD, err := unix.Openat(fd, name, unix.O_RDONLY|unix.O_NONBLOCK|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
 	if err != nil {
 		return nil, &os.PathError{Op: "openat", Path: filepath.Join(d.path, name), Err: err}
 	}
-	return os.NewFile(uintptr(fileFD), filepath.Join(d.path, name)), nil
+	file := os.NewFile(uintptr(fileFD), filepath.Join(d.path, name))
+	info, err := file.Stat()
+	if err != nil {
+		_ = file.Close()
+		return nil, &os.PathError{Op: "fstat", Path: filepath.Join(d.path, name), Err: err}
+	}
+	if !info.Mode().IsRegular() {
+		_ = file.Close()
+		return nil, fmt.Errorf("%q is not a regular file (%s)", filepath.Join(d.path, name), info.Mode())
+	}
+	return file, nil
 }
 
 func (d *anchoredDir) openAppend(name string) (*os.File, error) {
@@ -213,9 +279,25 @@ func (d *anchoredDir) openAppend(name string) (*os.File, error) {
 	if err != nil {
 		return nil, err
 	}
-	fileFD, err := unix.Openat(fd, name, unix.O_WRONLY|unix.O_CREAT|unix.O_APPEND|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0o600)
+	info, err := d.openRead(name)
+	if err == nil {
+		_ = info.Close()
+	} else if !errors.Is(err, fs.ErrNotExist) && !os.IsNotExist(err) {
+		return nil, err
+	}
+	fileFD, err := unix.Openat(fd, name, unix.O_WRONLY|unix.O_CREAT|unix.O_APPEND|unix.O_NONBLOCK|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0o600)
 	if err != nil {
 		return nil, &os.PathError{Op: "openat", Path: filepath.Join(d.path, name), Err: err}
 	}
-	return os.NewFile(uintptr(fileFD), filepath.Join(d.path, name)), nil
+	file := os.NewFile(uintptr(fileFD), filepath.Join(d.path, name))
+	statInfo, err := file.Stat()
+	if err != nil {
+		_ = file.Close()
+		return nil, err
+	}
+	if !statInfo.Mode().IsRegular() {
+		_ = file.Close()
+		return nil, fmt.Errorf("%q is not a regular file (%s)", filepath.Join(d.path, name), statInfo.Mode())
+	}
+	return file, nil
 }

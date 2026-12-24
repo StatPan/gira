@@ -38,6 +38,7 @@ var (
 	afterInstructionSnapshot = func() {}
 	afterHeadResolved        = func() {}
 	duringInstructionRecheck = func() {}
+	afterRuntimeRecheck      = func() {}
 )
 
 // FileBinding records one instruction file resolved upward from a source root.
@@ -154,8 +155,10 @@ func Capture(opts Options) (Binding, error) {
 	}
 	// Diff against the captured commit rather than the symbolic name HEAD so a
 	// commit made by another process during the git subprocess sequence cannot
-	// keep the old HEAD with an empty diff.
-	diff, err := gitOutput(topLevelPath, "diff", "--no-ext-diff", "--no-textconv", "--no-relative", "--no-color", "--no-renames", "--binary", headSHA)
+	// keep the old HEAD with an empty diff. Both the worktree diff and the
+	// staged index diff are bound, and submodule ignoring is explicitly
+	// disabled.
+	diffDigest, err := captureTrackedDiffDigest(topLevelPath, headSHA)
 	if err != nil {
 		return Binding{}, fmt.Errorf("resolve workdir tracked diff: %w", err)
 	}
@@ -204,11 +207,11 @@ func Capture(opts Options) (Binding, error) {
 	if err := rejectHiddenIndexFlags(recheckTopLevelPath); err != nil {
 		return Binding{}, err
 	}
-	recheckDiff, err := gitOutput(recheckTopLevelPath, "diff", "--no-ext-diff", "--no-textconv", "--no-relative", "--no-color", "--no-renames", "--binary", headSHA)
+	recheckDiffDigest, err := captureTrackedDiffDigest(recheckTopLevelPath, headSHA)
 	if err != nil {
 		return Binding{}, fmt.Errorf("recheck workdir tracked diff: %w", err)
 	}
-	if !bytes.Equal(diff, recheckDiff) {
+	if recheckDiffDigest != diffDigest {
 		return Binding{}, fmt.Errorf("workdir tracked changes changed during capture; retry")
 	}
 	recheckStateRoot, err := ResolveTargetPath(opts.StateRoot)
@@ -233,18 +236,72 @@ func Capture(opts Options) (Binding, error) {
 	if lastHeadSHA != headSHA {
 		return Binding{}, fmt.Errorf("workdir git HEAD changed from %s to %s during capture; retry", headSHA, lastHeadSHA)
 	}
+	afterRuntimeRecheck()
+	// Revalidate the instruction snapshot after the final git and storage
+	// operations so an instruction-file change made during those reads cannot
+	// leave a stale digest.
+	lastFiles, err := readInstructions()
+	if err != nil {
+		return Binding{}, err
+	}
+	if !sameInstructionBindings(files, lastFiles) {
+		return Binding{}, fmt.Errorf("instruction files changed during capture; retry")
+	}
+	files = lastFiles
 	binding := Binding{
 		SchemaVersion:     SchemaVersion,
 		WorkDir:           workDir,
 		WorkDirHeadSHA:    headSHA,
 		WorkDirTopLevel:   topLevelPath,
-		WorkDirDiffSHA256: sha256Hex(diff),
+		WorkDirDiffSHA256: diffDigest,
 		InstructionFiles:  files,
 		StateRoot:         stateRoot,
 		RunsDir:           runsDir,
 		PromptSHA256:      sha256Hex(opts.Prompt),
 	}
 	return binding, nil
+}
+
+func captureTrackedDiffDigest(topLevelPath, headSHA string) (string, error) {
+	baseArgs := []string{
+		"diff",
+		"--no-ext-diff",
+		"--no-textconv",
+		"--no-relative",
+		"--no-color",
+		"--no-renames",
+		"--binary",
+		"--ignore-submodules=none",
+	}
+	worktree, err := gitOutput(topLevelPath, append(append([]string(nil), baseArgs...), headSHA)...)
+	if err != nil {
+		return "", fmt.Errorf("worktree diff: %w", err)
+	}
+	if err := rejectDirtySubmodules(worktree); err != nil {
+		return "", err
+	}
+	staged, err := gitOutput(topLevelPath, append(append([]string(nil), baseArgs...), "--cached", headSHA)...)
+	if err != nil {
+		return "", fmt.Errorf("staged diff: %w", err)
+	}
+	if err := rejectDirtySubmodules(staged); err != nil {
+		return "", err
+	}
+	var combined bytes.Buffer
+	fmt.Fprintf(&combined, "worktree\x00%d\x00", len(worktree))
+	combined.Write(worktree)
+	fmt.Fprintf(&combined, "staged\x00%d\x00", len(staged))
+	combined.Write(staged)
+	return sha256Hex(combined.Bytes()), nil
+}
+
+func rejectDirtySubmodules(diff []byte) error {
+	for _, line := range bytes.Split(diff, []byte("\n")) {
+		if bytes.HasPrefix(line, []byte("+Subproject commit ")) && bytes.HasSuffix(line, []byte("-dirty")) {
+			return fmt.Errorf("dirty submodule working tree detected in tracked diff; clean or commit submodule changes before using local binding")
+		}
+	}
+	return nil
 }
 
 func sameInstructionBindings(a, b []FileBinding) bool {

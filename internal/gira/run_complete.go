@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -95,14 +96,17 @@ func BuildRunCompleteReport(input RunCompleteInput) (RunCompleteReport, error) {
 		}
 		return RunCompleteReport{}, fmt.Errorf("open run manifest: %w", err)
 	}
-	var manifest RunManifest
-	decodeErr := json.NewDecoder(manifestFile).Decode(&manifest)
+	manifestData, readErr := io.ReadAll(manifestFile)
 	closeErr := manifestFile.Close()
-	if decodeErr != nil {
-		return RunCompleteReport{}, fmt.Errorf("read run manifest: %w", decodeErr)
+	if readErr != nil {
+		return RunCompleteReport{}, fmt.Errorf("read run manifest: %w", readErr)
 	}
 	if closeErr != nil {
 		return RunCompleteReport{}, fmt.Errorf("close run manifest: %w", closeErr)
+	}
+	var manifest RunManifest
+	if decodeErr := json.Unmarshal(manifestData, &manifest); decodeErr != nil {
+		return RunCompleteReport{}, fmt.Errorf("read run manifest: %w", decodeErr)
 	}
 	if manifest.RunID != runID {
 		return RunCompleteReport{}, fmt.Errorf("run %q manifest run_id %q does not match its directory", runID, manifest.RunID)
@@ -238,13 +242,13 @@ func BuildRunCompleteReport(input RunCompleteInput) (RunCompleteReport, error) {
 		_ = runDirHandle.remove("result.md")
 		return RunCompleteReport{}, fmt.Errorf("close run result: %w", err)
 	}
-	manifestData, err := json.MarshalIndent(manifest, "", "  ")
+	updatedManifestData, err := json.MarshalIndent(manifest, "", "  ")
 	if err != nil {
 		_ = runDirHandle.remove("result.md")
 		return RunCompleteReport{}, fmt.Errorf("encode run manifest: %w", err)
 	}
-	manifestData = append(manifestData, '\n')
-	if err := runDirHandle.writeFile("manifest.json", manifestData, false); err != nil {
+	updatedManifestData = append(updatedManifestData, '\n')
+	if err := runDirHandle.writeFileAtomic("manifest.json", updatedManifestData); err != nil {
 		_ = runDirHandle.remove("result.md")
 		return RunCompleteReport{}, fmt.Errorf("write run manifest: %w", err)
 	}

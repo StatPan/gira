@@ -76,8 +76,12 @@ func TestCaptureAndCompareMatch(t *testing.T) {
 	if binding.WorkDirTopLevel != top {
 		t.Fatalf("workdir_top_level = %q, want %q", binding.WorkDirTopLevel, top)
 	}
-	if binding.WorkDirDiffSHA256 != sha256String("") {
-		t.Fatalf("clean workdir diff hash = %q, want empty digest", binding.WorkDirDiffSHA256)
+	cleanDigest, err := captureTrackedDiffDigest(top, head)
+	if err != nil {
+		t.Fatalf("capture clean tracked diff digest: %v", err)
+	}
+	if binding.WorkDirDiffSHA256 != cleanDigest {
+		t.Fatalf("clean workdir diff hash = %q, want %q", binding.WorkDirDiffSHA256, cleanDigest)
 	}
 	if binding.PromptSHA256 != sha256String("prompt-a") {
 		t.Fatalf("prompt_sha256 = %q", binding.PromptSHA256)

@@ -26,10 +26,10 @@ Commands that evaluate `finish_review_policy`:
   blockers without merging; `gira merge queue --apply` evaluates each pull
   request against the live base immediately before dispatch, checks that the
   listed and evaluated PR head SHA match, pins the merge to that evaluated head
-  SHA, and skips every blocked pull request. When a committed finish policy is
-  present, its review evidence supersedes the generic review-gate
-  `missing_approval` blocker; `gira review queue` itself remains the unchanged
-  label-and-routing view.
+  SHA, and skips every blocked pull request. For the recorded review policies
+  (`required_or_recorded_independent` and `recorded_only`), recorded receipt
+  evidence supersedes the generic review-gate `missing_approval` blocker;
+  `gira review queue` itself remains the unchanged label-and-routing view.
 - `gira ticket status` reports the policy and review evidence for an in-review
   linked pull request.
 - `gira review queue` remains the label-and-routing queue and does not merge or

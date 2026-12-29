@@ -330,9 +330,9 @@ func (c *policyActivationOrderingClient) ListOpenIssues() ([]ReviewIssue, error)
 func (c *policyActivationOrderingClient) EvaluateFinishReviewPolicy(number int) (FinishPolicyDecision, error) {
 	c.evalOrder = append(c.evalOrder, number)
 	if c.activated {
-		return FinishPolicyDecision{Blocker: "review_required_but_absent", Remediation: "Record a current-head independent review receipt.", HeadSHA: strings.Repeat("d", 40), PolicyActive: true}, nil
+		return FinishPolicyDecision{Blocker: "review_required_but_absent", Remediation: "Record a current-head independent review receipt.", HeadSHA: strings.Repeat("d", 40), PolicyValue: FinishReviewPolicyRecordedOnly}, nil
 	}
-	return FinishPolicyDecision{HeadSHA: strings.Repeat("c", 40), PolicyActive: true}, nil
+	return FinishPolicyDecision{HeadSHA: strings.Repeat("c", 40), PolicyValue: FinishReviewPolicyRecordedOnly}, nil
 }
 
 func (c *policyActivationOrderingClient) MergePRAtHead(number int, headSHA string) error {
@@ -491,6 +491,113 @@ func TestMergeQueueBlocksWhenHeadChangesBetweenListingAndFinishEvaluation(t *tes
 	for _, call := range runner.calls {
 		if strings.HasPrefix(call, "gh pr merge ") {
 			t.Fatalf("stale queue snapshot must not issue merge: %v", runner.calls)
+		}
+	}
+}
+
+func TestMergeQueueNonePolicyKeepsManagedApprovalBlocker(t *testing.T) {
+	t.Chdir(t.TempDir())
+	const (
+		prNumber = 99
+		headSHA  = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+		baseSHA  = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+	)
+	now := time.Date(2026, 5, 1, 0, 0, 0, 0, time.UTC)
+	prView := mustJSON(t, map[string]any{
+		"number":         prNumber,
+		"state":          "OPEN",
+		"isDraft":        false,
+		"reviewDecision": "REVIEW_REQUIRED",
+		"headRefOid":     headSHA,
+		"baseRefOid":     baseSHA,
+		"baseRefName":    "main",
+		"url":            "https://github.com/StatPan/gira/pull/99",
+		"author":         map[string]string{"login": "pr-author-fixture"},
+	})
+	config := "repo: StatPan/gira\nfinish_review_policy: none\nprofiles:\n  default:\n    labels: []\n"
+	runner := &finishPolicyTestRunner{outputs: map[string][]byte{
+		fmt.Sprintf("gh pr view %d --repo StatPan/gira --json number,state,isDraft,reviewDecision,headRefOid,baseRefOid,baseRefName,url,author", prNumber): prView,
+		fmt.Sprintf("gh api repos/StatPan/gira/contents/.gira/config.yaml --method GET -f ref=%s", baseSHA):                                                githubContentsFile(".gira/config.yaml", config),
+		"gh api repos/StatPan/gira/git/ref/heads/main --jq .object.sha":                                                                                    []byte(baseSHA + "\n"),
+	}, errs: map[string]error{}}
+	client := recordedOnlyMergeQueueClient(t, runner, prNumber, headSHA)
+	client.prs[0].ReviewDecision = "REVIEW_REQUIRED"
+
+	report, err := BuildMergeQueue(client, now, true)
+	if err != nil {
+		t.Fatalf("BuildMergeQueue err=%v", err)
+	}
+	if len(client.merged) != 0 || len(report.Merged) != 0 || len(report.Blocked) != 1 || !contains(report.Blocked[0].Blockers, BlockerMissingApproval) {
+		t.Fatalf("none policy must keep managed approval blocker: report=%+v merged=%v", report, client.merged)
+	}
+	for _, call := range runner.calls {
+		if strings.HasPrefix(call, "gh pr merge ") {
+			t.Fatalf("unapproved PR under none policy must not be merged: %v", runner.calls)
+		}
+	}
+}
+
+func TestGHReviewGateClientListOpenPRsReadsCheckRunConclusion(t *testing.T) {
+	const (
+		passHead = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+		failHead = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+	)
+	const listCommand = "gh pr list --repo StatPan/gira --state open --limit 200 --json number,title,body,url,headRefOid,isDraft,reviewDecision,statusCheckRollup,labels,reviewRequests,assignees,updatedAt"
+	rows := mustJSON(t, []map[string]any{
+		{
+			"number": 110, "title": "Passing", "body": "Closes #110", "url": "https://example.test/110", "headRefOid": passHead,
+			"isDraft": false, "reviewDecision": "APPROVED", "statusCheckRollup": []map[string]any{{"__typename": "CheckRun", "status": "COMPLETED", "conclusion": "SUCCESS", "name": "ci"}},
+			"labels": []any{}, "reviewRequests": []any{}, "assignees": []any{}, "updatedAt": "2026-04-30T00:00:00Z",
+		},
+		{
+			"number": 111, "title": "Failing", "body": "Closes #111", "url": "https://example.test/111", "headRefOid": failHead,
+			"isDraft": false, "reviewDecision": "REVIEW_REQUIRED", "statusCheckRollup": []map[string]any{{"__typename": "CheckRun", "status": "COMPLETED", "conclusion": "FAILURE", "name": "ci"}},
+			"labels": []any{}, "reviewRequests": []any{}, "assignees": []any{}, "updatedAt": "2026-04-30T00:00:00Z",
+		},
+	})
+	runner := &finishPolicyTestRunner{outputs: map[string][]byte{listCommand: rows}, errs: map[string]error{}}
+	repo, _ := ParseRepoRef("StatPan/gira")
+	prs, err := NewGHReviewGateClient(repo, runner).ListOpenPRs()
+	if err != nil {
+		t.Fatalf("ListOpenPRs err=%v", err)
+	}
+	if len(prs) != 2 || prs[0].CheckStatus != "passing" || prs[0].HeadSHA != passHead || prs[1].CheckStatus != "failing" || prs[1].HeadSHA != failHead {
+		t.Fatalf("check rollup conclusions not parsed: %+v", prs)
+	}
+}
+
+func TestMergeQueueRecordedReceiptStillBlocksFailingCheckRun(t *testing.T) {
+	t.Chdir(t.TempDir())
+	const (
+		prNumber = 112
+		headSHA  = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+		baseSHA  = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+	)
+	now := time.Date(2026, 5, 1, 0, 0, 0, 0, time.UTC)
+	status := DevPRStatusResult{
+		PRNumber:       prNumber,
+		HeadSHA:        headSHA,
+		BaseSHA:        baseSHA,
+		ReviewDecision: "REVIEW_REQUIRED",
+		Binding:        DevPRBinding{Trusted: true, BaseRef: "main"},
+	}
+	receipt := qaIndependentReceipt(status, "qa-recorder")
+	reviews := []finishReview{qaReceiptReview(t, 705, "qa-recorder", receipt)}
+	runner := recordedOnlyMergeQueueRunner(t, prNumber, headSHA, baseSHA, reviews)
+	client := recordedOnlyMergeQueueClient(t, runner, prNumber, headSHA)
+	client.prs[0].ReviewDecision = "REVIEW_REQUIRED"
+	client.prs[0].CheckStatus = "failing"
+
+	report, err := BuildMergeQueue(client, now, true)
+	if err != nil {
+		t.Fatalf("BuildMergeQueue err=%v", err)
+	}
+	if len(client.merged) != 0 || len(report.Merged) != 0 || len(report.Blocked) != 1 || !contains(report.Blocked[0].Blockers, BlockerFailingChecks) {
+		t.Fatalf("failing Actions check must block even with a valid receipt: report=%+v merged=%v", report, client.merged)
+	}
+	for _, call := range runner.calls {
+		if strings.HasPrefix(call, "gh pr merge ") {
+			t.Fatalf("failing-check PR must not be merged: %v", runner.calls)
 		}
 	}
 }

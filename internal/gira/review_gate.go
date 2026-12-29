@@ -90,7 +90,9 @@ func (c GHReviewGateClient) ListOpenPRs() ([]ReviewPR, error) {
 		IsDraft        bool   `json:"isDraft"`
 		ReviewDecision string `json:"reviewDecision"`
 		StatusRollup   []struct {
-			State string `json:"state"`
+			State      string `json:"state"`
+			Status     string `json:"status"`
+			Conclusion string `json:"conclusion"`
 		} `json:"statusCheckRollup"`
 		Labels []struct {
 			Name string `json:"name"`
@@ -134,11 +136,15 @@ func (c GHReviewGateClient) ListOpenPRs() ([]ReviewPR, error) {
 			allPass := true
 			anyFail := false
 			for _, s := range row.StatusRollup {
-				state := strings.ToUpper(strings.TrimSpace(s.State))
-				if state == "FAILURE" || state == "ERROR" || state == "TIMED_OUT" || state == "CANCELLED" {
+				value := strings.ToUpper(strings.TrimSpace(s.State))
+				if value == "" {
+					value = strings.ToUpper(strings.TrimSpace(s.Conclusion))
+				}
+				switch value {
+				case "FAILURE", "ERROR", "TIMED_OUT", "CANCELLED", "ACTION_REQUIRED", "STARTUP_FAILURE":
 					anyFail = true
 				}
-				if state != "SUCCESS" && state != "NEUTRAL" && state != "SKIPPED" {
+				if value != "SUCCESS" && value != "NEUTRAL" && value != "SKIPPED" {
 					allPass = false
 				}
 			}
@@ -331,10 +337,10 @@ func BuildMergeQueue(client ReviewGateClient, now time.Time, apply bool) (MergeQ
 				continue
 			}
 			decision = evaluated
-			if decision.PolicyActive {
-				// The committed finish policy now owns review evidence; its
-				// recorded receipt may arrive as a COMMENTED review that never
-				// sets GitHub's native APPROVED review decision.
+			if isRecordedReviewPolicy(decision.PolicyValue) {
+				// Recorded modes can accept a GO receipt submitted as a
+				// COMMENTED review, so the finish policy owns review evidence
+				// instead of the review gate's native-approval blocker.
 				suppressReviewGateApprovalBlocker(&item)
 			}
 			if decision.Blocker != "" {
@@ -572,10 +578,10 @@ func ExtractClosureIssueNumbers(body string) []int {
 
 // FinishPolicyDecision is the live finish-review evaluation for one PR.
 type FinishPolicyDecision struct {
-	Blocker      string `json:"blocker,omitempty"`
-	Remediation  string `json:"remediation,omitempty"`
-	HeadSHA      string `json:"head_sha,omitempty"`
-	PolicyActive bool   `json:"policy_active,omitempty"`
+	Blocker     string `json:"blocker,omitempty"`
+	Remediation string `json:"remediation,omitempty"`
+	HeadSHA     string `json:"head_sha,omitempty"`
+	PolicyValue string `json:"policy_value,omitempty"`
 }
 
 // FinishPolicyClient is optional. A client that can evaluate the committed
@@ -641,11 +647,10 @@ func (c GHReviewGateClient) EvaluateFinishReviewPolicy(number int) (FinishPolicy
 		if _, _, blocker, remediation := finishReviewBaseFreshness(c.repo, status, c.runner); blocker != "" {
 			decision.Blocker = blocker
 			decision.Remediation = remediation
-			decision.PolicyActive = true
 		}
 		return decision, nil
 	}
-	decision.PolicyActive = true
+	decision.PolicyValue = policy.Value
 	evidence := finishReviewEvidence(c.repo, status, policy, c.runner)
 	decision.Blocker = evidence.Blocker
 	decision.Remediation = evidence.Remediation

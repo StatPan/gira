@@ -11058,10 +11058,10 @@ type finishPolicyReviewClient struct {
 
 func (c finishPolicyReviewClient) EvaluateFinishReviewPolicy(number int) (gira.FinishPolicyDecision, error) {
 	return gira.FinishPolicyDecision{
-		Blocker:      c.blockers[number],
-		Remediation:  c.remediations[number],
-		HeadSHA:      strings.Repeat("a", 40),
-		PolicyActive: true,
+		Blocker:     c.blockers[number],
+		Remediation: c.remediations[number],
+		HeadSHA:     strings.Repeat("a", 40),
+		PolicyValue: gira.FinishReviewPolicyRecordedOnly,
 	}, nil
 }
 

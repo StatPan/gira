@@ -11056,8 +11056,12 @@ type finishPolicyReviewClient struct {
 	remediations map[int]string
 }
 
-func (c finishPolicyReviewClient) FinishReviewBlocker(number int) (string, string, error) {
-	return c.blockers[number], c.remediations[number], nil
+func (c finishPolicyReviewClient) EvaluateFinishReviewPolicy(number int) (gira.FinishPolicyDecision, error) {
+	return gira.FinishPolicyDecision{
+		Blocker:     c.blockers[number],
+		Remediation: c.remediations[number],
+		HeadSHA:     strings.Repeat("a", 40),
+	}, nil
 }
 
 type weeklyReviewClient struct {

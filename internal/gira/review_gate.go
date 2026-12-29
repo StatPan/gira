@@ -182,6 +182,17 @@ func (c GHReviewGateClient) MergePR(number int) error {
 	return err
 }
 
+// MergePRAtHead pins the merge request to the PR head that was evaluated so a
+// commit pushed after evaluation cannot be merged unreviewed.
+func (c GHReviewGateClient) MergePRAtHead(number int, headSHA string) error {
+	headSHA = strings.TrimSpace(headSHA)
+	if !isFullCommitSHA(headSHA) {
+		return fmt.Errorf("refuse merge: a full PR head SHA is required")
+	}
+	_, err := c.runner.Run("gh", "pr", "merge", fmt.Sprintf("%d", number), "--repo", c.repo.FullName(), "--squash", "--delete-branch", "--match-head-commit", headSHA)
+	return err
+}
+
 type ReviewQueueItem struct {
 	PR           ReviewPR            `json:"pr"`
 	RouteTo      string              `json:"route_to"`
@@ -271,37 +282,37 @@ func buildReviewQueueWithPolicy(client ReviewGateClient, now time.Time, policy R
 	return ReviewQueueReport{Repo: client.Repo().FullName(), Generated: now.UTC().Format(time.RFC3339), Policy: policy, Items: items}, nil
 }
 
+func appendFinishBlocker(item *ReviewQueueItem, blocker, remediation string, cause error) {
+	findingClass := ReviewFindingClassPolicy
+	message := remediation
+	if cause != nil {
+		blocker = "finish_review_unavailable"
+		message = cause.Error()
+		findingClass = ReviewFindingClassProvider
+	}
+	if blocker == "" {
+		return
+	}
+	if message == "" {
+		message = "finish review policy blocks this merge: " + blocker
+	}
+	item.Blockers = appendUniqueStrings(item.Blockers, blocker)
+	item.Findings = append(item.Findings, ReviewGateFinding{
+		FindingClass: findingClass,
+		Code:         blocker,
+		Enforced:     true,
+		Message:      message,
+		Target:       fmt.Sprintf("pr#%d", item.PR.Number),
+	})
+}
+
 func BuildMergeQueue(client ReviewGateClient, now time.Time, apply bool) (MergeQueueReport, error) {
 	queue, err := BuildReviewQueue(client, now)
 	if err != nil {
 		return MergeQueueReport{}, err
 	}
-	if finishClient, ok := client.(FinishPolicyClient); ok {
-		for i := range queue.Items {
-			blocker, remediation, finishErr := finishClient.FinishReviewBlocker(queue.Items[i].PR.Number)
-			findingClass := ReviewFindingClassPolicy
-			message := remediation
-			if finishErr != nil {
-				blocker = "finish_review_unavailable"
-				message = finishErr.Error()
-				findingClass = ReviewFindingClassProvider
-			}
-			if blocker == "" {
-				continue
-			}
-			if message == "" {
-				message = "finish review policy blocks this merge: " + blocker
-			}
-			queue.Items[i].Blockers = appendUniqueStrings(queue.Items[i].Blockers, blocker)
-			queue.Items[i].Findings = append(queue.Items[i].Findings, ReviewGateFinding{
-				FindingClass: findingClass,
-				Code:         blocker,
-				Enforced:     true,
-				Message:      message,
-				Target:       fmt.Sprintf("pr#%d", queue.Items[i].PR.Number),
-			})
-		}
-	}
+	finishClient, hasFinishPolicy := client.(FinishPolicyClient)
+	pinnedClient, canPinHead := client.(HeadPinnedMergeClient)
 	candidates := make([]ReviewQueueItem, 0)
 	blocked := make([]ReviewQueueItem, 0)
 	merged := make([]int, 0)
@@ -310,10 +321,39 @@ func BuildMergeQueue(client ReviewGateClient, now time.Time, apply bool) (MergeQ
 			blocked = append(blocked, item)
 			continue
 		}
+		decision := FinishPolicyDecision{}
+		if hasFinishPolicy {
+			// Evaluate each PR against the live base immediately before it can
+			// be dispatched, so an earlier merge in this run cannot activate a
+			// stricter policy after this PR was already judged.
+			evaluated, finishErr := finishClient.EvaluateFinishReviewPolicy(item.PR.Number)
+			if finishErr != nil {
+				appendFinishBlocker(&item, "", "", finishErr)
+				blocked = append(blocked, item)
+				continue
+			}
+			decision = evaluated
+			if decision.Blocker != "" {
+				appendFinishBlocker(&item, decision.Blocker, decision.Remediation, nil)
+				blocked = append(blocked, item)
+				continue
+			}
+			if canPinHead && !isFullCommitSHA(decision.HeadSHA) {
+				appendFinishBlocker(&item, "", "", fmt.Errorf("evaluated PR head SHA is unavailable"))
+				blocked = append(blocked, item)
+				continue
+			}
+		}
 		candidates = append(candidates, item)
 		if apply {
-			if err := client.MergePR(item.PR.Number); err != nil {
-				return MergeQueueReport{}, err
+			var mergeErr error
+			if hasFinishPolicy && canPinHead {
+				mergeErr = pinnedClient.MergePRAtHead(item.PR.Number, decision.HeadSHA)
+			} else {
+				mergeErr = client.MergePR(item.PR.Number)
+			}
+			if mergeErr != nil {
+				return MergeQueueReport{}, mergeErr
 			}
 			merged = append(merged, item.PR.Number)
 		}
@@ -515,20 +555,34 @@ func ExtractClosureIssueNumbers(body string) []int {
 	return issues
 }
 
+// FinishPolicyDecision is the live finish-review evaluation for one PR.
+type FinishPolicyDecision struct {
+	Blocker     string `json:"blocker,omitempty"`
+	Remediation string `json:"remediation,omitempty"`
+	HeadSHA     string `json:"head_sha,omitempty"`
+}
+
 // FinishPolicyClient is optional. A client that can evaluate the committed
 // finish review policy exposes it so the merge queue cannot bypass the same
 // gate that ticket finish enforces.
 type FinishPolicyClient interface {
-	FinishReviewBlocker(number int) (blocker string, remediation string, err error)
+	EvaluateFinishReviewPolicy(number int) (FinishPolicyDecision, error)
 }
 
-// FinishReviewBlocker evaluates the committed finish_review_policy at the PR
-// base commit and returns the same blocker finish would report. Repositories
-// with no committed policy keep the legacy merge-queue behavior.
-func (c GHReviewGateClient) FinishReviewBlocker(number int) (string, string, error) {
+// HeadPinnedMergeClient optionally lets a client pin a merge request to the
+// exact PR head that was evaluated.
+type HeadPinnedMergeClient interface {
+	MergePRAtHead(number int, headSHA string) error
+}
+
+// EvaluateFinishReviewPolicy evaluates the committed finish_review_policy at
+// the PR base commit and returns the same blocker finish would report.
+// Repositories with no committed policy keep the legacy merge-queue behavior
+// when their base is fresh.
+func (c GHReviewGateClient) EvaluateFinishReviewPolicy(number int) (FinishPolicyDecision, error) {
 	out, err := c.runner.Run("gh", "pr", "view", fmt.Sprintf("%d", number), "--repo", c.repo.FullName(), "--json", "number,state,isDraft,reviewDecision,headRefOid,baseRefOid,baseRefName,url,author")
 	if err != nil {
-		return "", "", err
+		return FinishPolicyDecision{}, err
 	}
 	var pr struct {
 		Number         int    `json:"number"`
@@ -544,7 +598,7 @@ func (c GHReviewGateClient) FinishReviewBlocker(number int) (string, string, err
 		} `json:"author"`
 	}
 	if err := json.Unmarshal(out, &pr); err != nil {
-		return "", "", fmt.Errorf("parse pr view: %w", err)
+		return FinishPolicyDecision{}, fmt.Errorf("parse pr view: %w", err)
 	}
 	if pr.Number == 0 {
 		pr.Number = number
@@ -561,12 +615,21 @@ func (c GHReviewGateClient) FinishReviewBlocker(number int) (string, string, err
 		Author:         pr.Author.Login,
 		Binding:        DevPRBinding{Trusted: true, Source: "merge_queue", BaseRef: pr.BaseRefName},
 	}
+	decision := FinishPolicyDecision{HeadSHA: status.HeadSHA}
 	policy := resolveFinishReviewPolicy(c.repo, status, c.runner)
 	if policy.Value == FinishReviewPolicyMissing && policy.ValidationError == "" {
 		// Repositories without a committed finish policy keep the legacy
-		// review-gate behavior; only an explicit contract adds this gate.
-		return "", "", nil
+		// review-gate behavior once the PR base is still fresh. If the base
+		// moved, an earlier merge could have activated a stricter policy, so
+		// fail closed instead of trusting the stale base.
+		if _, _, blocker, remediation := finishReviewBaseFreshness(c.repo, status, c.runner); blocker != "" {
+			decision.Blocker = blocker
+			decision.Remediation = remediation
+		}
+		return decision, nil
 	}
 	evidence := finishReviewEvidence(c.repo, status, policy, c.runner)
-	return evidence.Blocker, evidence.Remediation, nil
+	decision.Blocker = evidence.Blocker
+	decision.Remediation = evidence.Remediation
+	return decision, nil
 }

@@ -23,8 +23,9 @@ Commands that evaluate `finish_review_policy`:
 - `gira ticket finish` enforces the policy before merging and rechecks the
   linked PR immediately before merge dispatch.
 - `gira merge queue --dry-run` evaluates queued pull requests and reports
-  blockers without merging; `gira merge queue --apply` enforces the same
-  blockers and skips every blocked pull request.
+  blockers without merging; `gira merge queue --apply` evaluates each pull
+  request against the live base immediately before dispatch, pins the merge to
+  the evaluated head SHA, and skips every blocked pull request.
 - `gira ticket status` reports the policy and review evidence for an in-review
   linked pull request.
 - `gira review queue` remains the label-and-routing queue and does not merge or

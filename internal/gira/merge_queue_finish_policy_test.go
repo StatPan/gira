@@ -11,12 +11,18 @@ import (
 // finishAwareMergeQueueClient wraps the production finish-policy evaluator
 // with fixture PR listing and merge recording so tests can observe whether a
 // merge is actually attempted.
+type mergeQueuePinCall struct {
+	number int
+	head   string
+}
+
 type finishAwareMergeQueueClient struct {
 	repo        RepoRef
 	prs         []ReviewPR
 	merged      []int
 	finish      GHReviewGateClient
 	finishCalls []int
+	pinCalls    []mergeQueuePinCall
 }
 
 func (c *finishAwareMergeQueueClient) Repo() RepoRef { return c.repo }
@@ -40,9 +46,18 @@ func (c *finishAwareMergeQueueClient) MergePR(number int) error {
 	return nil
 }
 
-func (c *finishAwareMergeQueueClient) FinishReviewBlocker(number int) (string, string, error) {
+func (c *finishAwareMergeQueueClient) MergePRAtHead(number int, headSHA string) error {
+	if err := c.finish.MergePRAtHead(number, headSHA); err != nil {
+		return err
+	}
+	c.pinCalls = append(c.pinCalls, mergeQueuePinCall{number: number, head: headSHA})
+	c.merged = append(c.merged, number)
+	return nil
+}
+
+func (c *finishAwareMergeQueueClient) EvaluateFinishReviewPolicy(number int) (FinishPolicyDecision, error) {
 	c.finishCalls = append(c.finishCalls, number)
-	return c.finish.FinishReviewBlocker(number)
+	return c.finish.EvaluateFinishReviewPolicy(number)
 }
 
 func recordedOnlyMergeQueueRunner(t *testing.T, prNumber int, headSHA, baseSHA string, reviews []finishReview) *finishPolicyTestRunner {
@@ -78,6 +93,7 @@ func recordedOnlyMergeQueueRunner(t *testing.T, prNumber int, headSHA, baseSHA s
 		fmt.Sprintf("gh api repos/%s/contents/%s --method GET -f ref=%s", repoName, RecordedReviewGatePath, baseSHA):                                       githubContentsFile(RecordedReviewGatePath, gate),
 		fmt.Sprintf("gh api repos/%s/git/ref/heads/main --jq .object.sha", repoName):                                                                       []byte(baseSHA + "\n"),
 		fmt.Sprintf("gh api repos/%s/pulls/%d/reviews --paginate --slurp", repoName, prNumber):                                                             reviewsJSON,
+		fmt.Sprintf("gh pr merge %d --repo %s --squash --delete-branch --match-head-commit %s", prNumber, repoName, headSHA):                               []byte(`{"merged":true}`),
 	}
 	return &finishPolicyTestRunner{outputs: outputs, errs: map[string]error{}}
 }
@@ -194,6 +210,19 @@ func TestMergeQueueRecordedOnlyMergesCurrentHeadGOReceipt(t *testing.T) {
 	if len(client.merged) != 1 || client.merged[0] != prNumber {
 		t.Fatalf("merge calls=%v want [%d]", client.merged, prNumber)
 	}
+	if len(client.pinCalls) != 1 || client.pinCalls[0].number != prNumber || client.pinCalls[0].head != headSHA {
+		t.Fatalf("merge must be pinned to evaluated head %s: %+v", headSHA, client.pinCalls)
+	}
+	wantMerge := fmt.Sprintf("gh pr merge %d --repo StatPan/gira --squash --delete-branch --match-head-commit %s", prNumber, headSHA)
+	foundMerge := false
+	for _, call := range runner.calls {
+		if call == wantMerge {
+			foundMerge = true
+		}
+	}
+	if !foundMerge {
+		t.Fatalf("merge command missing head pin %q: %v", wantMerge, runner.calls)
+	}
 }
 
 func TestMergeQueueRecordedOnlyBlocksStaleReceipt(t *testing.T) {
@@ -258,6 +287,8 @@ func TestMergeQueueWithoutCommittedFinishPolicyKeepsLegacyBehavior(t *testing.T)
 			fmt.Sprintf("gh api repos/StatPan/gira/contents/.gira/config.toml --method GET -f ref=%s", baseSHA): fmt.Errorf("HTTP 404: Not Found"),
 		},
 	}
+	runner.outputs[fmt.Sprintf("gh api repos/StatPan/gira/git/ref/heads/main --jq .object.sha")] = []byte(baseSHA + "\n")
+	runner.outputs[fmt.Sprintf("gh pr merge %d --repo StatPan/gira --squash --delete-branch --match-head-commit %s", prNumber, headSHA)] = []byte(`{"merged":true}`)
 	client := recordedOnlyMergeQueueClient(t, runner, prNumber)
 	report, err := BuildMergeQueue(client, now, true)
 	if err != nil {
@@ -265,6 +296,153 @@ func TestMergeQueueWithoutCommittedFinishPolicyKeepsLegacyBehavior(t *testing.T)
 	}
 	if len(report.Blocked) != 0 || len(report.Merged) != 1 || report.Merged[0] != prNumber || len(client.merged) != 1 {
 		t.Fatalf("missing committed policy must keep legacy merge behavior: report=%+v mergedCalls=%v", report, client.merged)
+	}
+	if len(client.pinCalls) != 1 || client.pinCalls[0].head != headSHA {
+		t.Fatalf("legacy merge must still pin evaluated head %s: %+v", headSHA, client.pinCalls)
+	}
+}
+
+type policyActivationOrderingClient struct {
+	repo      RepoRef
+	prs       []ReviewPR
+	activated bool
+	evalOrder []int
+	merged    []int
+}
+
+func (c *policyActivationOrderingClient) Repo() RepoRef { return c.repo }
+
+func (c *policyActivationOrderingClient) ResolveOperationPolicy() (ResolvedOperationPolicy, error) {
+	return ResolvedOperationPolicy{OperationMode: OperationModeObservation, DeliveryPolicy: DeliveryPolicyNone, Source: "ordering_test"}, nil
+}
+
+func (c *policyActivationOrderingClient) ListOpenPRs() ([]ReviewPR, error) { return c.prs, nil }
+
+func (c *policyActivationOrderingClient) ListOpenIssues() ([]ReviewIssue, error) { return nil, nil }
+
+func (c *policyActivationOrderingClient) EvaluateFinishReviewPolicy(number int) (FinishPolicyDecision, error) {
+	c.evalOrder = append(c.evalOrder, number)
+	if c.activated {
+		return FinishPolicyDecision{Blocker: "review_required_but_absent", Remediation: "Record a current-head independent review receipt.", HeadSHA: strings.Repeat("d", 40)}, nil
+	}
+	return FinishPolicyDecision{HeadSHA: strings.Repeat("c", 40)}, nil
+}
+
+func (c *policyActivationOrderingClient) MergePRAtHead(number int, headSHA string) error {
+	c.merged = append(c.merged, number)
+	if number == 95 {
+		c.activated = true
+	}
+	return nil
+}
+
+func (c *policyActivationOrderingClient) MergePR(number int) error {
+	c.merged = append(c.merged, number)
+	if number == 95 {
+		c.activated = true
+	}
+	return nil
+}
+
+func TestMergeQueueReevaluatesPolicyImmediatelyBeforeEachMerge(t *testing.T) {
+	repo, _ := ParseRepoRef("StatPan/gira")
+	now := time.Date(2026, 5, 1, 0, 0, 0, 0, time.UTC)
+	client := &policyActivationOrderingClient{
+		repo: repo,
+		prs: []ReviewPR{
+			{Number: 95, Body: "Closes #95", ReviewDecision: "APPROVED", CheckStatus: "passing", UpdatedAt: "2026-04-30T00:00:00Z"},
+			{Number: 96, Body: "Closes #96", ReviewDecision: "APPROVED", CheckStatus: "passing", UpdatedAt: "2026-04-30T00:00:00Z"},
+		},
+	}
+	report, err := BuildMergeQueue(client, now, true)
+	if err != nil {
+		t.Fatalf("BuildMergeQueue err=%v", err)
+	}
+	if len(client.merged) != 1 || client.merged[0] != 95 || len(report.Merged) != 1 || report.Merged[0] != 95 {
+		t.Fatalf("activation merge must prevent the later PR from merging: merged=%v report=%+v", client.merged, report)
+	}
+	if len(report.Blocked) != 1 || report.Blocked[0].PR.Number != 96 || !contains(report.Blocked[0].Blockers, "review_required_but_absent") {
+		t.Fatalf("later PR must be blocked by the activated policy: %+v", report.Blocked)
+	}
+	if fmt.Sprint(client.evalOrder) != "[95 96]" {
+		t.Fatalf("evaluation order=%v want [95 96]", client.evalOrder)
+	}
+}
+
+type headDriftMergeQueueRunner struct {
+	static      *finishPolicyTestRunner
+	currentHead string
+	driftHead   string
+	mergeCalls  []string
+}
+
+func (r *headDriftMergeQueueRunner) Run(name string, args ...string) ([]byte, error) {
+	key := name + " " + strings.Join(args, " ")
+	if strings.HasPrefix(key, "gh pr view ") {
+		out, err := r.static.Run(name, args...)
+		if err == nil {
+			r.currentHead = r.driftHead
+		}
+		return out, err
+	}
+	if strings.HasPrefix(key, "gh pr merge ") {
+		r.mergeCalls = append(r.mergeCalls, key)
+		match := ""
+		for i, arg := range args {
+			if arg == "--match-head-commit" && i+1 < len(args) {
+				match = args[i+1]
+			}
+		}
+		if match != r.currentHead {
+			return nil, fmt.Errorf("merge refused: head changed from %s to %s", match, r.currentHead)
+		}
+		return []byte(`{"merged":true}`), nil
+	}
+	return r.static.Run(name, args...)
+}
+
+func TestMergeQueueApplyRefusesHeadChangedAfterEvaluation(t *testing.T) {
+	t.Chdir(t.TempDir())
+	const (
+		prNumber      = 97
+		evaluatedHead = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+		driftedHead   = "dddddddddddddddddddddddddddddddddddddddd"
+		baseSHA       = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+	)
+	now := time.Date(2026, 5, 1, 0, 0, 0, 0, time.UTC)
+	status := DevPRStatusResult{
+		PRNumber:       prNumber,
+		HeadSHA:        evaluatedHead,
+		BaseSHA:        baseSHA,
+		ReviewDecision: "APPROVED",
+		Binding:        DevPRBinding{Trusted: true, BaseRef: "main"},
+	}
+	receipt := qaIndependentReceipt(status, "qa-recorder")
+	reviews := []finishReview{qaReceiptReview(t, 703, "qa-recorder", receipt)}
+	static := recordedOnlyMergeQueueRunner(t, prNumber, evaluatedHead, baseSHA, reviews)
+	runner := &headDriftMergeQueueRunner{static: static, currentHead: evaluatedHead, driftHead: driftedHead}
+	repo, _ := ParseRepoRef("StatPan/gira")
+	client := &finishAwareMergeQueueClient{
+		repo: repo,
+		prs: []ReviewPR{{
+			Number:         prNumber,
+			Body:           fmt.Sprintf("Closes #%d", prNumber),
+			ReviewDecision: "APPROVED",
+			CheckStatus:    "passing",
+			UpdatedAt:      "2026-04-30T00:00:00Z",
+		}},
+		finish: NewGHReviewGateClient(repo, runner),
+	}
+	_, err := BuildMergeQueue(client, now, true)
+	if err == nil {
+		t.Fatal("merge must fail when the PR head moves after evaluation")
+	}
+	if len(client.merged) != 0 || len(client.pinCalls) != 0 {
+		t.Fatalf("head-drift merge must not be recorded: merged=%v pins=%+v", client.merged, client.pinCalls)
+	}
+	want := fmt.Sprintf("gh pr merge %d --repo StatPan/gira --squash --delete-branch --match-head-commit %s", prNumber, evaluatedHead)
+	if len(runner.mergeCalls) != 1 || runner.mergeCalls[0] != want {
+		t.Fatalf("merge call must pin evaluated head: got %v want [%s]", runner.mergeCalls, want)
 	}
 }
 

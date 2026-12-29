@@ -406,9 +406,12 @@ func BuildMergeQueue(client ReviewGateClient, now time.Time, apply bool) (MergeQ
 		candidates = append(candidates, item)
 		if apply {
 			var mergeErr error
-			if hasFinishPolicy && canPinHead {
+			switch {
+			case hasFinishPolicy && canPinHead:
 				mergeErr = pinnedClient.MergePRAtHead(item.PR.Number, decision.HeadSHA, decision.HeadRefName)
-			} else {
+			case hasFinishPolicy:
+				mergeErr = fmt.Errorf("refuse merge queue apply for PR #%d: client cannot pin the merge to the evaluated PR head", item.PR.Number)
+			default:
 				mergeErr = client.MergePR(item.PR.Number)
 			}
 			if mergeErr != nil {
@@ -647,21 +650,22 @@ type HeadPinnedMergeClient interface {
 // Repositories with no committed policy keep the legacy merge-queue behavior
 // when their base is fresh.
 func (c GHReviewGateClient) EvaluateFinishReviewPolicy(number int) (FinishPolicyDecision, error) {
-	out, err := c.runner.Run("gh", "pr", "view", fmt.Sprintf("%d", number), "--repo", c.repo.FullName(), "--json", "number,state,isDraft,reviewDecision,headRefOid,headRefName,baseRefOid,baseRefName,url,author,statusCheckRollup")
+	out, err := c.runner.Run("gh", "pr", "view", fmt.Sprintf("%d", number), "--repo", c.repo.FullName(), "--json", "number,state,isDraft,reviewDecision,headRefOid,headRefName,isCrossRepository,baseRefOid,baseRefName,url,author,statusCheckRollup")
 	if err != nil {
 		return FinishPolicyDecision{}, err
 	}
 	var pr struct {
-		Number         int    `json:"number"`
-		State          string `json:"state"`
-		IsDraft        bool   `json:"isDraft"`
-		ReviewDecision string `json:"reviewDecision"`
-		HeadRefOid     string `json:"headRefOid"`
-		HeadRefName    string `json:"headRefName"`
-		BaseRefOid     string `json:"baseRefOid"`
-		BaseRefName    string `json:"baseRefName"`
-		URL            string `json:"url"`
-		Author         struct {
+		Number            int    `json:"number"`
+		State             string `json:"state"`
+		IsDraft           bool   `json:"isDraft"`
+		ReviewDecision    string `json:"reviewDecision"`
+		HeadRefOid        string `json:"headRefOid"`
+		HeadRefName       string `json:"headRefName"`
+		IsCrossRepository bool   `json:"isCrossRepository"`
+		BaseRefOid        string `json:"baseRefOid"`
+		BaseRefName       string `json:"baseRefName"`
+		URL               string `json:"url"`
+		Author            struct {
 			Login string `json:"login"`
 		} `json:"author"`
 		StatusRollup []checkRollupRow `json:"statusCheckRollup"`
@@ -684,7 +688,13 @@ func (c GHReviewGateClient) EvaluateFinishReviewPolicy(number int) (FinishPolicy
 		Author:         pr.Author.Login,
 		Binding:        DevPRBinding{Trusted: true, Source: "merge_queue", BaseRef: pr.BaseRefName},
 	}
-	decision := FinishPolicyDecision{HeadSHA: status.HeadSHA, HeadRefName: strings.TrimSpace(pr.HeadRefName), CheckStatus: checkStatusFromRollup(pr.StatusRollup)}
+	// A fork PR's headRefName belongs to the fork, not the base repository.
+	// Only same-repository branches are safe to delete in the base repo.
+	headRefName := ""
+	if !pr.IsCrossRepository {
+		headRefName = strings.TrimSpace(pr.HeadRefName)
+	}
+	decision := FinishPolicyDecision{HeadSHA: status.HeadSHA, HeadRefName: headRefName, CheckStatus: checkStatusFromRollup(pr.StatusRollup)}
 	policy := resolveFinishReviewPolicy(c.repo, status, c.runner)
 	if policy.Value == FinishReviewPolicyMissing && policy.ValidationError == "" {
 		// Repositories without a committed finish policy keep the legacy

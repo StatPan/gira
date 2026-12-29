@@ -88,12 +88,12 @@ func recordedOnlyMergeQueueRunner(t *testing.T, prNumber int, headSHA, baseSHA s
 		t.Fatalf("marshal review fixture: %v", err)
 	}
 	outputs := map[string][]byte{
-		fmt.Sprintf("gh pr view %d --repo %s --json number,state,isDraft,reviewDecision,headRefOid,headRefName,baseRefOid,baseRefName,url,author,statusCheckRollup", prNumber, repoName): prView,
-		fmt.Sprintf("gh api repos/%s/contents/.gira/config.yaml --method GET -f ref=%s", repoName, baseSHA):                                                                              githubContentsFile(".gira/config.yaml", config),
-		fmt.Sprintf("gh api repos/%s/contents/%s --method GET -f ref=%s", repoName, RecordedReviewGatePath, baseSHA):                                                                     githubContentsFile(RecordedReviewGatePath, gate),
-		fmt.Sprintf("gh api repos/%s/git/ref/heads/main --jq .object.sha", repoName):                                                                                                     []byte(baseSHA + "\n"),
-		fmt.Sprintf("gh api repos/%s/pulls/%d/reviews --paginate --slurp", repoName, prNumber):                                                                                           reviewsJSON,
-		fmt.Sprintf("gh api -X PUT repos/%s/pulls/%d/merge -f merge_method=squash -f sha=%s", repoName, prNumber, headSHA):                                                               []byte(`{"sha":"` + headSHA + `","merged":true,"message":"Pull Request successfully merged"}`),
+		fmt.Sprintf("gh pr view %d --repo %s --json number,state,isDraft,reviewDecision,headRefOid,headRefName,isCrossRepository,baseRefOid,baseRefName,url,author,statusCheckRollup", prNumber, repoName): prView,
+		fmt.Sprintf("gh api repos/%s/contents/.gira/config.yaml --method GET -f ref=%s", repoName, baseSHA):                                                                                                githubContentsFile(".gira/config.yaml", config),
+		fmt.Sprintf("gh api repos/%s/contents/%s --method GET -f ref=%s", repoName, RecordedReviewGatePath, baseSHA):                                                                                       githubContentsFile(RecordedReviewGatePath, gate),
+		fmt.Sprintf("gh api repos/%s/git/ref/heads/main --jq .object.sha", repoName):                                                                                                                       []byte(baseSHA + "\n"),
+		fmt.Sprintf("gh api repos/%s/pulls/%d/reviews --paginate --slurp", repoName, prNumber):                                                                                                             reviewsJSON,
+		fmt.Sprintf("gh api -X PUT repos/%s/pulls/%d/merge -f merge_method=squash -f sha=%s", repoName, prNumber, headSHA):                                                                                 []byte(`{"sha":"` + headSHA + `","merged":true,"message":"Pull Request successfully merged"}`),
 	}
 	return &finishPolicyTestRunner{outputs: outputs, errs: map[string]error{}}
 }
@@ -290,7 +290,7 @@ func TestMergeQueueWithoutCommittedFinishPolicyKeepsLegacyBehavior(t *testing.T)
 	})
 	runner := &finishPolicyTestRunner{
 		outputs: map[string][]byte{
-			fmt.Sprintf("gh pr view %d --repo StatPan/gira --json number,state,isDraft,reviewDecision,headRefOid,headRefName,baseRefOid,baseRefName,url,author,statusCheckRollup", prNumber): prView,
+			fmt.Sprintf("gh pr view %d --repo StatPan/gira --json number,state,isDraft,reviewDecision,headRefOid,headRefName,isCrossRepository,baseRefOid,baseRefName,url,author,statusCheckRollup", prNumber): prView,
 		},
 		errs: map[string]error{
 			fmt.Sprintf("gh api repos/StatPan/gira/contents/.gira/config.yaml --method GET -f ref=%s", baseSHA): fmt.Errorf("HTTP 404: Not Found"),
@@ -519,9 +519,9 @@ func TestMergeQueueNonePolicyKeepsManagedApprovalBlocker(t *testing.T) {
 	})
 	config := "repo: StatPan/gira\nfinish_review_policy: none\nprofiles:\n  default:\n    labels: []\n"
 	runner := &finishPolicyTestRunner{outputs: map[string][]byte{
-		fmt.Sprintf("gh pr view %d --repo StatPan/gira --json number,state,isDraft,reviewDecision,headRefOid,headRefName,baseRefOid,baseRefName,url,author,statusCheckRollup", prNumber): prView,
-		fmt.Sprintf("gh api repos/StatPan/gira/contents/.gira/config.yaml --method GET -f ref=%s", baseSHA):                                                                              githubContentsFile(".gira/config.yaml", config),
-		"gh api repos/StatPan/gira/git/ref/heads/main --jq .object.sha":                                                                                                                  []byte(baseSHA + "\n"),
+		fmt.Sprintf("gh pr view %d --repo StatPan/gira --json number,state,isDraft,reviewDecision,headRefOid,headRefName,isCrossRepository,baseRefOid,baseRefName,url,author,statusCheckRollup", prNumber): prView,
+		fmt.Sprintf("gh api repos/StatPan/gira/contents/.gira/config.yaml --method GET -f ref=%s", baseSHA):                                                                                                githubContentsFile(".gira/config.yaml", config),
+		"gh api repos/StatPan/gira/git/ref/heads/main --jq .object.sha":                                                                                                                                    []byte(baseSHA + "\n"),
 	}, errs: map[string]error{}}
 	client := recordedOnlyMergeQueueClient(t, runner, prNumber, headSHA)
 	client.prs[0].ReviewDecision = "REVIEW_REQUIRED"
@@ -701,7 +701,7 @@ func TestMergeQueueBlocksSameHeadRerunFailingCheckFromFreshEvaluation(t *testing
 			{"__typename": "CheckRun", "status": "COMPLETED", "conclusion": "FAILURE"},
 		},
 	})
-	runner.outputs[fmt.Sprintf("gh pr view %d --repo StatPan/gira --json number,state,isDraft,reviewDecision,headRefOid,headRefName,baseRefOid,baseRefName,url,author,statusCheckRollup", prNumber)] = prView
+	runner.outputs[fmt.Sprintf("gh pr view %d --repo StatPan/gira --json number,state,isDraft,reviewDecision,headRefOid,headRefName,isCrossRepository,baseRefOid,baseRefName,url,author,statusCheckRollup", prNumber)] = prView
 	client := recordedOnlyMergeQueueClient(t, runner, prNumber, headSHA)
 	client.prs[0].ReviewDecision = "REVIEW_REQUIRED"
 	client.prs[0].CheckStatus = "passing"
@@ -761,13 +761,13 @@ func TestMergeQueueReturnsPartialReportWhenLaterMergeFails(t *testing.T) {
 	validReviews := mustJSON(t, [][]finishReview{reviews})
 	runner := &finishPolicyTestRunner{
 		outputs: map[string][]byte{
-			fmt.Sprintf("gh pr view %d --repo StatPan/gira --json number,state,isDraft,reviewDecision,headRefOid,headRefName,baseRefOid,baseRefName,url,author,statusCheckRollup", blockedPR): prView(blockedPR),
-			fmt.Sprintf("gh pr view %d --repo StatPan/gira --json number,state,isDraft,reviewDecision,headRefOid,headRefName,baseRefOid,baseRefName,url,author,statusCheckRollup", failedPR):  prView(failedPR),
-			fmt.Sprintf("gh api repos/StatPan/gira/contents/.gira/config.yaml --method GET -f ref=%s", baseSHA):                                                                               githubContentsFile(".gira/config.yaml", config),
-			fmt.Sprintf("gh api repos/StatPan/gira/contents/%s --method GET -f ref=%s", RecordedReviewGatePath, baseSHA):                                                                      githubContentsFile(RecordedReviewGatePath, gate),
-			"gh api repos/StatPan/gira/git/ref/heads/main --jq .object.sha":                                                                                                                   []byte(baseSHA + "\n"),
-			fmt.Sprintf("gh api repos/StatPan/gira/pulls/%d/reviews --paginate --slurp", blockedPR):                                                                                           emptyReviews,
-			fmt.Sprintf("gh api repos/StatPan/gira/pulls/%d/reviews --paginate --slurp", failedPR):                                                                                            validReviews,
+			fmt.Sprintf("gh pr view %d --repo StatPan/gira --json number,state,isDraft,reviewDecision,headRefOid,headRefName,isCrossRepository,baseRefOid,baseRefName,url,author,statusCheckRollup", blockedPR): prView(blockedPR),
+			fmt.Sprintf("gh pr view %d --repo StatPan/gira --json number,state,isDraft,reviewDecision,headRefOid,headRefName,isCrossRepository,baseRefOid,baseRefName,url,author,statusCheckRollup", failedPR):  prView(failedPR),
+			fmt.Sprintf("gh api repos/StatPan/gira/contents/.gira/config.yaml --method GET -f ref=%s", baseSHA):                                                                                                 githubContentsFile(".gira/config.yaml", config),
+			fmt.Sprintf("gh api repos/StatPan/gira/contents/%s --method GET -f ref=%s", RecordedReviewGatePath, baseSHA):                                                                                        githubContentsFile(RecordedReviewGatePath, gate),
+			"gh api repos/StatPan/gira/git/ref/heads/main --jq .object.sha":                                                                                                                                     []byte(baseSHA + "\n"),
+			fmt.Sprintf("gh api repos/StatPan/gira/pulls/%d/reviews --paginate --slurp", blockedPR):                                                                                                             emptyReviews,
+			fmt.Sprintf("gh api repos/StatPan/gira/pulls/%d/reviews --paginate --slurp", failedPR):                                                                                                              validReviews,
 		},
 		errs: map[string]error{
 			fmt.Sprintf("gh api -X PUT repos/StatPan/gira/pulls/%d/merge -f merge_method=squash -f sha=%s", failedPR, headSHA): fmt.Errorf("merge backend unavailable"),
@@ -792,5 +792,143 @@ func TestMergeQueueReturnsPartialReportWhenLaterMergeFails(t *testing.T) {
 	}
 	if len(report.Merged) != 0 || len(client.merged) != 0 {
 		t.Fatalf("failed merge must not be reported as merged: report=%+v merged=%v", report, client.merged)
+	}
+}
+
+func TestMergePRAtHeadDeletesOnlySameRepositoryHeadBranch(t *testing.T) {
+	t.Chdir(t.TempDir())
+	const (
+		prNumber = 130
+		headSHA  = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+		baseSHA  = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+	)
+	now := time.Date(2026, 5, 1, 0, 0, 0, 0, time.UTC)
+	status := DevPRStatusResult{
+		PRNumber:       prNumber,
+		HeadSHA:        headSHA,
+		BaseSHA:        baseSHA,
+		ReviewDecision: "REVIEW_REQUIRED",
+		Binding:        DevPRBinding{Trusted: true, BaseRef: "main"},
+	}
+	receipt := qaIndependentReceipt(status, "qa-recorder")
+	reviews := []finishReview{qaReceiptReview(t, 709, "qa-recorder", receipt)}
+	for _, tc := range []struct {
+		name      string
+		crossRepo bool
+		refName   string
+		wantDel   bool
+	}{
+		{name: "same repository deletes branch", refName: "issue/130-fix", wantDel: true},
+		{name: "fork PR never deletes base repository branch", crossRepo: true, refName: "main", wantDel: false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			runner := recordedOnlyMergeQueueRunner(t, prNumber, headSHA, baseSHA, reviews)
+			viewKey := fmt.Sprintf("gh pr view %d --repo StatPan/gira --json number,state,isDraft,reviewDecision,headRefOid,headRefName,isCrossRepository,baseRefOid,baseRefName,url,author,statusCheckRollup", prNumber)
+			runner.outputs[viewKey] = mustJSON(t, map[string]any{
+				"number":            prNumber,
+				"state":             "OPEN",
+				"isDraft":           false,
+				"reviewDecision":    "APPROVED",
+				"headRefOid":        headSHA,
+				"headRefName":       tc.refName,
+				"isCrossRepository": tc.crossRepo,
+				"baseRefOid":        baseSHA,
+				"baseRefName":       "main",
+				"url":               fmt.Sprintf("https://github.com/StatPan/gira/pull/%d", prNumber),
+				"author":            map[string]string{"login": "pr-author-fixture"},
+			})
+			client := recordedOnlyMergeQueueClient(t, runner, prNumber, headSHA)
+			client.prs[0].ReviewDecision = "REVIEW_REQUIRED"
+			if _, err := BuildMergeQueue(client, now, true); err != nil {
+				t.Fatalf("BuildMergeQueue err=%v", err)
+			}
+			wantCall := fmt.Sprintf("gh api -X DELETE repos/StatPan/gira/git/refs/heads/%s", tc.refName)
+			gotDelete := false
+			for _, call := range runner.calls {
+				if call == wantCall {
+					gotDelete = true
+				}
+			}
+			if gotDelete != tc.wantDel {
+				t.Fatalf("delete call present=%t want %t; calls=%v", gotDelete, tc.wantDel, runner.calls)
+			}
+			if tc.crossRepo && tc.refName == "main" && gotDelete {
+				t.Fatalf("fork PR must never delete base repository main: %v", runner.calls)
+			}
+		})
+	}
+}
+
+func TestMergePRAtHeadRequiresImmediateMergedResponse(t *testing.T) {
+	const (
+		prNumber = 131
+		headSHA  = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	)
+	repo, _ := ParseRepoRef("StatPan/gira")
+	mergeKey := fmt.Sprintf("gh api -X PUT repos/StatPan/gira/pulls/%d/merge -f merge_method=squash -f sha=%s", prNumber, headSHA)
+	for _, tc := range []struct {
+		name string
+		out  string
+	}{
+		{name: "deferred not merged", out: `{"sha":"","merged":false,"message":"not ready"}`},
+		{name: "malformed response", out: `not-json`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			runner := &finishPolicyTestRunner{outputs: map[string][]byte{mergeKey: []byte(tc.out)}, errs: map[string]error{}}
+			if err := NewGHReviewGateClient(repo, runner).MergePRAtHead(prNumber, headSHA, ""); err == nil {
+				t.Fatal("MergePRAtHead must fail when REST merge is not confirmed merged")
+			}
+		})
+	}
+	if err := NewGHReviewGateClient(repo, &finishPolicyTestRunner{outputs: map[string][]byte{}, errs: map[string]error{}}).MergePRAtHead(prNumber, "short", ""); err == nil {
+		t.Fatal("MergePRAtHead must reject a non-full head SHA")
+	}
+}
+
+type finishOnlyMergeQueueClient struct {
+	repo   RepoRef
+	prs    []ReviewPR
+	merged []int
+}
+
+func (c *finishOnlyMergeQueueClient) Repo() RepoRef { return c.repo }
+func (c *finishOnlyMergeQueueClient) ResolveOperationPolicy() (ResolvedOperationPolicy, error) {
+	return ResolvedOperationPolicy{OperationMode: OperationModeObservation, DeliveryPolicy: DeliveryPolicyNone, Source: "finish_only_test"}, nil
+}
+func (c *finishOnlyMergeQueueClient) ListOpenPRs() ([]ReviewPR, error) { return c.prs, nil }
+func (c *finishOnlyMergeQueueClient) ListOpenIssues() ([]ReviewIssue, error) {
+	return nil, nil
+}
+func (c *finishOnlyMergeQueueClient) MergePR(number int) error {
+	c.merged = append(c.merged, number)
+	return nil
+}
+func (c *finishOnlyMergeQueueClient) EvaluateFinishReviewPolicy(number int) (FinishPolicyDecision, error) {
+	return FinishPolicyDecision{HeadSHA: strings.Repeat("a", 40), PolicyValue: FinishReviewPolicyRecordedOnly}, nil
+}
+
+func TestMergeQueueApplyRefusesClientWithoutHeadPinnedMerge(t *testing.T) {
+	repo, _ := ParseRepoRef("StatPan/gira")
+	now := time.Date(2026, 5, 1, 0, 0, 0, 0, time.UTC)
+	client := &finishOnlyMergeQueueClient{
+		repo: repo,
+		prs: []ReviewPR{{
+			Number:         132,
+			Body:           "Closes #132",
+			HeadSHA:        strings.Repeat("a", 40),
+			ReviewDecision: "APPROVED",
+			CheckStatus:    "passing",
+			UpdatedAt:      "2026-04-30T00:00:00Z",
+		}},
+	}
+	report, err := BuildMergeQueue(client, now, true)
+	if err == nil || !strings.Contains(err.Error(), "cannot pin") {
+		t.Fatalf("apply without a head-pinning merge client must fail closed, got %v", err)
+	}
+	if len(client.merged) != 0 || len(report.Merged) != 0 {
+		t.Fatalf("un-pinned fallback merge must not run: merged=%v report=%+v", client.merged, report)
+	}
+	if len(report.Candidates) != 1 || report.Candidates[0].PR.Number != 132 {
+		t.Fatalf("partial report should retain candidate: %+v", report)
 	}
 }

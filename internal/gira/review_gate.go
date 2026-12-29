@@ -196,33 +196,33 @@ func (c GHReviewGateClient) MergePR(number int) error {
 	return err
 }
 
-// MergePRAtHead pins the merge request to the PR head that was evaluated so a
-// commit pushed after evaluation cannot be merged unreviewed.
-func (c GHReviewGateClient) MergePRAtHead(number int, headSHA string) error {
+// MergePRAtHead merges the PR immediately through the REST merge endpoint,
+// pinned to the evaluated head SHA. Unlike `gh pr merge`, this endpoint never
+// enables auto-merge or enqueues a PR in a native merge queue: on a branch
+// that requires a merge queue it fails instead of deferring the merge to a
+// later time when Gira could not recheck finish_review_policy.
+func (c GHReviewGateClient) MergePRAtHead(number int, headSHA, headRefName string) error {
 	headSHA = strings.TrimSpace(headSHA)
 	if !isFullCommitSHA(headSHA) {
 		return fmt.Errorf("refuse merge: a full PR head SHA is required")
 	}
-	if _, err := c.runner.Run("gh", "pr", "merge", fmt.Sprintf("%d", number), "--repo", c.repo.FullName(), "--squash", "--delete-branch", "--match-head-commit", headSHA); err != nil {
-		return err
-	}
-	// GitHub can accept gh pr merge while deferring the actual merge through
-	// auto-merge or a native merge queue. Gira cannot recheck
-	// finish_review_policy at that later merge time, so fail closed unless the
-	// PR is already merged.
-	out, err := c.runner.Run("gh", "pr", "view", fmt.Sprintf("%d", number), "--repo", c.repo.FullName(), "--json", "state,mergedAt")
+	out, err := c.runner.Run("gh", "api", "-X", "PUT", fmt.Sprintf("repos/%s/pulls/%d/merge", c.repo.FullName(), number), "-f", "merge_method=squash", "-f", "sha="+headSHA)
 	if err != nil {
-		return fmt.Errorf("verify merge of PR #%d: %w", number, err)
+		return fmt.Errorf("immediate REST merge PR #%d pinned to %s: %w", number, headSHA, err)
 	}
-	var state struct {
-		State    string `json:"state"`
-		MergedAt string `json:"mergedAt"`
+	var result struct {
+		SHA    string `json:"sha"`
+		Merged bool   `json:"merged"`
 	}
-	if err := json.Unmarshal(out, &state); err != nil {
-		return fmt.Errorf("parse merge verification for PR #%d: %w", number, err)
+	if err := json.Unmarshal(out, &result); err != nil {
+		return fmt.Errorf("parse REST merge result for PR #%d: %w", number, err)
 	}
-	if !strings.EqualFold(strings.TrimSpace(state.State), "MERGED") {
-		return fmt.Errorf("merge of PR #%d was deferred by GitHub (state=%s); finish_review_policy cannot be rechecked before a deferred merge, so rerun after auto-merge/merge queue is disabled or the PR is immediately mergeable", number, state.State)
+	if !result.Merged {
+		return fmt.Errorf("merge of PR #%d was not completed immediately; finish_review_policy cannot be rechecked for a deferred merge", number)
+	}
+	if headRefName = strings.TrimSpace(headRefName); headRefName != "" {
+		// Branch cleanup is best effort after the already-completed merge.
+		_, _ = c.runner.Run("gh", "api", "-X", "DELETE", fmt.Sprintf("repos/%s/git/refs/heads/%s", c.repo.FullName(), headRefName))
 	}
 	return nil
 }
@@ -407,7 +407,7 @@ func BuildMergeQueue(client ReviewGateClient, now time.Time, apply bool) (MergeQ
 		if apply {
 			var mergeErr error
 			if hasFinishPolicy && canPinHead {
-				mergeErr = pinnedClient.MergePRAtHead(item.PR.Number, decision.HeadSHA)
+				mergeErr = pinnedClient.MergePRAtHead(item.PR.Number, decision.HeadSHA, decision.HeadRefName)
 			} else {
 				mergeErr = client.MergePR(item.PR.Number)
 			}
@@ -624,6 +624,7 @@ type FinishPolicyDecision struct {
 	Blocker     string `json:"blocker,omitempty"`
 	Remediation string `json:"remediation,omitempty"`
 	HeadSHA     string `json:"head_sha,omitempty"`
+	HeadRefName string `json:"head_ref_name,omitempty"`
 	PolicyValue string `json:"policy_value,omitempty"`
 	CheckStatus string `json:"check_status,omitempty"`
 }
@@ -638,7 +639,7 @@ type FinishPolicyClient interface {
 // HeadPinnedMergeClient optionally lets a client pin a merge request to the
 // exact PR head that was evaluated.
 type HeadPinnedMergeClient interface {
-	MergePRAtHead(number int, headSHA string) error
+	MergePRAtHead(number int, headSHA, headRefName string) error
 }
 
 // EvaluateFinishReviewPolicy evaluates the committed finish_review_policy at
@@ -646,7 +647,7 @@ type HeadPinnedMergeClient interface {
 // Repositories with no committed policy keep the legacy merge-queue behavior
 // when their base is fresh.
 func (c GHReviewGateClient) EvaluateFinishReviewPolicy(number int) (FinishPolicyDecision, error) {
-	out, err := c.runner.Run("gh", "pr", "view", fmt.Sprintf("%d", number), "--repo", c.repo.FullName(), "--json", "number,state,isDraft,reviewDecision,headRefOid,baseRefOid,baseRefName,url,author,statusCheckRollup")
+	out, err := c.runner.Run("gh", "pr", "view", fmt.Sprintf("%d", number), "--repo", c.repo.FullName(), "--json", "number,state,isDraft,reviewDecision,headRefOid,headRefName,baseRefOid,baseRefName,url,author,statusCheckRollup")
 	if err != nil {
 		return FinishPolicyDecision{}, err
 	}
@@ -656,6 +657,7 @@ func (c GHReviewGateClient) EvaluateFinishReviewPolicy(number int) (FinishPolicy
 		IsDraft        bool   `json:"isDraft"`
 		ReviewDecision string `json:"reviewDecision"`
 		HeadRefOid     string `json:"headRefOid"`
+		HeadRefName    string `json:"headRefName"`
 		BaseRefOid     string `json:"baseRefOid"`
 		BaseRefName    string `json:"baseRefName"`
 		URL            string `json:"url"`
@@ -682,7 +684,7 @@ func (c GHReviewGateClient) EvaluateFinishReviewPolicy(number int) (FinishPolicy
 		Author:         pr.Author.Login,
 		Binding:        DevPRBinding{Trusted: true, Source: "merge_queue", BaseRef: pr.BaseRefName},
 	}
-	decision := FinishPolicyDecision{HeadSHA: status.HeadSHA, CheckStatus: checkStatusFromRollup(pr.StatusRollup)}
+	decision := FinishPolicyDecision{HeadSHA: status.HeadSHA, HeadRefName: strings.TrimSpace(pr.HeadRefName), CheckStatus: checkStatusFromRollup(pr.StatusRollup)}
 	policy := resolveFinishReviewPolicy(c.repo, status, c.runner)
 	if policy.Value == FinishReviewPolicyMissing && policy.ValidationError == "" {
 		// Repositories without a committed finish policy keep the legacy

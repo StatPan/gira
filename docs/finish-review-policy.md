@@ -27,9 +27,9 @@ Commands that evaluate `finish_review_policy`:
   request against the live base immediately before dispatch, checks that the
   listed and evaluated PR head SHA match, refreshes status checks so a same-head
   rerun failure blocks dispatch, pins the merge to that evaluated head SHA, and
-  skips every blocked pull request. A merge GitHub defers through auto-merge or
-  a native merge queue is reported as a failure rather than as merged, because
-  Gira cannot recheck the policy at that later merge time. For the recorded review policies
+  skips every blocked pull request. Merges use GitHub's immediate REST merge
+  endpoint, so a branch that would defer through auto-merge or a native merge
+  queue fails instead of landing later without another policy check. For the recorded review policies
   (`required_or_recorded_independent` and `recorded_only`), recorded receipt
   evidence supersedes the generic review-gate `missing_approval` blocker;
   `gira review queue` itself remains the unchanged label-and-routing view.

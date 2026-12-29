@@ -11090,7 +11090,7 @@ type finishPolicyReviewClient struct {
 	mergeErr     map[int]error
 }
 
-func (c finishPolicyReviewClient) MergePRAtHead(number int, headSHA string) error {
+func (c finishPolicyReviewClient) MergePRAtHead(number int, headSHA, headRefName string) error {
 	if err := c.mergeErr[number]; err != nil {
 		return err
 	}

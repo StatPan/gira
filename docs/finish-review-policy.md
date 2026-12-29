@@ -1,19 +1,42 @@
 # Finish review policy
 
 `finish_review_policy` is a repository contract in `.gira/config.yaml`.
-`gira ticket status` and `gira ticket finish` read it from the exact commit at
-the linked PR's current base SHA. A checkout-local or PR-candidate config can
-neither authorize finish nor weaken the policy already committed at that base.
+`gira ticket status`, `gira ticket finish`, and `gira merge queue` evaluate it
+from the exact commit at the linked PR's current base SHA. A checkout-local or
+PR-candidate config can neither authorize finish nor weaken the policy already
+committed at that base.
 If the PR base SHA, committed config, or policy cannot be read, finish remains
 blocked. This exact-base requirement applies to the existing `required` and
 `none` modes as well as the recorded-review mode.
 
 **Scope limit:** every finish review policy, including the strict
-`recorded_only` mode, is enforced only when a merge goes through
-`gira ticket finish`. A merge performed directly on GitHub never invokes
-finish, so no policy value closes that path. Repositories that need to close
-it must enforce a required status check on the base branch or run their own
-pre-check script in CI; this engine cannot substitute for those.
+`recorded_only` mode, is enforced by Gira when a merge goes through
+`gira ticket finish` or `gira merge queue --apply`. `gira merge queue --dry-run`
+evaluates the same policy and reports the same blockers without merging. A
+merge performed directly on GitHub never invokes Gira, so no policy value
+closes that path. Repositories that need to close it must enforce a required
+status check on the base branch or run their own pre-check script in CI; this
+engine cannot substitute for those.
+
+Commands that evaluate `finish_review_policy`:
+
+- `gira ticket finish` enforces the policy before merging and rechecks the
+  linked PR immediately before merge dispatch.
+- `gira merge queue --dry-run` evaluates queued pull requests and reports
+  blockers without merging; `gira merge queue --apply` evaluates each pull
+  request against the live base immediately before dispatch, checks that the
+  listed and evaluated PR head SHA match, refreshes status checks so a same-head
+  rerun failure blocks dispatch, pins the merge to that evaluated head SHA, and
+  skips every blocked pull request. Merges use GitHub's immediate REST merge
+  endpoint, so a branch that would defer through auto-merge or a native merge
+  queue fails instead of landing later without another policy check. For the recorded review policies
+  (`required_or_recorded_independent` and `recorded_only`), recorded receipt
+  evidence supersedes the generic review-gate `missing_approval` blocker;
+  `gira review queue` itself remains the unchanged label-and-routing view.
+- `gira ticket status` reports the policy and review evidence for an in-review
+  linked pull request.
+- `gira review queue` remains the label-and-routing queue and does not merge or
+  replace the finish gate.
 
 Before evaluating any policy, finish reads the current tip of the pull
 request's base branch and compares it with the PR base commit. If they differ,
@@ -97,8 +120,10 @@ supplies the effective settings.
 `recorded_only` accepts only a current-head GO receipt on a base branch listed
 in the gate's `allowed_base_branches`. A native approval, even on the exact
 head, does not satisfy it; a base branch outside the allowlist reports
-`recorded_review_target_not_allowed`. Direct web merges never invoke finish, as
-stated in the scope limit at the top of this page.
+`recorded_review_target_not_allowed`. `gira merge queue` follows
+`finish_review_policy` as well, so a receipt-less pull request is also blocked
+there. Direct web merges never invoke finish, as stated in the scope limit at
+the top of this page.
 
 ### Switching an existing repository to recorded_only
 
@@ -109,11 +134,13 @@ Change both files in one commit on the base branch:
 
 The switching pull request is itself judged by its base commit, which still
 carries the old mode, so it passes under the old rules and the new mode applies
-to the next pull request. Splitting the two edits across commits blocks the
-pull requests in between: the base then holds a config and a gate that disagree
-(`review_policy_invalid`), or a config that needs a gate the base does not yet
-have. Do not switch modes while another review is in flight against the old
-base; land the transition as its own change after that work completes.
+to the next pull request. Both `gira ticket finish` and `gira merge queue`
+follow the new mode once that commit is on the base branch. Splitting the two
+edits across commits blocks the pull requests in between: the base then holds a
+config and a gate that disagree (`review_policy_invalid`), or a config that
+needs a gate the base does not yet have. Do not switch modes while another
+review is in flight against the old base; land the transition as its own change
+after that work completes.
 
 `allowed_recorders` lists GitHub logins whose submitted PR review may carry the
 receipt. Gira trusts the authenticated GitHub `user.login` on that review and

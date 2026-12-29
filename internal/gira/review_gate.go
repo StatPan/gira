@@ -25,6 +25,7 @@ type ReviewPR struct {
 	Title              string   `json:"title"`
 	Body               string   `json:"body"`
 	URL                string   `json:"url"`
+	HeadSHA            string   `json:"head_sha,omitempty"`
 	IsDraft            bool     `json:"is_draft"`
 	ReviewDecision     string   `json:"review_decision"`
 	CheckStatus        string   `json:"check_status"`
@@ -75,22 +76,55 @@ func NewGHReviewGateClient(repo RepoRef, runner CommandRunner) GHReviewGateClien
 
 func (c GHReviewGateClient) Repo() RepoRef { return c.repo }
 
+type checkRollupRow struct {
+	State      string `json:"state"`
+	Status     string `json:"status"`
+	Conclusion string `json:"conclusion"`
+}
+
+func checkStatusFromRollup(rows []checkRollupRow) string {
+	if len(rows) == 0 {
+		return "none"
+	}
+	allPass := true
+	anyFail := false
+	for _, s := range rows {
+		value := strings.ToUpper(strings.TrimSpace(s.State))
+		if value == "" {
+			value = strings.ToUpper(strings.TrimSpace(s.Conclusion))
+		}
+		switch value {
+		case "FAILURE", "ERROR", "TIMED_OUT", "CANCELLED", "ACTION_REQUIRED", "STARTUP_FAILURE":
+			anyFail = true
+		}
+		if value != "SUCCESS" && value != "NEUTRAL" && value != "SKIPPED" {
+			allPass = false
+		}
+	}
+	if anyFail {
+		return "failing"
+	}
+	if allPass {
+		return "passing"
+	}
+	return "pending"
+}
+
 func (c GHReviewGateClient) ListOpenPRs() ([]ReviewPR, error) {
-	out, err := c.runner.Run("gh", "pr", "list", "--repo", c.repo.FullName(), "--state", "open", "--limit", "200", "--json", "number,title,body,url,isDraft,reviewDecision,statusCheckRollup,labels,reviewRequests,assignees,updatedAt")
+	out, err := c.runner.Run("gh", "pr", "list", "--repo", c.repo.FullName(), "--state", "open", "--limit", "200", "--json", "number,title,body,url,headRefOid,isDraft,reviewDecision,statusCheckRollup,labels,reviewRequests,assignees,updatedAt")
 	if err != nil {
 		return nil, err
 	}
 	var rows []struct {
-		Number         int    `json:"number"`
-		Title          string `json:"title"`
-		Body           string `json:"body"`
-		URL            string `json:"url"`
-		IsDraft        bool   `json:"isDraft"`
-		ReviewDecision string `json:"reviewDecision"`
-		StatusRollup   []struct {
-			State string `json:"state"`
-		} `json:"statusCheckRollup"`
-		Labels []struct {
+		Number         int              `json:"number"`
+		Title          string           `json:"title"`
+		Body           string           `json:"body"`
+		URL            string           `json:"url"`
+		HeadRefOid     string           `json:"headRefOid"`
+		IsDraft        bool             `json:"isDraft"`
+		ReviewDecision string           `json:"reviewDecision"`
+		StatusRollup   []checkRollupRow `json:"statusCheckRollup"`
+		Labels         []struct {
 			Name string `json:"name"`
 		} `json:"labels"`
 		ReviewRequests []struct {
@@ -125,28 +159,8 @@ func (c GHReviewGateClient) ListOpenPRs() ([]ReviewPR, error) {
 			assignees = append(assignees, a.Login)
 		}
 		sort.Strings(assignees)
-		check := "pending"
-		if len(row.StatusRollup) == 0 {
-			check = "none"
-		} else {
-			allPass := true
-			anyFail := false
-			for _, s := range row.StatusRollup {
-				state := strings.ToUpper(strings.TrimSpace(s.State))
-				if state == "FAILURE" || state == "ERROR" || state == "TIMED_OUT" || state == "CANCELLED" {
-					anyFail = true
-				}
-				if state != "SUCCESS" && state != "NEUTRAL" && state != "SKIPPED" {
-					allPass = false
-				}
-			}
-			if anyFail {
-				check = "failing"
-			} else if allPass {
-				check = "passing"
-			}
-		}
-		prs = append(prs, ReviewPR{Number: row.Number, Title: row.Title, Body: row.Body, URL: row.URL, IsDraft: row.IsDraft, ReviewDecision: strings.ToUpper(row.ReviewDecision), CheckStatus: check, Labels: labels, RequestedReviewers: reviewers, Assignees: assignees, UpdatedAt: row.UpdatedAt})
+		check := checkStatusFromRollup(row.StatusRollup)
+		prs = append(prs, ReviewPR{Number: row.Number, Title: row.Title, Body: row.Body, URL: row.URL, HeadSHA: strings.TrimSpace(row.HeadRefOid), IsDraft: row.IsDraft, ReviewDecision: strings.ToUpper(row.ReviewDecision), CheckStatus: check, Labels: labels, RequestedReviewers: reviewers, Assignees: assignees, UpdatedAt: row.UpdatedAt})
 	}
 	sort.Slice(prs, func(i, j int) bool { return prs[i].Number < prs[j].Number })
 	return prs, nil
@@ -182,6 +196,37 @@ func (c GHReviewGateClient) MergePR(number int) error {
 	return err
 }
 
+// MergePRAtHead merges the PR immediately through the REST merge endpoint,
+// pinned to the evaluated head SHA. Unlike `gh pr merge`, this endpoint never
+// enables auto-merge or enqueues a PR in a native merge queue: on a branch
+// that requires a merge queue it fails instead of deferring the merge to a
+// later time when Gira could not recheck finish_review_policy.
+func (c GHReviewGateClient) MergePRAtHead(number int, headSHA, headRefName string) error {
+	headSHA = strings.TrimSpace(headSHA)
+	if !isFullCommitSHA(headSHA) {
+		return fmt.Errorf("refuse merge: a full PR head SHA is required")
+	}
+	out, err := c.runner.Run("gh", "api", "-X", "PUT", fmt.Sprintf("repos/%s/pulls/%d/merge", c.repo.FullName(), number), "-f", "merge_method=squash", "-f", "sha="+headSHA)
+	if err != nil {
+		return fmt.Errorf("immediate REST merge PR #%d pinned to %s: %w", number, headSHA, err)
+	}
+	var result struct {
+		SHA    string `json:"sha"`
+		Merged bool   `json:"merged"`
+	}
+	if err := json.Unmarshal(out, &result); err != nil {
+		return fmt.Errorf("parse REST merge result for PR #%d: %w", number, err)
+	}
+	if !result.Merged {
+		return fmt.Errorf("merge of PR #%d was not completed immediately; finish_review_policy cannot be rechecked for a deferred merge", number)
+	}
+	if headRefName = strings.TrimSpace(headRefName); headRefName != "" {
+		// Branch cleanup is best effort after the already-completed merge.
+		_, _ = c.runner.Run("gh", "api", "-X", "DELETE", fmt.Sprintf("repos/%s/git/refs/heads/%s", c.repo.FullName(), headRefName))
+	}
+	return nil
+}
+
 type ReviewQueueItem struct {
 	PR           ReviewPR            `json:"pr"`
 	RouteTo      string              `json:"route_to"`
@@ -205,6 +250,7 @@ type MergeQueueReport struct {
 	Mode       string            `json:"mode"`
 	Generated  string            `json:"generated_at"`
 	Candidates []ReviewQueueItem `json:"candidates"`
+	Blocked    []ReviewQueueItem `json:"blocked,omitempty"`
 	Merged     []int             `json:"merged"`
 }
 
@@ -270,21 +316,111 @@ func buildReviewQueueWithPolicy(client ReviewGateClient, now time.Time, policy R
 	return ReviewQueueReport{Repo: client.Repo().FullName(), Generated: now.UTC().Format(time.RFC3339), Policy: policy, Items: items}, nil
 }
 
+func appendFinishBlocker(item *ReviewQueueItem, blocker, remediation string, cause error) {
+	findingClass := ReviewFindingClassPolicy
+	message := remediation
+	if cause != nil {
+		blocker = "finish_review_unavailable"
+		message = cause.Error()
+		findingClass = ReviewFindingClassProvider
+	}
+	if blocker == "" {
+		return
+	}
+	if message == "" {
+		message = "finish review policy blocks this merge: " + blocker
+	}
+	item.Blockers = appendUniqueStrings(item.Blockers, blocker)
+	item.Findings = append(item.Findings, ReviewGateFinding{
+		FindingClass: findingClass,
+		Code:         blocker,
+		Enforced:     true,
+		Message:      message,
+		Target:       fmt.Sprintf("pr#%d", item.PR.Number),
+	})
+}
+
 func BuildMergeQueue(client ReviewGateClient, now time.Time, apply bool) (MergeQueueReport, error) {
 	queue, err := BuildReviewQueue(client, now)
 	if err != nil {
 		return MergeQueueReport{}, err
 	}
+	finishClient, hasFinishPolicy := client.(FinishPolicyClient)
+	pinnedClient, canPinHead := client.(HeadPinnedMergeClient)
 	candidates := make([]ReviewQueueItem, 0)
+	blocked := make([]ReviewQueueItem, 0)
 	merged := make([]int, 0)
 	for _, item := range queue.Items {
+		decision := FinishPolicyDecision{}
+		if hasFinishPolicy {
+			// Evaluate each PR against the live base immediately before it can
+			// be dispatched, so an earlier merge in this run cannot activate a
+			// stricter policy after this PR was already judged.
+			evaluated, finishErr := finishClient.EvaluateFinishReviewPolicy(item.PR.Number)
+			if finishErr != nil {
+				appendFinishBlocker(&item, "", "", finishErr)
+				blocked = append(blocked, item)
+				continue
+			}
+			decision = evaluated
+			if isRecordedReviewPolicy(decision.PolicyValue) {
+				// Recorded modes can accept a GO receipt submitted as a
+				// COMMENTED review, so the finish policy owns review evidence
+				// instead of the review gate's native-approval blocker.
+				suppressReviewGateApprovalBlocker(&item)
+			}
+			if decision.Blocker != "" {
+				appendFinishBlocker(&item, decision.Blocker, decision.Remediation, nil)
+				blocked = append(blocked, item)
+				continue
+			}
+			if decision.CheckStatus == "failing" && !contains(item.Blockers, BlockerFailingChecks) {
+				// A same-head rerun can fail after the queue listing was read.
+				// Keep the existing blocker when present and add the fresh one.
+				item.Blockers = append(item.Blockers, BlockerFailingChecks)
+				item.Findings = append(item.Findings, ReviewGateFinding{
+					FindingClass: ReviewFindingClassProvider,
+					Code:         BlockerFailingChecks,
+					Enforced:     false,
+					Message:      "pull request checks are failing",
+					Target:       fmt.Sprintf("pr#%d", item.PR.Number),
+				})
+			}
+			if canPinHead {
+				if !isFullCommitSHA(decision.HeadSHA) {
+					appendFinishBlocker(&item, "", "", fmt.Errorf("evaluated PR head SHA is unavailable"))
+					blocked = append(blocked, item)
+					continue
+				}
+				if !isFullCommitSHA(item.PR.HeadSHA) || !strings.EqualFold(strings.TrimSpace(item.PR.HeadSHA), strings.TrimSpace(decision.HeadSHA)) {
+					appendFinishBlocker(&item, "merge_queue_head_changed", "PR head changed after the queue listing; rerun gira merge queue so CI and policy are evaluated for the current head.", nil)
+					blocked = append(blocked, item)
+					continue
+				}
+			}
+		}
 		if len(item.Blockers) > 0 {
+			blocked = append(blocked, item)
 			continue
 		}
 		candidates = append(candidates, item)
 		if apply {
-			if err := client.MergePR(item.PR.Number); err != nil {
-				return MergeQueueReport{}, err
+			var mergeErr error
+			switch {
+			case hasFinishPolicy && canPinHead:
+				mergeErr = pinnedClient.MergePRAtHead(item.PR.Number, decision.HeadSHA, decision.HeadRefName)
+			case hasFinishPolicy:
+				mergeErr = fmt.Errorf("refuse merge queue apply for PR #%d: client cannot pin the merge to the evaluated PR head", item.PR.Number)
+			default:
+				mergeErr = client.MergePR(item.PR.Number)
+			}
+			if mergeErr != nil {
+				mode := "dry-run"
+				if apply {
+					mode = "apply"
+				}
+				report := MergeQueueReport{Repo: client.Repo().FullName(), Mode: mode, Generated: now.UTC().Format(time.RFC3339), Candidates: candidates, Blocked: blocked, Merged: merged}
+				return report, mergeErr
 			}
 			merged = append(merged, item.PR.Number)
 		}
@@ -293,7 +429,7 @@ func BuildMergeQueue(client ReviewGateClient, now time.Time, apply bool) (MergeQ
 	if apply {
 		mode = "apply"
 	}
-	return MergeQueueReport{Repo: client.Repo().FullName(), Mode: mode, Generated: now.UTC().Format(time.RFC3339), Candidates: candidates, Merged: merged}, nil
+	return MergeQueueReport{Repo: client.Repo().FullName(), Mode: mode, Generated: now.UTC().Format(time.RFC3339), Candidates: candidates, Blocked: blocked, Merged: merged}, nil
 }
 
 func BuildReleaseReadiness(client ReviewGateClient, now time.Time) (ReleaseReadinessReport, error) {
@@ -484,4 +620,111 @@ func ExtractClosureIssueNumbers(body string) []int {
 	}
 	sort.Ints(issues)
 	return issues
+}
+
+// FinishPolicyDecision is the live finish-review evaluation for one PR.
+type FinishPolicyDecision struct {
+	Blocker     string `json:"blocker,omitempty"`
+	Remediation string `json:"remediation,omitempty"`
+	HeadSHA     string `json:"head_sha,omitempty"`
+	HeadRefName string `json:"head_ref_name,omitempty"`
+	PolicyValue string `json:"policy_value,omitempty"`
+	CheckStatus string `json:"check_status,omitempty"`
+}
+
+// FinishPolicyClient is optional. A client that can evaluate the committed
+// finish review policy exposes it so the merge queue cannot bypass the same
+// gate that ticket finish enforces.
+type FinishPolicyClient interface {
+	EvaluateFinishReviewPolicy(number int) (FinishPolicyDecision, error)
+}
+
+// HeadPinnedMergeClient optionally lets a client pin a merge request to the
+// exact PR head that was evaluated.
+type HeadPinnedMergeClient interface {
+	MergePRAtHead(number int, headSHA, headRefName string) error
+}
+
+// EvaluateFinishReviewPolicy evaluates the committed finish_review_policy at
+// the PR base commit and returns the same blocker finish would report.
+// Repositories with no committed policy keep the legacy merge-queue behavior
+// when their base is fresh.
+func (c GHReviewGateClient) EvaluateFinishReviewPolicy(number int) (FinishPolicyDecision, error) {
+	out, err := c.runner.Run("gh", "pr", "view", fmt.Sprintf("%d", number), "--repo", c.repo.FullName(), "--json", "number,state,isDraft,reviewDecision,headRefOid,headRefName,isCrossRepository,baseRefOid,baseRefName,url,author,statusCheckRollup")
+	if err != nil {
+		return FinishPolicyDecision{}, err
+	}
+	var pr struct {
+		Number            int    `json:"number"`
+		State             string `json:"state"`
+		IsDraft           bool   `json:"isDraft"`
+		ReviewDecision    string `json:"reviewDecision"`
+		HeadRefOid        string `json:"headRefOid"`
+		HeadRefName       string `json:"headRefName"`
+		IsCrossRepository bool   `json:"isCrossRepository"`
+		BaseRefOid        string `json:"baseRefOid"`
+		BaseRefName       string `json:"baseRefName"`
+		URL               string `json:"url"`
+		Author            struct {
+			Login string `json:"login"`
+		} `json:"author"`
+		StatusRollup []checkRollupRow `json:"statusCheckRollup"`
+	}
+	if err := json.Unmarshal(out, &pr); err != nil {
+		return FinishPolicyDecision{}, fmt.Errorf("parse pr view: %w", err)
+	}
+	if pr.Number == 0 {
+		pr.Number = number
+	}
+	status := DevPRStatusResult{
+		Repo:           c.repo.FullName(),
+		PRNumber:       pr.Number,
+		PRURL:          pr.URL,
+		State:          pr.State,
+		IsDraft:        pr.IsDraft,
+		ReviewDecision: pr.ReviewDecision,
+		HeadSHA:        pr.HeadRefOid,
+		BaseSHA:        pr.BaseRefOid,
+		Author:         pr.Author.Login,
+		Binding:        DevPRBinding{Trusted: true, Source: "merge_queue", BaseRef: pr.BaseRefName},
+	}
+	// A fork PR's headRefName belongs to the fork, not the base repository.
+	// Only same-repository branches are safe to delete in the base repo.
+	headRefName := ""
+	if !pr.IsCrossRepository {
+		headRefName = strings.TrimSpace(pr.HeadRefName)
+	}
+	decision := FinishPolicyDecision{HeadSHA: status.HeadSHA, HeadRefName: headRefName, CheckStatus: checkStatusFromRollup(pr.StatusRollup)}
+	policy := resolveFinishReviewPolicy(c.repo, status, c.runner)
+	if policy.Value == FinishReviewPolicyMissing && policy.ValidationError == "" {
+		// Repositories without a committed finish policy keep the legacy
+		// review-gate behavior once the PR base is still fresh. If the base
+		// moved, an earlier merge could have activated a stricter policy, so
+		// fail closed instead of trusting the stale base.
+		if _, _, blocker, remediation := finishReviewBaseFreshness(c.repo, status, c.runner); blocker != "" {
+			decision.Blocker = blocker
+			decision.Remediation = remediation
+		}
+		return decision, nil
+	}
+	decision.PolicyValue = policy.Value
+	evidence := finishReviewEvidence(c.repo, status, policy, c.runner)
+	decision.Blocker = evidence.Blocker
+	decision.Remediation = evidence.Remediation
+	return decision, nil
+}
+
+func suppressReviewGateApprovalBlocker(item *ReviewQueueItem) {
+	item.Blockers = removeString(item.Blockers, BlockerMissingApproval)
+	if len(item.Findings) == 0 {
+		return
+	}
+	filtered := item.Findings[:0]
+	for _, finding := range item.Findings {
+		if finding.Code == BlockerMissingApproval {
+			continue
+		}
+		filtered = append(filtered, finding)
+	}
+	item.Findings = filtered
 }

@@ -10910,6 +10910,96 @@ func TestMergeQueueApplyJSONMergesCandidates(t *testing.T) {
 	}
 }
 
+func TestMergeQueueFinishPolicyBlocksAndReports(t *testing.T) {
+	restore := newReviewGateClient
+	t.Cleanup(func() { newReviewGateClient = restore })
+	merged := []int{}
+	newReviewGateClient = func(repo gira.RepoRef) gira.ReviewGateClient {
+		return finishPolicyReviewClient{
+			weeklyReviewClient: weeklyReviewClient{repo: repo, merged: &merged, prs: []gira.ReviewPR{
+				{Number: 60, Title: "Receipt-less", Body: "Closes #60", HeadSHA: strings.Repeat("a", 40), ReviewDecision: "APPROVED", CheckStatus: "passing", UpdatedAt: "2026-05-01T00:00:00Z"},
+				{Number: 61, Title: "Receipted", Body: "Closes #61", HeadSHA: strings.Repeat("a", 40), ReviewDecision: "APPROVED", CheckStatus: "passing", UpdatedAt: "2026-05-01T00:00:00Z"},
+			}},
+			blockers:     map[int]string{60: "review_required_but_absent"},
+			remediations: map[int]string{60: "Record a versioned independent review on the current PR head."},
+		}
+	}
+
+	for _, mode := range []string{"--dry-run", "--apply"} {
+		merged = nil
+		var stdout, stderr bytes.Buffer
+		code := Run([]string{"merge", "queue", "--repo", "StatPan/gira", mode, "--json"}, &stdout, &stderr)
+		if code != 0 {
+			t.Fatalf("mode=%s exit code=%d stderr=%s", mode, code, stderr.String())
+		}
+		var report gira.MergeQueueReport
+		if err := json.Unmarshal(stdout.Bytes(), &report); err != nil {
+			t.Fatalf("mode=%s decode merge queue JSON: %v\n%s", mode, err, stdout.String())
+		}
+		if mode == "--apply" {
+			if len(merged) != 1 || merged[0] != 61 || len(report.Merged) != 1 || report.Merged[0] != 61 {
+				t.Fatalf("apply must merge only the valid PR #61: merged=%v report=%+v", merged, report)
+			}
+		} else if len(merged) != 0 || len(report.Merged) != 0 {
+			t.Fatalf("dry-run must not merge: merged=%v report=%+v", merged, report)
+		}
+		if len(report.Candidates) != 1 || report.Candidates[0].PR.Number != 61 {
+			t.Fatalf("mode=%s candidates=%+v want only PR #61", mode, report.Candidates)
+		}
+		if len(report.Blocked) != 1 || report.Blocked[0].PR.Number != 60 {
+			t.Fatalf("mode=%s blocked=%+v want PR #60", mode, report.Blocked)
+		}
+		if !containsString(report.Blocked[0].Blockers, "review_required_but_absent") {
+			t.Fatalf("mode=%s blockers=%v want finish blocker", mode, report.Blocked[0].Blockers)
+		}
+		if !strings.Contains(stdout.String(), `"review_required_but_absent"`) || !strings.Contains(stdout.String(), "Record a versioned independent review") {
+			t.Fatalf("mode=%s output does not report finish blocker/remediation:\n%s", mode, stdout.String())
+		}
+	}
+}
+
+func TestMergeQueueApplyErrorStillRendersBlockedPRs(t *testing.T) {
+	restore := newReviewGateClient
+	t.Cleanup(func() { newReviewGateClient = restore })
+	merged := []int{}
+	newReviewGateClient = func(repo gira.RepoRef) gira.ReviewGateClient {
+		return finishPolicyReviewClient{
+			weeklyReviewClient: weeklyReviewClient{repo: repo, merged: &merged, prs: []gira.ReviewPR{
+				{Number: 62, Title: "Receipt-less", Body: "Closes #62", HeadSHA: strings.Repeat("a", 40), ReviewDecision: "APPROVED", CheckStatus: "passing", UpdatedAt: "2026-05-01T00:00:00Z"},
+				{Number: 63, Title: "Merge fails", Body: "Closes #63", HeadSHA: strings.Repeat("a", 40), ReviewDecision: "APPROVED", CheckStatus: "passing", UpdatedAt: "2026-05-01T00:00:00Z"},
+			}},
+			blockers:     map[int]string{62: "review_required_but_absent"},
+			remediations: map[int]string{62: "Record a versioned independent review on the current PR head."},
+			mergeErr:     map[int]error{63: fmt.Errorf("merge backend unavailable")},
+		}
+	}
+
+	var stdout, stderr bytes.Buffer
+	code := Run([]string{"merge", "queue", "--repo", "StatPan/gira", "--apply", "--json"}, &stdout, &stderr)
+	if code != 1 {
+		t.Fatalf("exit code=%d want 1 stderr=%s", code, stderr.String())
+	}
+	var report gira.MergeQueueReport
+	if err := json.Unmarshal(stdout.Bytes(), &report); err != nil {
+		t.Fatalf("partial report JSON decode failed even though merge errored: %v\n%s", err, stdout.String())
+	}
+	if len(report.Blocked) != 1 || report.Blocked[0].PR.Number != 62 || !containsString(report.Blocked[0].Blockers, "review_required_but_absent") {
+		t.Fatalf("partial report must retain PR #62 finish blocker: %+v", report)
+	}
+	if !strings.Contains(stderr.String(), "merge backend unavailable") {
+		t.Fatalf("stderr missing merge error: %s", stderr.String())
+	}
+}
+
+func containsString(values []string, target string) bool {
+	for _, value := range values {
+		if value == target {
+			return true
+		}
+	}
+	return false
+}
+
 func TestReleaseReadinessJSON(t *testing.T) {
 	restore := newReviewGateClient
 	t.Cleanup(func() { newReviewGateClient = restore })
@@ -10991,6 +11081,32 @@ func (c *cliFakeReleaseNotesClient) FetchMergedPRs() ([]gira.ReleaseNotesPullReq
 
 func (c *cliFakeReleaseNotesClient) FetchMilestones() ([]gira.DashboardRawMilestone, error) {
 	return c.milestones, nil
+}
+
+type finishPolicyReviewClient struct {
+	weeklyReviewClient
+	blockers     map[int]string
+	remediations map[int]string
+	mergeErr     map[int]error
+}
+
+func (c finishPolicyReviewClient) MergePRAtHead(number int, headSHA, headRefName string) error {
+	if err := c.mergeErr[number]; err != nil {
+		return err
+	}
+	if c.merged != nil {
+		*c.merged = append(*c.merged, number)
+	}
+	return nil
+}
+
+func (c finishPolicyReviewClient) EvaluateFinishReviewPolicy(number int) (gira.FinishPolicyDecision, error) {
+	return gira.FinishPolicyDecision{
+		Blocker:     c.blockers[number],
+		Remediation: c.remediations[number],
+		HeadSHA:     strings.Repeat("a", 40),
+		PolicyValue: gira.FinishReviewPolicyRecordedOnly,
+	}, nil
 }
 
 type weeklyReviewClient struct {

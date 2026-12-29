@@ -205,6 +205,7 @@ type MergeQueueReport struct {
 	Mode       string            `json:"mode"`
 	Generated  string            `json:"generated_at"`
 	Candidates []ReviewQueueItem `json:"candidates"`
+	Blocked    []ReviewQueueItem `json:"blocked,omitempty"`
 	Merged     []int             `json:"merged"`
 }
 
@@ -277,27 +278,36 @@ func BuildMergeQueue(client ReviewGateClient, now time.Time, apply bool) (MergeQ
 	}
 	if finishClient, ok := client.(FinishPolicyClient); ok {
 		for i := range queue.Items {
-			blocker, _, finishErr := finishClient.FinishReviewBlocker(queue.Items[i].PR.Number)
+			blocker, remediation, finishErr := finishClient.FinishReviewBlocker(queue.Items[i].PR.Number)
+			findingClass := ReviewFindingClassPolicy
+			message := remediation
 			if finishErr != nil {
-				queue.Items[i].Blockers = appendUniqueStrings(queue.Items[i].Blockers, "finish_review_unavailable")
-				queue.Items[i].Findings = append(queue.Items[i].Findings, ReviewGateFinding{
-					FindingClass: ReviewFindingClassProvider,
-					Code:         "finish_review_unavailable",
-					Enforced:     true,
-					Message:      finishErr.Error(),
-					Target:       fmt.Sprintf("pr:%d", queue.Items[i].PR.Number),
-				})
+				blocker = "finish_review_unavailable"
+				message = finishErr.Error()
+				findingClass = ReviewFindingClassProvider
+			}
+			if blocker == "" {
 				continue
 			}
-			if blocker != "" {
-				queue.Items[i].Blockers = appendUniqueStrings(queue.Items[i].Blockers, blocker)
+			if message == "" {
+				message = "finish review policy blocks this merge: " + blocker
 			}
+			queue.Items[i].Blockers = appendUniqueStrings(queue.Items[i].Blockers, blocker)
+			queue.Items[i].Findings = append(queue.Items[i].Findings, ReviewGateFinding{
+				FindingClass: findingClass,
+				Code:         blocker,
+				Enforced:     true,
+				Message:      message,
+				Target:       fmt.Sprintf("pr#%d", queue.Items[i].PR.Number),
+			})
 		}
 	}
 	candidates := make([]ReviewQueueItem, 0)
+	blocked := make([]ReviewQueueItem, 0)
 	merged := make([]int, 0)
 	for _, item := range queue.Items {
 		if len(item.Blockers) > 0 {
+			blocked = append(blocked, item)
 			continue
 		}
 		candidates = append(candidates, item)
@@ -312,7 +322,7 @@ func BuildMergeQueue(client ReviewGateClient, now time.Time, apply bool) (MergeQ
 	if apply {
 		mode = "apply"
 	}
-	return MergeQueueReport{Repo: client.Repo().FullName(), Mode: mode, Generated: now.UTC().Format(time.RFC3339), Candidates: candidates, Merged: merged}, nil
+	return MergeQueueReport{Repo: client.Repo().FullName(), Mode: mode, Generated: now.UTC().Format(time.RFC3339), Candidates: candidates, Blocked: blocked, Merged: merged}, nil
 }
 
 func BuildReleaseReadiness(client ReviewGateClient, now time.Time) (ReleaseReadinessReport, error) {
@@ -512,6 +522,9 @@ type FinishPolicyClient interface {
 	FinishReviewBlocker(number int) (blocker string, remediation string, err error)
 }
 
+// FinishReviewBlocker evaluates the committed finish_review_policy at the PR
+// base commit and returns the same blocker finish would report. Repositories
+// with no committed policy keep the legacy merge-queue behavior.
 func (c GHReviewGateClient) FinishReviewBlocker(number int) (string, string, error) {
 	out, err := c.runner.Run("gh", "pr", "view", fmt.Sprintf("%d", number), "--repo", c.repo.FullName(), "--json", "number,state,isDraft,reviewDecision,headRefOid,baseRefOid,baseRefName,url,author")
 	if err != nil {
@@ -532,6 +545,9 @@ func (c GHReviewGateClient) FinishReviewBlocker(number int) (string, string, err
 	}
 	if err := json.Unmarshal(out, &pr); err != nil {
 		return "", "", fmt.Errorf("parse pr view: %w", err)
+	}
+	if pr.Number == 0 {
+		pr.Number = number
 	}
 	status := DevPRStatusResult{
 		Repo:           c.repo.FullName(),

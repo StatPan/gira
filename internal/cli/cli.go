@@ -1194,7 +1194,7 @@ Usage:
   gira review gate [--json] [--local-exec]
 `
 
-const mergeHelp = `Merge queue with policy checks.
+const mergeHelp = `Merge queue with review-gate and finish_review_policy checks.
 
 Usage:
   gira merge queue --repo OWNER/REPO --dry-run|--apply [--json]

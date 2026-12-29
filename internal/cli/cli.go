@@ -12649,6 +12649,10 @@ func runMerge(args []string, stdout io.Writer, stderr io.Writer) int {
 	}
 	report, err := gira.BuildMergeQueue(newReviewGateClient(repo), time.Now(), *apply)
 	if err != nil {
+		if report.Mode != "" {
+			out, _ := json.MarshalIndent(report, "", "  ")
+			fmt.Fprintf(stdout, "%s\n", out)
+		}
 		fmt.Fprintf(stderr, "%v\n", err)
 		return 1
 	}

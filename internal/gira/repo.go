@@ -285,11 +285,10 @@ func repoContextFromGlobalPath(configRoot string, workDir string) (ResolvedRepoC
 	if err != nil {
 		return ResolvedRepoContext{}, false, err
 	}
-	workPath, err := filepath.Abs(workDir)
-	if err != nil {
-		return ResolvedRepoContext{}, false, fmt.Errorf("resolve repo context path %q: %w", workDir, err)
+	workPath := canonicalWorkspaceIdentityPath(workDir)
+	if strings.TrimSpace(workPath) == "" {
+		workPath = canonicalWorkspaceIdentityPath(".")
 	}
-	workPath = filepath.Clean(workPath)
 	var match ResolvedRepoContext
 	bestLength := -1
 	duplicateBest := false
@@ -448,14 +447,10 @@ func normalizeRepoContextRegistryPath(value string) (string, bool) {
 		if trimmed == "~" {
 			trimmed = home
 		} else {
-			trimmed = filepath.Join(home, strings.TrimPrefix(trimmed, "~/"))
+			trimmed = home + strings.TrimPrefix(trimmed, "~")
 		}
 	}
-	abs, err := filepath.Abs(trimmed)
-	if err != nil {
-		return "", false
-	}
-	return filepath.Clean(abs), true
+	return trimmed, true
 }
 
 func normalizeRepoContextWorkDir(value string) (string, error) {
@@ -466,7 +461,7 @@ func normalizeRepoContextWorkDir(value string) (string, error) {
 	if strings.ContainsRune(trimmed, 0) {
 		return "", fmt.Errorf("repo context workdir must not contain NUL bytes")
 	}
-	return filepath.Clean(trimmed), nil
+	return trimmed, nil
 }
 
 func samePath(a string, b string) bool {

@@ -569,9 +569,9 @@ func repoLocalConfigCandidatePathsForBases(bases []string) []string {
 }
 
 func repoLocalConfigCandidatePathsForPath(path string) ([]string, error) {
-	absPath, err := filepath.Abs(path)
-	if err != nil {
-		return nil, fmt.Errorf("resolve repo-local config path %q: %w", path, err)
+	canonicalPath := canonicalWorkspaceIdentityPath(path)
+	if strings.TrimSpace(canonicalPath) == "" {
+		return nil, fmt.Errorf("resolve repo-local config path %q: empty path", path)
 	}
 	roots := []string{}
 	rootSeen := map[string]struct{}{}
@@ -583,14 +583,13 @@ func repoLocalConfigCandidatePathsForPath(path string) ([]string, error) {
 		rootSeen[clean] = struct{}{}
 		roots = append(roots, clean)
 	}
-	if isRepoLocalConfigPathShape(absPath) {
-		addRoot(filepath.Dir(filepath.Dir(filepath.Clean(absPath))))
-	}
-	canonicalPath := canonicalWorkspaceIdentityPath(absPath)
 	if isRepoLocalConfigPathShape(canonicalPath) {
 		addRoot(filepath.Dir(filepath.Dir(filepath.Clean(canonicalPath))))
-	}
-	if len(roots) == 0 {
+	} else {
+		absPath, err := filepath.Abs(path)
+		if err != nil {
+			return nil, fmt.Errorf("resolve repo-local config path %q: %w", path, err)
+		}
 		addRoot(filepath.Dir(filepath.Dir(filepath.Clean(absPath))))
 	}
 	bases := []string{}
@@ -705,11 +704,11 @@ func validateRepoLocalConfigRepo(path string) error {
 	if err != nil || !hasConfig {
 		return err
 	}
-	resolvedPath := path
-	if abs, err := filepath.Abs(path); err == nil {
-		resolvedPath = abs
+	resolvedDir := canonicalWorkspaceIdentityPath(filepath.Dir(path))
+	if strings.TrimSpace(resolvedDir) == "" {
+		resolvedDir = filepath.Dir(path)
 	}
-	checkoutDir := filepath.Dir(filepath.Dir(filepath.Clean(resolvedPath)))
+	checkoutDir := filepath.Dir(filepath.Clean(resolvedDir))
 	origin, hasOrigin, err := repoContextFromGitOrigin(checkoutDir, ExecCommandRunner{})
 	if err != nil {
 		return err

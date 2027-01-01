@@ -2226,6 +2226,11 @@ func prepareWorkPRBranchPush(repo RepoRef, issue devStartIssue, issueNumber int,
 	if err != nil {
 		return workPRBranchPush{}, err
 	}
+	if symbolic, err := workPRTrackingRefIsSymbolic(trackingRef, runner); err != nil {
+		return workPRBranchPush{}, err
+	} else if symbolic {
+		return workPRBranchPush{}, fmt.Errorf("remote-tracking ref %s is symbolic; refusing to modify it", trackingRef)
+	}
 	expectedUpstream := strings.TrimPrefix(trackingRef, "refs/remotes/")
 	expectedTrackingOld := ""
 	trackingOldKnown := false
@@ -2279,12 +2284,6 @@ func prepareWorkPRBranchPush(repo RepoRef, issue devStartIssue, issueNumber int,
 			trackingOldKnown = true
 		}
 	}
-	if err := verifyCurrentBranch(); err != nil {
-		return workPRBranchPush{}, err
-	}
-	if dryRun {
-		return workPRBranchPush{Branch: currentBranch, Remote: remote, Status: "planned", LocalGit: localGit, Commit: localHead, Warnings: warnings}, nil
-	}
 	if localHead == "" {
 		var headErr error
 		localHead, headErr = localBranchHeadSHA(currentBranch, runner)
@@ -2303,6 +2302,12 @@ func prepareWorkPRBranchPush(repo RepoRef, issue devStartIssue, issueNumber int,
 			expectedTrackingOld = workPRZeroOID(localHead)
 		}
 	}
+	if err := verifyCurrentBranch(); err != nil {
+		return workPRBranchPush{}, err
+	}
+	if dryRun {
+		return workPRBranchPush{Branch: currentBranch, Remote: remote, Status: "planned", LocalGit: localGit, Commit: localHead, Warnings: warnings}, nil
+	}
 	latestPushTarget, err := resolveWorkPRPushTarget(repo, runner)
 	if err != nil {
 		return workPRBranchPush{}, err
@@ -2311,6 +2316,11 @@ func prepareWorkPRBranchPush(repo RepoRef, issue devStartIssue, issueNumber int,
 		return workPRBranchPush{}, fmt.Errorf("local repository origin or push URL changed after validation; refusing to push ticket branch")
 	}
 	branchRef := "refs/heads/" + currentBranch
+	// Push the validated raw URLs directly rather than the named remote so a
+	// concurrent remote/pushurl configuration edit cannot redirect publication.
+	// Git therefore reports the destination URL, not "origin", as the remote
+	// argument to pre-push hooks; hooks keyed on the literal remote name need to
+	// accept the resolved URL as well.
 	pushedURLs := 0
 	for _, pushURL := range pushTarget.rawPushURLs {
 		if _, err := runner.Run("git", "push", "--no-follow-tags", pushURL, localHead+":"+branchRef); err != nil {

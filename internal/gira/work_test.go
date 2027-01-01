@@ -991,7 +991,8 @@ func TestOpenWorkPRWithOptionsDryRunShowsTitleBodyAndApprovalFlags(t *testing.T)
 		"gh api repos/StatPan/gira/issues/126":                     []byte(`{"number":126,"title":"Work command","state":"open","labels":[{"name":"status:in-progress"}]}`),
 		"gh api repos/StatPan/gira/issues/126/timeline --paginate": workTimelineEmpty(),
 		"gh pr list --repo StatPan/gira --state all --search repo:StatPan/gira is:pr 126 --json number,title,body,state,url,author,reviewDecision,isDraft,mergeStateStatus,statusCheckRollup,headRefName,baseRefName,headRefOid,baseRefOid --limit 20": []byte(`[]`),
-		"git branch --show-current": []byte("issue-126-work-command\n"),
+		"git branch --show-current":                                []byte("issue-126-work-command\n"),
+		"git rev-parse --verify refs/heads/issue-126-work-command": []byte("abc123\n"),
 	}, errs: map[string]error{
 		"git rev-parse --abbrev-ref --symbolic-full-name @{u}": fmt.Errorf("fatal: no upstream configured: exit status 128"),
 	}}
@@ -1277,7 +1278,8 @@ func TestOpenWorkPRDryRunReportsMissingLinkedPR(t *testing.T) {
 		"gh api repos/StatPan/gira/issues/126":                     []byte(`{"number":126,"title":"Work command","state":"open","labels":[{"name":"status:in-progress"}]}`),
 		"gh api repos/StatPan/gira/issues/126/timeline --paginate": workTimelineEmpty(),
 		"gh pr list --repo StatPan/gira --state all --search repo:StatPan/gira is:pr 126 --json number,title,body,state,url,author,reviewDecision,isDraft,mergeStateStatus,statusCheckRollup,headRefName,baseRefName,headRefOid,baseRefOid --limit 20": []byte(`[]`),
-		"git branch --show-current": []byte("issue-126-work-command\n"),
+		"git branch --show-current":                                []byte("issue-126-work-command\n"),
+		"git rev-parse --verify refs/heads/issue-126-work-command": []byte("abc123\n"),
 	}, errs: map[string]error{
 		"git rev-parse --abbrev-ref --symbolic-full-name @{u}": fmt.Errorf("fatal: no upstream configured: exit status 128"),
 	}}

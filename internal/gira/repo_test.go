@@ -304,6 +304,33 @@ func TestResolveRepoContextFromGlobalPath(t *testing.T) {
 	}
 }
 
+func TestRepoRegistryGlobalPathMatchesPhysicalTraversalDirectory(t *testing.T) {
+	dir := t.TempDir()
+	root := t.TempDir()
+	for _, suffix := range []string{"actual/sub", "actual/project", "project"} {
+		if err := os.MkdirAll(filepath.Join(dir, suffix), 0o755); err != nil {
+			t.Fatalf("mkdir %s: %v", suffix, err)
+		}
+	}
+	if err := os.Symlink(filepath.Join(dir, "actual", "sub"), filepath.Join(dir, "link")); err != nil {
+		t.Fatalf("symlink intermediate dir: %v", err)
+	}
+	registered := dir + string(filepath.Separator) + "link" + string(filepath.Separator) + ".." + string(filepath.Separator) + "project"
+	writeTestFile(t, filepath.Join(root, "repos", "Org", "app.yaml"), fmt.Sprintf("repo: Org/app\npath: %s\n", filepath.ToSlash(registered)))
+	for _, check := range []struct {
+		workDir string
+		want    bool
+	}{
+		{workDir: filepath.Join(dir, "actual", "project"), want: true},
+		{workDir: filepath.Join(dir, "project"), want: false},
+	} {
+		_, ok, err := repoContextFromGlobalPath(root, check.workDir)
+		if err != nil || ok != check.want {
+			t.Fatalf("repoContextFromGlobalPath(%q) matched=%v want=%v err=%v", check.workDir, ok, check.want, err)
+		}
+	}
+}
+
 func TestResolveRepoContextMissingOriginReturnsRemediation(t *testing.T) {
 	isolateDefaultGlobalConfig(t)
 	_, err := ResolveRepoContext("", repoContextTestRunner{

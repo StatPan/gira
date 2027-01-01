@@ -2652,26 +2652,30 @@ func TestPrepareWorkPRBranchPushRejectsUnsupportedFetchMappings(t *testing.T) {
 
 func TestPrepareWorkPRBranchPushRejectsSymbolicTrackingRef(t *testing.T) {
 	repo := ParseRepoRefMust("StatPan/gira")
-	local, remote := initRealPushTestRepositories(t)
-	t.Chdir(local)
 	branch := "issue-126-work-command"
-	ref := "refs/remotes/origin/" + branch
-	if err := runGitCommand(local, "branch", "main", "HEAD"); err != nil {
-		t.Fatalf("create local main branch: %v", err)
-	}
-	mainHead := gitTestOutput(t, local, "rev-parse", "refs/heads/main")
-	if err := runGitCommand(local, "symbolic-ref", ref, "refs/heads/main"); err != nil {
-		t.Fatalf("create symbolic tracking ref: %v", err)
-	}
-	_, err := prepareWorkPRBranchPush(repo, devStartIssue{Number: 126, Title: "Work command"}, 126, "main", false, spoofGitHubOriginRunner{CommandRunner: ExecCommandRunner{}})
-	if err == nil || !strings.Contains(err.Error(), "symbolic") {
-		t.Fatalf("symbolic tracking ref was not rejected: %v", err)
-	}
-	if current := gitTestOutput(t, local, "rev-parse", "refs/heads/main"); current != mainHead {
-		t.Fatalf("local main branch moved from %q to %q through symbolic tracking ref", mainHead, current)
-	}
-	if err := exec.Command("git", "--git-dir", remote, "rev-parse", "--verify", "--quiet", "refs/heads/"+branch).Run(); err == nil {
-		t.Fatalf("symbolic tracking ref rejection unexpectedly pushed ticket branch")
+	for _, dryRun := range []bool{true, false} {
+		t.Run(fmt.Sprintf("dryRun=%t", dryRun), func(t *testing.T) {
+			local, remote := initRealPushTestRepositories(t)
+			t.Chdir(local)
+			ref := "refs/remotes/origin/" + branch
+			if err := runGitCommand(local, "branch", "main", "HEAD"); err != nil {
+				t.Fatalf("create local main branch: %v", err)
+			}
+			mainHead := gitTestOutput(t, local, "rev-parse", "refs/heads/main")
+			if err := runGitCommand(local, "symbolic-ref", ref, "refs/heads/main"); err != nil {
+				t.Fatalf("create symbolic tracking ref: %v", err)
+			}
+			_, err := prepareWorkPRBranchPush(repo, devStartIssue{Number: 126, Title: "Work command"}, 126, "main", dryRun, spoofGitHubOriginRunner{CommandRunner: ExecCommandRunner{}})
+			if err == nil || !strings.Contains(err.Error(), "symbolic") {
+				t.Fatalf("symbolic tracking ref was not rejected: %v", err)
+			}
+			if current := gitTestOutput(t, local, "rev-parse", "refs/heads/main"); current != mainHead {
+				t.Fatalf("local main branch moved from %q to %q through symbolic tracking ref", mainHead, current)
+			}
+			if err := exec.Command("git", "--git-dir", remote, "rev-parse", "--verify", "--quiet", "refs/heads/"+branch).Run(); err == nil {
+				t.Fatalf("symbolic tracking ref rejection unexpectedly pushed ticket branch")
+			}
+		})
 	}
 }
 

@@ -1415,3 +1415,36 @@ func TestWorkspaceInitRejectsIntermediateSymlinkParentTraversalIntoOtherCheckout
 		})
 	}
 }
+
+func TestExplicitWorkspaceConfigTraversalValidatesActualCheckout(t *testing.T) {
+	for _, resolver := range []struct {
+		name string
+		fn   func(string) (WorkspaceConfigResolved, error)
+	}{
+		{name: "workspace", fn: ResolveWorkspaceConfig},
+		{name: "projects sync", fn: ResolveProjectsSyncWorkspaceConfig},
+	} {
+		t.Run(resolver.name, func(t *testing.T) {
+			dir := t.TempDir()
+			defaultGlobalConfigRootForTest(t)
+			actual := filepath.Join(dir, "actual")
+			if err := os.MkdirAll(filepath.Join(actual, "sub"), 0o755); err != nil {
+				t.Fatalf("mkdir actual checkout: %v", err)
+			}
+			if err := os.Symlink(filepath.Join(actual, "sub"), filepath.Join(dir, "link")); err != nil {
+				t.Fatalf("symlink intermediate dir: %v", err)
+			}
+			initCheckoutWithOrigin(t, actual, "https://github.com/Org/actual.git")
+			writeTestFile(t, filepath.Join(actual, ".gira", "config.yaml"), "repo: Org/other\nworkspace:\n  name: local\n  owner: Org\n  inbox_repo: Org/backlog\n  repos:\n    - Org/other\n")
+			for _, raw := range []string{
+				filepath.Join(actual, ".gira", "config.yaml"),
+				dir + string(filepath.Separator) + "link" + string(filepath.Separator) + ".." + string(filepath.Separator) + ".gira" + string(filepath.Separator) + "config.yaml",
+			} {
+				_, err := resolver.fn(raw)
+				if err == nil || !strings.Contains(err.Error(), "checkout origin is Org/actual") {
+					t.Fatalf("%s accepted mismatched repo claim through %q: %v", resolver.name, raw, err)
+				}
+			}
+		})
+	}
+}

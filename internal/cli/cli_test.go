@@ -9020,20 +9020,20 @@ func TestExportDashboardWorkspaceApplyWritesArtifacts(t *testing.T) {
 		}
 		report := gira.WorkspaceReport{Workspace: workspace, Queues: queues, FetchedAt: "2026-05-31T09:00:00Z"}
 		return gira.DashboardExportPlan{
-				Command:       "export dashboard",
-				DryRun:        dryRun,
-				Workspace:     &workspace,
-				OutputRoot:    outputRoot,
-				SchemaVersion: gira.DashboardExportSchemaVersion,
-				SnapshotAt:    "2026-05-31T09:00:00Z",
-				Artifacts:     gira.DashboardExportWorkspaceArtifacts(),
-				Counts:        gira.DashboardExportCounts{WorkspaceRepos: 1, WorkspaceQueueItems: 1},
-			}, gira.DashboardExportBundle{
-				Manifest:           gira.DashboardExportManifest{SchemaVersion: gira.DashboardExportSchemaVersion, SnapshotAt: "2026-05-31T09:00:00Z", Workspace: &workspace, Artifacts: gira.DashboardExportWorkspaceArtifacts()},
-				WorkspaceStatus:    &report,
-				WorkspaceQueues:    &queues,
-				WorkspaceDashboard: &dashboard,
-			}, nil
+			Command:       "export dashboard",
+			DryRun:        dryRun,
+			Workspace:     &workspace,
+			OutputRoot:    outputRoot,
+			SchemaVersion: gira.DashboardExportSchemaVersion,
+			SnapshotAt:    "2026-05-31T09:00:00Z",
+			Artifacts:     gira.DashboardExportWorkspaceArtifacts(),
+			Counts:        gira.DashboardExportCounts{WorkspaceRepos: 1, WorkspaceQueueItems: 1},
+		}, gira.DashboardExportBundle{
+			Manifest:           gira.DashboardExportManifest{SchemaVersion: gira.DashboardExportSchemaVersion, SnapshotAt: "2026-05-31T09:00:00Z", Workspace: &workspace, Artifacts: gira.DashboardExportWorkspaceArtifacts()},
+			WorkspaceStatus:    &report,
+			WorkspaceQueues:    &queues,
+			WorkspaceDashboard: &dashboard,
+		}, nil
 	}
 
 	outputRoot := filepath.Join(t.TempDir(), "workspace-dashboard")
@@ -9303,7 +9303,7 @@ func TestStatusMissingRepoContextReturnsRemediation(t *testing.T) {
 	restoreRunner := repoContextRunner
 	t.Cleanup(func() { repoContextRunner = restoreRunner })
 	repoContextRunner = devCLIRunner{errs: map[string]error{
-		"git remote get-url origin": fmt.Errorf("exit status 2"),
+		"git remote get-url origin": fmt.Errorf("error: No such remote 'origin'"),
 	}}
 
 	var stdout, stderr bytes.Buffer
@@ -9325,7 +9325,7 @@ func TestOnboardVerifyInfersRepoFromConfig(t *testing.T) {
 	})
 	withCLIRepoConfig(t, "StatPan/configured")
 	repoContextRunner = devCLIRunner{errs: map[string]error{
-		"git remote get-url origin": fmt.Errorf("config should win before origin"),
+		"git remote get-url origin": fmt.Errorf("error: No such remote 'origin'"),
 	}}
 	newOnboardVerifyReport = func(repo gira.RepoRef, stage gira.OnboardStage) (gira.OnboardVerifyReport, error) {
 		if repo.FullName() != "StatPan/configured" {
@@ -9381,7 +9381,7 @@ func TestReportWeeklyInfersRepoFromConfig(t *testing.T) {
 	})
 	withCLIRepoConfig(t, "StatPan/configured")
 	repoContextRunner = devCLIRunner{errs: map[string]error{
-		"git remote get-url origin": fmt.Errorf("config should win before origin"),
+		"git remote get-url origin": fmt.Errorf("error: No such remote 'origin'"),
 	}}
 	now := time.Date(2026, 5, 1, 0, 0, 0, 0, time.UTC)
 	reportNow = func() time.Time { return now }

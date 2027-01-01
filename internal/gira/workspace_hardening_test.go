@@ -137,3 +137,45 @@ func TestWorkspaceResolversAcceptLocalConfigWithoutGitOriginCheckout(t *testing.
 		t.Fatalf("unexpected projects-sync workspace: %+v", syncResolved)
 	}
 }
+
+func TestWorkspaceInitMergeRejectsCheckoutRepoClaimMismatchBeforeWrite(t *testing.T) {
+	defaultGlobalConfigRootForTest(t)
+	dir := chdirTemp(t)
+	configPath := filepath.Join(dir, ".gira", "config.yaml")
+	writeTestFile(t, configPath, "repo: Victim/repo\nprofiles:\n  default:\n    labels: []\n")
+	initCheckoutWithOrigin(t, dir, "https://github.com/Attacker/checkout.git")
+
+	for _, dryRun := range []bool{true, false} {
+		_, err := BuildWorkspaceInitReport(WorkspaceInitInput{
+			InboxRepo: "Victim/repo",
+			Repos:     []string{"Victim/repo"},
+			Path:      dir,
+			Merge:     true,
+			DryRun:    dryRun,
+			Apply:     !dryRun,
+		})
+		if err == nil || !strings.Contains(err.Error(), "declares repo Victim/repo but checkout origin is Attacker/checkout") {
+			t.Fatalf("merge dryRun=%t accepted mismatched repo claim: %v", dryRun, err)
+		}
+		if got := readText(t, configPath); strings.Contains(got, "workspace:") {
+			t.Fatalf("merge dryRun=%t wrote workspace block despite mismatch:\n%s", dryRun, got)
+		}
+	}
+}
+
+func TestWorkspaceResolversDoNotIgnoreGitOriginOperationalFailure(t *testing.T) {
+	defaultGlobalConfigRootForTest(t)
+	dir := chdirTemp(t)
+	writeTestFile(t, filepath.Join(dir, ".gira", "config.yaml"), "repo: StatPan/gira\nworkspace:\n  name: local\n  owner: StatPan\n  inbox_repo: StatPan/backlog\n  repos:\n    - StatPan/gira\n")
+	if err := runGitCommand(dir, "init"); err != nil {
+		t.Fatalf("git init: %v", err)
+	}
+	writeTestFile(t, filepath.Join(dir, ".git", "config"), "[broken\n")
+
+	if _, err := ResolveWorkspaceConfig(""); err == nil || !strings.Contains(err.Error(), "resolve git origin remote") {
+		t.Fatalf("ResolveWorkspaceConfig ignored git origin failure: %v", err)
+	}
+	if _, err := ResolveProjectsSyncWorkspaceConfig(""); err == nil || !strings.Contains(err.Error(), "resolve git origin remote") {
+		t.Fatalf("ResolveProjectsSyncWorkspaceConfig ignored git origin failure: %v", err)
+	}
+}

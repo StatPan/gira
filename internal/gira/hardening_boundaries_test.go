@@ -217,3 +217,25 @@ func TestOpenWorkPRApplyRejectsOriginMismatchBeforeRemoteOrPush(t *testing.T) {
 		}
 	}
 }
+
+func TestRecordedExplicitBaseIgnoresSyntheticOverrideTarget(t *testing.T) {
+	root := t.TempDir()
+	writeTestFile(t, filepath.Join(root, ".gira", "config.yaml"), "repo: StatPan/gira\nbranch_policy:\n  mode: custom\n  default_base: main\n  release_branch_pattern: release/*\n  targets:\n    default: main\n    override: main\nprofiles:\n  default:\n    labels: []\n")
+	t.Chdir(root)
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	repo := ParseRepoRefMust("StatPan/gira")
+	start, err := resolveTicketStartBase(repo, devStartIssue{Number: 126, Title: "Work command"}, "release/2.0", &workRunner{})
+	if err != nil {
+		t.Fatalf("explicit policy-allowed base rejected: %v", err)
+	}
+	if start.Target != ticketBaseTargetOverride {
+		t.Fatalf("explicit base target = %q, want %q", start.Target, ticketBaseTargetOverride)
+	}
+	issue := devStartIssue{Number: 126, Title: "Work command", Body: RenderTicketLifecycleBlock(TicketLifecycleState{
+		BaseBranch: start.BaseBranch, BaseSource: start.BaseSource, BranchPolicyMode: start.PolicyMode, Target: start.Target,
+	})}
+	pr, err := resolveTicketPRBase(repo, issue, &workRunner{})
+	if err != nil || pr.BaseBranch != "release/2.0" {
+		t.Fatalf("recorded explicit base failed PR resolution: result=%+v err=%v", pr, err)
+	}
+}

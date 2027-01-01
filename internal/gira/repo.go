@@ -186,13 +186,27 @@ func repoContextFromGitOrigin(workDir string, runner CommandRunner) (RepoRef, bo
 		output, err = runner.Run("git", "-C", workDir, "remote", "get-url", "origin")
 	}
 	if err != nil {
-		return RepoRef{}, false, nil
+		if isGitOriginAbsentError(err) {
+			return RepoRef{}, false, nil
+		}
+		return RepoRef{}, false, fmt.Errorf("resolve git origin remote: %w", err)
 	}
 	repo, err := ParseGitHubRemoteRepo(strings.TrimSpace(string(output)))
 	if err != nil {
 		return RepoRef{}, false, fmt.Errorf("repo context unavailable: origin remote is not a GitHub OWNER/REPO URL; pass --repo OWNER/REPO or set repo in .gira/config.yaml")
 	}
 	return repo, true, nil
+}
+
+func isGitOriginAbsentError(err error) bool {
+	if err == nil {
+		return false
+	}
+	text := strings.ToLower(err.Error())
+	if strings.Contains(text, "not a git repository") {
+		return true
+	}
+	return strings.Contains(text, "no such remote") && strings.Contains(text, "origin")
 }
 
 func repoContextFromGlobalAlias(configRoot string, alias string) (ResolvedRepoContext, bool, error) {
@@ -443,6 +457,9 @@ func parseSCPStyleGitHubRemote(value string) (RepoRef, bool) {
 		return RepoRef{}, false
 	}
 	host := hostAndPath[0]
+	if strings.ContainsAny(host, "/\\") {
+		return RepoRef{}, false
+	}
 	if at := strings.LastIndex(host, "@"); at >= 0 {
 		host = host[at+1:]
 	}

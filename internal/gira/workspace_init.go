@@ -185,6 +185,11 @@ func BuildWorkspaceInitReport(input WorkspaceInitInput) (WorkspaceInitReport, er
 			return report, fmt.Errorf("merge workspace config %q: %w", configPath, err)
 		}
 		report.Content = merged
+		if scope == "repo" {
+			if err := validateRepoLocalConfigRepo(configPath); err != nil {
+				return report, fmt.Errorf("validate existing repo-local config before merge: %w", err)
+			}
+		}
 		if input.DryRun {
 			return report, nil
 		}

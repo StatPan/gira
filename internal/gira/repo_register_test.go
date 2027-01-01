@@ -1,6 +1,7 @@
 package gira
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -160,7 +161,11 @@ type fakeRegisterRunner struct {
 }
 
 func (f fakeRegisterRunner) Run(name string, args ...string) ([]byte, error) {
-	if name == "git" && len(args) == 5 && args[0] == "-C" && args[2] == "remote" && args[3] == "get-url" && args[4] == "origin" {
+	isGitOrigin := name == "git" && ((len(args) == 3 && args[0] == "remote" && args[1] == "get-url" && args[2] == "origin") || (len(args) == 5 && args[0] == "-C" && args[2] == "remote" && args[3] == "get-url" && args[4] == "origin"))
+	if isGitOrigin {
+		if f.origin == "" {
+			return nil, fmt.Errorf("error: No such remote 'origin'")
+		}
 		return []byte(f.origin + "\n"), nil
 	}
 	return nil, os.ErrNotExist

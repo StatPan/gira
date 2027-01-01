@@ -396,7 +396,7 @@ func validateRepoLocalConfigRepo(path string) error {
 		return err
 	}
 	if hasOrigin && !sameRepoRef(configured, origin) {
-		return fmt.Errorf("repo-local config %s declares repo %s but checkout origin is %s", path, configured.FullName(), origin.FullName())
+		return fmt.Errorf("repo-local config %s declares repo %s but checkout origin is %s; update repo to match the checkout or rerun gira workspace init without --merge in this checkout", path, configured.FullName(), origin.FullName())
 	}
 	return nil
 }

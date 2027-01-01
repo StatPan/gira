@@ -47,6 +47,27 @@ func TestParseGitHubRemoteRepoRejectsUnsafeTransportSchemes(t *testing.T) {
 	}
 }
 
+func TestParseGitHubRemoteRepoRejectsLocalPathsThatMimicSCPRemotes(t *testing.T) {
+	for _, remote := range []string{
+		"repo/git@github.com:StatPan/gira.git",
+		"./git@github.com:StatPan/gira.git",
+		"dir/x@github.com:StatPan/gira.git",
+	} {
+		if repo, err := ParseGitHubRemoteRepo(remote); err == nil {
+			t.Fatalf("ParseGitHubRemoteRepo(%q) = %s, want local path rejection", remote, repo.FullName())
+		}
+	}
+}
+
+func TestRepoContextFromGitOriginDistinguishesOperationalFailureFromAbsentOrigin(t *testing.T) {
+	if _, ok, err := repoContextFromGitOrigin(".", repoContextTestRunner{errs: map[string]error{"git remote get-url origin": fmt.Errorf("error: No such remote 'origin'")}}); err != nil || ok {
+		t.Fatalf("absent origin should return no repo without error: ok=%t err=%v", ok, err)
+	}
+	if _, _, err := repoContextFromGitOrigin(".", repoContextTestRunner{errs: map[string]error{"git remote get-url origin": fmt.Errorf("fatal: bad config line 1 in file .git/config")}}); err == nil {
+		t.Fatal("operational git failure must not be treated as absent origin")
+	}
+}
+
 func TestParseRepoRefAcceptsValidGitHubIdentifiers(t *testing.T) {
 	for _, raw := range []string{
 		"StatPan/gira",
@@ -159,7 +180,7 @@ func TestResolveRepoContextFromConfigFallback(t *testing.T) {
 	t.Cleanup(func() { _ = os.Chdir(cwd) })
 
 	repo, err := ResolveRepoContext("", repoContextTestRunner{
-		errs: map[string]error{"git remote get-url origin": fmt.Errorf("exit status 2")},
+		errs: map[string]error{"git remote get-url origin": fmt.Errorf("error: No such remote 'origin'")},
 	})
 	if err != nil {
 		t.Fatalf("ResolveRepoContext returned error: %v", err)
@@ -246,7 +267,7 @@ func TestResolveRepoContextFromGlobalPath(t *testing.T) {
 	ctx, err := ResolveRepoContextDetails(RepoContextOptions{
 		ConfigRoot: root,
 		WorkDir:    subdir,
-		Runner:     repoContextTestRunner{errs: map[string]error{"git -C " + subdir + " remote get-url origin": fmt.Errorf("exit status 2")}},
+		Runner:     repoContextTestRunner{errs: map[string]error{"git -C " + subdir + " remote get-url origin": fmt.Errorf("error: No such remote 'origin'")}},
 	})
 	if err != nil {
 		t.Fatalf("ResolveRepoContextDetails returned error: %v", err)
@@ -259,7 +280,7 @@ func TestResolveRepoContextFromGlobalPath(t *testing.T) {
 func TestResolveRepoContextMissingOriginReturnsRemediation(t *testing.T) {
 	isolateDefaultGlobalConfig(t)
 	_, err := ResolveRepoContext("", repoContextTestRunner{
-		errs: map[string]error{"git remote get-url origin": fmt.Errorf("exit status 2")},
+		errs: map[string]error{"git remote get-url origin": fmt.Errorf("error: No such remote 'origin'")},
 	})
 	if err == nil {
 		t.Fatal("ResolveRepoContext returned nil error, want remediation")

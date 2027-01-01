@@ -227,6 +227,8 @@ type TicketStatusTelemetry struct {
 var workStatusMissingPRRetryAttempts = 3
 var workStatusMissingPRRetryDelay = time.Second
 
+const ticketBaseTargetOverride = "override"
+
 type ticketStartBaseResolution struct {
 	BaseBranch           string
 	BaseSource           string
@@ -254,7 +256,7 @@ func resolveTicketStartBase(repo RepoRef, issue devStartIssue, explicitBase stri
 			BaseBranch:           base,
 			BaseSource:           "explicit --base",
 			PolicyMode:           policy.Mode,
-			Target:               "override",
+			Target:               ticketBaseTargetOverride,
 			FeatureBranchPattern: configuredFeatureBranchPattern(policy),
 			StartMode:            policy.StartMode,
 		}, nil
@@ -342,7 +344,7 @@ func validateRecordedTicketBase(policy ResolvedBranchPolicy, recorded TicketLife
 		return fmt.Errorf("recorded base branch %q is not allowed by repository branch policy", base)
 	}
 	target := strings.TrimSpace(recorded.Target)
-	if target != "" {
+	if target != "" && target != ticketBaseTargetOverride {
 		if mapped, ok := policy.Targets[target]; ok && strings.TrimSpace(mapped) != "" && strings.TrimSpace(mapped) != base {
 			return fmt.Errorf("recorded base branch %q does not match branch policy target %q (%q)", base, target, strings.TrimSpace(mapped))
 		}

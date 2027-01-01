@@ -380,6 +380,8 @@ func waitForRunExit(input runExitWatchInput) error {
 			input.PIDIdentity,
 			input.ResultIdentity,
 			input.ResultSealRequired,
+			input.SupervisorPID,
+			input.SupervisorPIDIdentity,
 			time.Now().UTC(),
 		)
 		if err != nil {
@@ -444,7 +446,7 @@ func manifestPathsMatchRunDir(manifestPath, resultPath, physicalRunDir string) b
 	return true
 }
 
-func verifyTerminalResultForPublish(runDir *anchoredDir, manifest RunManifest) error {
+func verifyTerminalResultForPublish(runDir *anchoredDir, manifest RunManifest, snapshot runResultSnapshot) error {
 	status := strings.ToLower(strings.TrimSpace(manifest.Status))
 	if status == "running" {
 		return nil
@@ -468,36 +470,59 @@ func verifyTerminalResultForPublish(runDir *anchoredDir, manifest RunManifest) e
 			return fmt.Errorf("run result identity changed before manifest write")
 		}
 	case "exited":
-		if exists && hasContent && exitCode == 0 {
-			return fmt.Errorf("run result became completable before manifest write")
+		if snapshot.exists && !snapshot.hasContent && snapshot.digest == sha256HexBytes(nil) && !manifest.ResultSealRequired && manifest.ResultIdentity != "" {
+			if exists {
+				return fmt.Errorf("run result entry reappeared before manifest write")
+			}
+			return nil
+		}
+		if exists != snapshot.exists || hasContent != snapshot.hasContent || digest != snapshot.digest ||
+			identity != snapshot.identity || exitCode != snapshot.exitCode {
+			return fmt.Errorf("run result changed before manifest write")
 		}
 	}
 	return nil
 }
 
-func reconcileEmptyOrdinaryReservation(runDir *anchoredDir, manifest RunManifest) error {
+func emptyOrdinaryReservationInfo(runDir *anchoredDir, manifest RunManifest) (os.FileInfo, bool, error) {
 	if manifest.ResultSealRequired || manifest.ResultIdentity == "" {
-		return nil
+		return nil, false, nil
 	}
 	file, err := runDir.openRead("result.md")
 	if err != nil {
 		if errors.Is(err, fs.ErrNotExist) || os.IsNotExist(err) {
-			return nil
+			return nil, false, nil
 		}
-		return fmt.Errorf("inspect empty result reservation: %w", err)
+		return nil, false, fmt.Errorf("inspect empty result reservation: %w", err)
 	}
 	info, statErr := file.Stat()
 	if statErr != nil {
 		_ = file.Close()
-		return fmt.Errorf("inspect empty result reservation entry: %w", statErr)
+		return nil, false, fmt.Errorf("inspect empty result reservation entry: %w", statErr)
 	}
 	identity := fileSystemIdentity(file, info)
 	_ = file.Close()
 	if info.Size() != 0 {
-		return nil
+		return nil, false, nil
 	}
 	if identity == "" || identity != manifest.ResultIdentity {
-		return fmt.Errorf("run result identity changed before empty reservation cleanup")
+		return nil, false, fmt.Errorf("run result identity changed before empty reservation cleanup")
+	}
+	return info, true, nil
+}
+
+func ordinaryEmptyReservationEligible(runDir *anchoredDir, manifest RunManifest) (bool, error) {
+	_, eligible, err := emptyOrdinaryReservationInfo(runDir, manifest)
+	return eligible, err
+}
+
+func reconcileEmptyOrdinaryReservation(runDir *anchoredDir, manifest RunManifest) error {
+	info, eligible, err := emptyOrdinaryReservationInfo(runDir, manifest)
+	if err != nil {
+		return err
+	}
+	if !eligible {
+		return nil
 	}
 	if err := runDir.removeIfMatches("result.md", info); err != nil {
 		return fmt.Errorf("remove empty result reservation: %w", err)
@@ -523,7 +548,7 @@ func reconcileEmptyOrdinaryReservation(runDir *anchoredDir, manifest RunManifest
 // with the recorded process identity, so it cannot overwrite a completed run,
 // a replaced run directory, a changed task binding, or a different process
 // that reused the run id.
-func refreshExitedRunAtManifestPath(manifestPath, dirIdentity, runID, repo string, ticket, pid int, identity, expectedResultIdentity string, expectedSealRequired bool, now time.Time) (RunManifest, bool, error) {
+func refreshExitedRunAtManifestPath(manifestPath, dirIdentity, runID, repo string, ticket, pid int, identity, expectedResultIdentity string, expectedSealRequired bool, expectedSupervisorPID int, expectedSupervisorIdentity string, now time.Time) (RunManifest, bool, error) {
 	manifestPath = strings.TrimSpace(manifestPath)
 	if manifestPath == "" || !filepath.IsAbs(manifestPath) || filepath.Base(manifestPath) != "manifest.json" {
 		return RunManifest{}, false, fmt.Errorf("run manifest path must be an absolute path to manifest.json")
@@ -564,6 +589,13 @@ func refreshExitedRunAtManifestPath(manifestPath, dirIdentity, runID, repo strin
 	if !strings.EqualFold(strings.TrimSpace(current.Repo), repo) || current.Ticket != ticket {
 		return RunManifest{}, false, fmt.Errorf("run manifest binding changed after launch")
 	}
+	if strings.ToLower(strings.TrimSpace(current.Status)) != "running" || current.PID != pid || current.PIDIdentity != identity {
+		current.runDir = nil
+		return current, false, nil
+	}
+	if current.SupervisorPID != expectedSupervisorPID || strings.TrimSpace(current.SupervisorPIDIdentity) != expectedSupervisorIdentity {
+		return RunManifest{}, false, fmt.Errorf("run manifest supervisor binding changed after launch")
+	}
 	if !manifestPathsMatchRunDir(current.ManifestPath, current.ResultPath, runDirPath) {
 		return RunManifest{}, false, fmt.Errorf("run manifest binding changed after launch")
 	}
@@ -575,12 +607,8 @@ func refreshExitedRunAtManifestPath(manifestPath, dirIdentity, runID, repo strin
 	}
 	current.ManifestPath = manifestPath
 	current.ResultPath = filepath.Join(runDirPath, "result.md")
-	if strings.ToLower(strings.TrimSpace(current.Status)) != "running" || current.PID != pid || current.PIDIdentity != identity {
-		current.runDir = nil
-		return current, false, nil
-	}
 	current.runDir = runDir
-	updated, changed, err := RefreshRunManifest(current, now)
+	updated, changed, snapshot, err := refreshRunManifestObserved(current, now, inspectRunResult)
 	if err != nil {
 		return RunManifest{}, false, err
 	}
@@ -601,7 +629,7 @@ func refreshExitedRunAtManifestPath(manifestPath, dirIdentity, runID, repo strin
 		return RunManifest{}, false, fmt.Errorf("encode run manifest: %w", err)
 	}
 	encoded = append(encoded, '\n')
-	if err := runDir.writeFileAtomicChecked("manifest.json", encoded, func() error {
+	verifyManifestBeforeWrite := func() error {
 		if err := verifyAnchoredDirPath(runDir, runDirPath); err != nil {
 			return fmt.Errorf("verify run directory before write: %w", err)
 		}
@@ -615,8 +643,17 @@ func refreshExitedRunAtManifestPath(manifestPath, dirIdentity, runID, repo strin
 		if !bytes.Equal(latestData, manifestData) {
 			return fmt.Errorf("run manifest changed during watcher refresh")
 		}
+		return nil
+	}
+	if err := runDir.writeFileAtomicChecked("manifest.json", encoded, func() error {
+		if err := verifyManifestBeforeWrite(); err != nil {
+			return err
+		}
 		if terminal {
-			if err := verifyTerminalResultForPublish(runDir, updated); err != nil {
+			if err := verifyTerminalResultForPublish(runDir, updated, snapshot); err != nil {
+				return err
+			}
+			if err := verifyManifestBeforeWrite(); err != nil {
 				return err
 			}
 		}

@@ -223,7 +223,7 @@ func BuildRunCompleteReport(input RunCompleteInput) (RunCompleteReport, error) {
 	case RunStatusNotReviewed:
 		return RunCompleteReport{}, fmt.Errorf("run %q is not reviewed because no tool execution was recorded; start a new run instead of overwriting its result", runID)
 	case "running":
-		if manifest.PID > 0 && runProcessRunning(manifest.PID, manifest.PIDIdentity) {
+		if runManifestProcessAlive(manifest) {
 			return RunCompleteReport{}, fmt.Errorf("run %q is still running (pid %d); wait for it to exit before completing it", runID, manifest.PID)
 		}
 	case "dry-run":
@@ -245,15 +245,30 @@ func BuildRunCompleteReport(input RunCompleteInput) (RunCompleteReport, error) {
 	if err := verifyNoSupervisorSeal(); err != nil {
 		return RunCompleteReport{}, err
 	}
-	if err := reconcileEmptyOrdinaryReservation(runDirHandle, manifest); err != nil {
-		return RunCompleteReport{}, fmt.Errorf("reconcile empty run result reservation: %w", err)
-	}
 	resultExists, _, err := runDirHandle.resultEntryState("result.md")
 	if err != nil {
 		return RunCompleteReport{}, fmt.Errorf("inspect run result: %w", err)
 	}
 	if resultExists {
-		return RunCompleteReport{}, fmt.Errorf("run %q already has a recorded result at %s; start a new run instead of overwriting it", runID, resultPath)
+		eligible, eligErr := ordinaryEmptyReservationEligible(runDirHandle, manifest)
+		if eligErr != nil {
+			return RunCompleteReport{}, fmt.Errorf("reconcile empty run result reservation: %w", eligErr)
+		}
+		if !eligible {
+			return RunCompleteReport{}, fmt.Errorf("run %q already has a recorded result at %s; start a new run instead of overwriting it", runID, resultPath)
+		}
+		if !input.DryRun {
+			if err := reconcileEmptyOrdinaryReservation(runDirHandle, manifest); err != nil {
+				return RunCompleteReport{}, fmt.Errorf("reconcile empty run result reservation: %w", err)
+			}
+			resultExists, _, err = runDirHandle.resultEntryState("result.md")
+			if err != nil {
+				return RunCompleteReport{}, fmt.Errorf("inspect run result after reservation cleanup: %w", err)
+			}
+			if resultExists {
+				return RunCompleteReport{}, fmt.Errorf("run %q result reservation changed during cleanup; start a new run instead of overwriting it", runID)
+			}
+		}
 	}
 	digest := sha256.Sum256(input.Result)
 	manifest.ResultPath = resultPath

@@ -1,6 +1,7 @@
 package gira
 
 import (
+	"bytes"
 	"encoding/json"
 	"os"
 	"os/exec"
@@ -1177,6 +1178,8 @@ func TestRunExitWatcherWaitsForSupervisorExitBeforeRefresh(t *testing.T) {
 	manifest := start.Manifest
 	manifest.PID = executorPID
 	manifest.PIDIdentity = executorIdentity
+	manifest.SupervisorPID = supervisorPID
+	manifest.SupervisorPIDIdentity = supervisorIdentity
 	writeRunTestFile(t, manifest.ResultPath, "done\n")
 	encoded, err := json.MarshalIndent(manifest, "", "  ")
 	if err != nil {
@@ -1225,6 +1228,447 @@ func TestRunExitWatcherWaitsForSupervisorExitBeforeRefresh(t *testing.T) {
 	}
 	if persisted.Status != "completed" || persisted.ResultSHA256 == "" {
 		t.Fatalf("watcher did not complete after supervisor exit: %+v", persisted)
+	}
+}
+
+func TestRunExitWatcherRejectsConcurrentManifestUpdateDuringTerminalRevalidation(t *testing.T) {
+	stateRoot := t.TempDir()
+	start, err := BuildRunStartReport(RunStartInput{
+		Repo:      RepoRef{Owner: "StatPan", Name: "gira"},
+		Ticket:    1082,
+		RunID:     "watch-manifest-race-revalidation",
+		StateRoot: stateRoot,
+		WorkDir:   t.TempDir(),
+		Apply:     true,
+		Exec:      true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	manifest := start.Manifest
+	manifest.PID = 999999
+	manifest.PIDIdentity = "test-identity"
+	writeRunTestFile(t, manifest.ResultPath, "done\n")
+	guard, err := os.Open(manifest.ResultPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer guard.Close()
+	info, err := guard.Stat()
+	if err != nil {
+		t.Fatal(err)
+	}
+	manifest.ResultIdentity = fileSystemIdentity(guard, info)
+	encoded, err := json.MarshalIndent(manifest, "", "  ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(manifest.ManifestPath, append(encoded, '\n'), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	input := exitWatchInput(t, manifest, manifest.PID, manifest.PIDIdentity, 10*time.Millisecond)
+	originalHook := afterRunResultFileStat
+	defer func() { afterRunResultFileStat = originalHook }()
+	statCalls := 0
+	var hookErr error
+	newer := manifest
+	newer.Status = "completed"
+	newer.FinishedAt = "2027-01-02T00:00:00Z"
+	newer.ResultSHA256 = sha256HexBytes([]byte("done\n"))
+	newerData, err := json.MarshalIndent(newer, "", "  ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	newerData = append(newerData, '\n')
+	afterRunResultFileStat = func() {
+		statCalls++
+		if statCalls == 2 {
+			afterRunResultFileStat = originalHook
+			hookErr = os.WriteFile(manifest.ManifestPath, newerData, 0o600)
+		}
+	}
+	err = waitForRunExit(input)
+	afterRunResultFileStat = originalHook
+	if hookErr != nil {
+		t.Fatalf("write newer manifest during revalidation: %v", hookErr)
+	}
+	if err == nil || !strings.Contains(err.Error(), "run manifest changed during watcher refresh") {
+		t.Fatalf("waitForRunExit manifest race error = %v, want manifest change refusal", err)
+	}
+	data, readErr := os.ReadFile(manifest.ManifestPath)
+	if readErr != nil {
+		t.Fatal(readErr)
+	}
+	if !bytes.Equal(data, newerData) {
+		t.Fatalf("watcher overwrote newer manifest: got %s want %s", data, newerData)
+	}
+}
+
+func TestRunExitWatcherRejectsSealChangeDuringTerminalRevalidation(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		mutate func(sealPath string) error
+	}{
+		{
+			name: "remove",
+			mutate: func(sealPath string) error {
+				return os.Remove(sealPath)
+			},
+		},
+		{
+			name: "change exit code",
+			mutate: func(sealPath string) error {
+				data, err := json.MarshalIndent(runResultSeal{
+					SchemaVersion: runResultSealSchemaVersion,
+					Identity:      "seal-identity",
+					Size:          5,
+					SHA256:        sha256HexBytes([]byte("done\n")),
+					ExitCode:      7,
+				}, "", "  ")
+				if err != nil {
+					return err
+				}
+				return os.WriteFile(sealPath, append(data, '\n'), 0o600)
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			stateRoot := t.TempDir()
+			start, err := BuildRunStartReport(RunStartInput{
+				Repo:      RepoRef{Owner: "StatPan", Name: "gira"},
+				Ticket:    1082,
+				RunID:     "watch-seal-race-" + strings.ReplaceAll(tc.name, " ", "-"),
+				StateRoot: stateRoot,
+				WorkDir:   t.TempDir(),
+				Apply:     true,
+				Exec:      true,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			manifest := start.Manifest
+			manifest.PID = 999999
+			manifest.PIDIdentity = "test-identity"
+			writeRunTestFile(t, manifest.ResultPath, "done\n")
+			guard, err := os.Open(manifest.ResultPath)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer guard.Close()
+			info, err := guard.Stat()
+			if err != nil {
+				t.Fatal(err)
+			}
+			manifest.ResultIdentity = fileSystemIdentity(guard, info)
+			manifest.ResultSealRequired = true
+			sealPath := filepath.Join(filepath.Dir(manifest.ManifestPath), runResultSealName)
+			sealData, err := json.MarshalIndent(runResultSeal{
+				SchemaVersion: runResultSealSchemaVersion,
+				Identity:      manifest.ResultIdentity,
+				Size:          info.Size(),
+				SHA256:        sha256HexBytes([]byte("done\n")),
+				ExitCode:      0,
+			}, "", "  ")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(sealPath, append(sealData, '\n'), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			encoded, err := json.MarshalIndent(manifest, "", "  ")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(manifest.ManifestPath, append(encoded, '\n'), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			input := exitWatchInput(t, manifest, manifest.PID, manifest.PIDIdentity, 10*time.Millisecond)
+			originalHook := afterRunResultFileStat
+			defer func() { afterRunResultFileStat = originalHook }()
+			statCalls := 0
+			var hookErr error
+			afterRunResultFileStat = func() {
+				statCalls++
+				if statCalls == 2 {
+					afterRunResultFileStat = originalHook
+					hookErr = tc.mutate(sealPath)
+				}
+			}
+			err = waitForRunExit(input)
+			afterRunResultFileStat = originalHook
+			if hookErr != nil {
+				t.Fatalf("mutate seal during revalidation: %v", hookErr)
+			}
+			if err == nil || !strings.Contains(err.Error(), "run result seal changed during inspection") {
+				t.Fatalf("waitForRunExit seal race error = %v, want seal change refusal", err)
+			}
+			data, readErr := os.ReadFile(manifest.ManifestPath)
+			if readErr != nil {
+				t.Fatal(readErr)
+			}
+			var persisted RunManifest
+			if unmarshalErr := json.Unmarshal(data, &persisted); unmarshalErr != nil {
+				t.Fatal(unmarshalErr)
+			}
+			if persisted.Status != "running" || persisted.FinishedAt != "" || persisted.ResultSHA256 != "" {
+				t.Fatalf("watcher published terminal state after seal change: %+v", persisted)
+			}
+		})
+	}
+}
+
+func TestRunExitWatcherRejectsWhitespaceResultChangeBeforeTerminalWrite(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		mutate func(resultPath string) error
+	}{
+		{
+			name: "delete",
+			mutate: func(resultPath string) error {
+				return os.Remove(resultPath)
+			},
+		},
+		{
+			name: "change content",
+			mutate: func(resultPath string) error {
+				return os.WriteFile(resultPath, []byte("done\n"), 0o600)
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			stateRoot := t.TempDir()
+			start, err := BuildRunStartReport(RunStartInput{
+				Repo:      RepoRef{Owner: "StatPan", Name: "gira"},
+				Ticket:    1082,
+				RunID:     "watch-whitespace-race-" + strings.ReplaceAll(tc.name, " ", "-"),
+				StateRoot: stateRoot,
+				WorkDir:   t.TempDir(),
+				Apply:     true,
+				Exec:      true,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			manifest := start.Manifest
+			manifest.PID = 999999
+			manifest.PIDIdentity = "test-identity"
+			writeRunTestFile(t, manifest.ResultPath, "\n")
+			guard, err := os.Open(manifest.ResultPath)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer guard.Close()
+			info, err := guard.Stat()
+			if err != nil {
+				t.Fatal(err)
+			}
+			manifest.ResultIdentity = fileSystemIdentity(guard, info)
+			encoded, err := json.MarshalIndent(manifest, "", "  ")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(manifest.ManifestPath, append(encoded, '\n'), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			input := exitWatchInput(t, manifest, manifest.PID, manifest.PIDIdentity, 10*time.Millisecond)
+			originalHook := afterRunResultInspect
+			defer func() { afterRunResultInspect = originalHook }()
+			var hookErr error
+			afterRunResultInspect = func() {
+				afterRunResultInspect = originalHook
+				hookErr = tc.mutate(manifest.ResultPath)
+			}
+			err = waitForRunExit(input)
+			afterRunResultInspect = originalHook
+			if hookErr != nil {
+				t.Fatalf("mutate whitespace result: %v", hookErr)
+			}
+			if err == nil || !strings.Contains(err.Error(), "before manifest write") {
+				t.Fatalf("waitForRunExit whitespace race error = %v, want pre-write refusal", err)
+			}
+			data, readErr := os.ReadFile(manifest.ManifestPath)
+			if readErr != nil {
+				t.Fatal(readErr)
+			}
+			var persisted RunManifest
+			if unmarshalErr := json.Unmarshal(data, &persisted); unmarshalErr != nil {
+				t.Fatal(unmarshalErr)
+			}
+			if persisted.Status != "running" || persisted.FinishedAt != "" || persisted.ResultSHA256 != "" {
+				t.Fatalf("watcher published terminal state after whitespace result change: %+v", persisted)
+			}
+		})
+	}
+}
+
+func TestRunExitWatcherSkipsExternallyCompletedManifestBeforeResultBindingCheck(t *testing.T) {
+	stateRoot := t.TempDir()
+	start, err := BuildRunStartReport(RunStartInput{
+		Repo:      RepoRef{Owner: "StatPan", Name: "gira"},
+		Ticket:    1082,
+		RunID:     "watch-external-complete-before-wake",
+		StateRoot: stateRoot,
+		WorkDir:   t.TempDir(),
+		Apply:     true,
+		Exec:      true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	manifest := start.Manifest
+	manifest.PID = 999999
+	manifest.PIDIdentity = "test-identity"
+	manifest.ResultIdentity = "original-reservation-identity"
+	input := exitWatchInput(t, manifest, manifest.PID, manifest.PIDIdentity, 10*time.Millisecond)
+	writeRunTestFile(t, manifest.ResultPath, "external\n")
+	completed := manifest
+	completed.Status = "completed"
+	completed.FinishedAt = "2027-01-02T01:00:00Z"
+	completed.ResultIdentity = "external-result-identity"
+	completed.ResultSHA256 = sha256HexBytes([]byte("external\n"))
+	encoded, err := json.MarshalIndent(completed, "", "  ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	encoded = append(encoded, '\n')
+	if err := os.WriteFile(manifest.ManifestPath, encoded, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := waitForRunExit(input); err != nil {
+		t.Fatalf("waitForRunExit returned error for externally completed manifest: %v", err)
+	}
+	data, err := os.ReadFile(manifest.ManifestPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(data, encoded) {
+		t.Fatalf("watcher changed externally completed manifest: got %s want %s", data, encoded)
+	}
+}
+
+func TestRunCompleteDryRunPreservesEmptyOrdinaryReservation(t *testing.T) {
+	stateRoot := t.TempDir()
+	start, err := BuildRunStartReport(RunStartInput{
+		Repo:      RepoRef{Owner: "StatPan", Name: "gira"},
+		Ticket:    1082,
+		RunID:     "complete-dry-run-reservation",
+		StateRoot: stateRoot,
+		WorkDir:   t.TempDir(),
+		Apply:     true,
+		Exec:      true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	manifest := start.Manifest
+	manifest.PID = 999999
+	manifest.PIDIdentity = "test-identity"
+	if err := os.WriteFile(manifest.ResultPath, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	file, err := os.Open(manifest.ResultPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	info, err := file.Stat()
+	if err != nil {
+		_ = file.Close()
+		t.Fatal(err)
+	}
+	manifest.ResultIdentity = fileSystemIdentity(file, info)
+	_ = file.Close()
+	encoded, err := json.MarshalIndent(manifest, "", "  ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	encoded = append(encoded, '\n')
+	if err := os.WriteFile(manifest.ManifestPath, encoded, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	preview, err := BuildRunCompleteReport(RunCompleteInput{
+		Repo:      RepoRef{Owner: "StatPan", Name: "gira"},
+		Ticket:    1082,
+		RunID:     manifest.RunID,
+		StateRoot: stateRoot,
+		Result:    []byte("external result\n"),
+		DryRun:    true,
+	})
+	if err != nil {
+		t.Fatalf("dry-run completion failed: %v", err)
+	}
+	if !preview.DryRun || preview.Applied {
+		t.Fatalf("dry-run completion report = %+v", preview)
+	}
+	reservationInfo, err := os.Stat(manifest.ResultPath)
+	if err != nil {
+		t.Fatalf("dry-run removed empty reservation: %v", err)
+	}
+	if reservationInfo.Size() != 0 {
+		t.Fatalf("dry-run changed reservation size to %d", reservationInfo.Size())
+	}
+	manifestData, err := os.ReadFile(manifest.ManifestPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(manifestData, encoded) {
+		t.Fatalf("dry-run changed manifest: got %s want %s", manifestData, encoded)
+	}
+	applied, err := BuildRunCompleteReport(RunCompleteInput{
+		Repo:      RepoRef{Owner: "StatPan", Name: "gira"},
+		Ticket:    1082,
+		RunID:     manifest.RunID,
+		StateRoot: stateRoot,
+		Result:    []byte("external result\n"),
+		Apply:     true,
+	})
+	if err != nil {
+		t.Fatalf("apply completion after dry-run failed: %v", err)
+	}
+	if applied.StatusAfter != "completed" {
+		t.Fatalf("apply completion status = %q, want completed", applied.StatusAfter)
+	}
+	result, err := os.ReadFile(manifest.ResultPath)
+	if err != nil || string(result) != "external result\n" {
+		t.Fatalf("applied result = %q err=%v", result, err)
+	}
+}
+
+func TestRefreshRunManifestWaitsForLiveSupervisor(t *testing.T) {
+	stateRoot := t.TempDir()
+	start, err := BuildRunStartReport(RunStartInput{
+		Repo:      RepoRef{Owner: "StatPan", Name: "gira"},
+		Ticket:    1082,
+		RunID:     "refresh-live-supervisor",
+		StateRoot: stateRoot,
+		WorkDir:   t.TempDir(),
+		Apply:     true,
+		Exec:      true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	manifest := start.Manifest
+	manifest.PID = 424242
+	manifest.PIDIdentity = "executor-identity"
+	manifest.SupervisorPID = 525252
+	manifest.SupervisorPIDIdentity = "supervisor-identity"
+	manifest.ResultSealRequired = true
+	writeRunTestFile(t, manifest.ResultPath, "done\n")
+	oldRunning := runProcessRunning
+	defer func() { runProcessRunning = oldRunning }()
+	runProcessRunning = func(pid int, identity string) bool {
+		return pid == 525252 && identity == "supervisor-identity"
+	}
+	refreshed, _, _, err := refreshRunManifestObserved(manifest, time.Now().UTC(), inspectRunResult)
+	if err != nil {
+		t.Fatalf("refresh while supervisor alive failed: %v", err)
+	}
+	if refreshed.Status != "running" {
+		t.Fatalf("refresh while supervisor alive status = %q, want running", refreshed.Status)
+	}
+	runProcessRunning = func(int, string) bool { return false }
+	if _, _, _, err := refreshRunManifestObserved(manifest, time.Now().UTC(), inspectRunResult); err == nil || !strings.Contains(err.Error(), "missing supervisor seal") {
+		t.Fatalf("refresh after supervisor exit error = %v, want missing seal refusal", err)
 	}
 }
 

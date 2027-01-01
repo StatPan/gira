@@ -23,43 +23,45 @@ const (
 )
 
 type RunManifest struct {
-	SchemaVersion      string   `json:"schema_version"`
-	RunID              string   `json:"run_id"`
-	Name               string   `json:"name,omitempty"`
-	Repo               string   `json:"repo"`
-	Ticket             int      `json:"ticket,omitempty"`
-	Role               string   `json:"role,omitempty"`
-	Profile            string   `json:"profile,omitempty"`
-	Executor           string   `json:"executor"`
-	Status             string   `json:"status"`
-	StartedAt          string   `json:"started_at"`
-	FinishedAt         string   `json:"finished_at,omitempty"`
-	WorkDir            string   `json:"work_dir,omitempty"`
-	ManifestPath       string   `json:"manifest_path,omitempty"`
-	PromptPath         string   `json:"prompt_path,omitempty"`
-	EventLogPath       string   `json:"event_log_path,omitempty"`
-	StderrLogPath      string   `json:"stderr_log_path,omitempty"`
-	ResultPath         string   `json:"result_path,omitempty"`
-	PullRequest        int      `json:"pull_request,omitempty"`
-	HeadSHA            string   `json:"head_sha,omitempty"`
-	BaseRef            string   `json:"base_ref,omitempty"`
-	BaseSHA            string   `json:"base_sha,omitempty"`
-	Command            []string `json:"command,omitempty"`
-	CommandSummary     string   `json:"command_summary,omitempty"`
-	PID                int      `json:"pid,omitempty"`
-	PIDIdentity        string   `json:"pid_identity,omitempty"`
-	LastObservedAt     string   `json:"last_observed_at,omitempty"`
-	PublicSafe         bool     `json:"public_safe"`
-	PrivateStorage     bool     `json:"private_storage"`
-	SafeSummary        string   `json:"safe_summary,omitempty"`
-	ResultIdentity     string   `json:"result_identity,omitempty"`
-	ResultSHA256       string   `json:"result_sha256,omitempty"`
-	ResultSealRequired bool     `json:"result_seal_required,omitempty"`
-	ExitCode           int      `json:"exit_code,omitempty"`
-	storage            *runStorageAnchor
-	runDirInfo         os.FileInfo
-	runDir             *anchoredDir
-	launchAnchor       *runLaunchAnchor
+	SchemaVersion         string   `json:"schema_version"`
+	RunID                 string   `json:"run_id"`
+	Name                  string   `json:"name,omitempty"`
+	Repo                  string   `json:"repo"`
+	Ticket                int      `json:"ticket,omitempty"`
+	Role                  string   `json:"role,omitempty"`
+	Profile               string   `json:"profile,omitempty"`
+	Executor              string   `json:"executor"`
+	Status                string   `json:"status"`
+	StartedAt             string   `json:"started_at"`
+	FinishedAt            string   `json:"finished_at,omitempty"`
+	WorkDir               string   `json:"work_dir,omitempty"`
+	ManifestPath          string   `json:"manifest_path,omitempty"`
+	PromptPath            string   `json:"prompt_path,omitempty"`
+	EventLogPath          string   `json:"event_log_path,omitempty"`
+	StderrLogPath         string   `json:"stderr_log_path,omitempty"`
+	ResultPath            string   `json:"result_path,omitempty"`
+	PullRequest           int      `json:"pull_request,omitempty"`
+	HeadSHA               string   `json:"head_sha,omitempty"`
+	BaseRef               string   `json:"base_ref,omitempty"`
+	BaseSHA               string   `json:"base_sha,omitempty"`
+	Command               []string `json:"command,omitempty"`
+	CommandSummary        string   `json:"command_summary,omitempty"`
+	PID                   int      `json:"pid,omitempty"`
+	PIDIdentity           string   `json:"pid_identity,omitempty"`
+	SupervisorPID         int      `json:"supervisor_pid,omitempty"`
+	SupervisorPIDIdentity string   `json:"supervisor_pid_identity,omitempty"`
+	LastObservedAt        string   `json:"last_observed_at,omitempty"`
+	PublicSafe            bool     `json:"public_safe"`
+	PrivateStorage        bool     `json:"private_storage"`
+	SafeSummary           string   `json:"safe_summary,omitempty"`
+	ResultIdentity        string   `json:"result_identity,omitempty"`
+	ResultSHA256          string   `json:"result_sha256,omitempty"`
+	ResultSealRequired    bool     `json:"result_seal_required,omitempty"`
+	ExitCode              int      `json:"exit_code,omitempty"`
+	storage               *runStorageAnchor
+	runDirInfo            os.FileInfo
+	runDir                *anchoredDir
+	launchAnchor          *runLaunchAnchor
 }
 
 type RunStartInput struct {
@@ -676,7 +678,31 @@ func RefreshRunManifest(manifest RunManifest, now time.Time) (RunManifest, bool,
 	return refreshRunManifest(manifest, now, inspectRunResult)
 }
 
+type runResultSnapshot struct {
+	exists     bool
+	hasContent bool
+	digest     string
+	identity   string
+	exitCode   int
+}
+
+func runManifestProcessAlive(manifest RunManifest) bool {
+	if manifest.PID > 0 && runProcessRunning(manifest.PID, manifest.PIDIdentity) {
+		return true
+	}
+	if manifest.SupervisorPID > 0 && manifest.SupervisorPID != manifest.PID && manifest.SupervisorPIDIdentity != "" &&
+		runProcessRunning(manifest.SupervisorPID, manifest.SupervisorPIDIdentity) {
+		return true
+	}
+	return false
+}
+
 func refreshRunManifest(manifest RunManifest, now time.Time, inspect func(RunManifest, bool, bool) (bool, bool, string, string, int, error)) (RunManifest, bool, error) {
+	refreshed, changed, _, err := refreshRunManifestObserved(manifest, now, inspect)
+	return refreshed, changed, err
+}
+
+func refreshRunManifestObserved(manifest RunManifest, now time.Time, inspect func(RunManifest, bool, bool) (bool, bool, string, string, int, error)) (RunManifest, bool, runResultSnapshot, error) {
 	if now.IsZero() {
 		now = time.Now().UTC()
 	}
@@ -684,17 +710,18 @@ func refreshRunManifest(manifest RunManifest, now time.Time, inspect func(RunMan
 	if normalizedStatus != "running" {
 		if normalizedStatus == "completed" || normalizedStatus == RunStatusNotReviewed {
 			exists, hasContent, digest, identity, exitCode, err := inspect(manifest, manifest.ResultSealRequired, true)
+			snapshot := runResultSnapshot{exists: exists, hasContent: hasContent, digest: digest, identity: identity, exitCode: exitCode}
 			if err != nil {
-				return manifest, false, fmt.Errorf("verify completed run result: %w", err)
+				return manifest, false, snapshot, fmt.Errorf("verify completed run result: %w", err)
 			}
 			if !exists || !hasContent {
-				return manifest, false, fmt.Errorf("completed run result is missing or empty")
+				return manifest, false, snapshot, fmt.Errorf("completed run result is missing or empty")
 			}
 			if exitCode != 0 {
-				return manifest, false, fmt.Errorf("completed run result came from an unsuccessful executor (exit code %d)", exitCode)
+				return manifest, false, snapshot, fmt.Errorf("completed run result came from an unsuccessful executor (exit code %d)", exitCode)
 			}
 			if manifest.ResultSHA256 != "" && digest != manifest.ResultSHA256 {
-				return manifest, false, fmt.Errorf("completed run result changed after completion")
+				return manifest, false, snapshot, fmt.Errorf("completed run result changed after completion")
 			}
 			changed := false
 			if manifest.ResultIdentity == "" && identity != "" {
@@ -709,7 +736,7 @@ func refreshRunManifest(manifest RunManifest, now time.Time, inspect func(RunMan
 			if normalizedStatus == "completed" {
 				notReviewed, err := reviewerRunRecordedWithoutTools(manifest)
 				if err != nil {
-					return manifest, false, err
+					return manifest, false, snapshot, err
 				}
 				if notReviewed {
 					canonicalStatus = RunStatusNotReviewed
@@ -719,27 +746,28 @@ func refreshRunManifest(manifest RunManifest, now time.Time, inspect func(RunMan
 				manifest.Status = canonicalStatus
 				changed = true
 			}
-			return manifest, changed, nil
+			return manifest, changed, snapshot, nil
 		}
-		return manifest, false, nil
+		return manifest, false, runResultSnapshot{}, nil
 	}
 	refreshed := manifest
 	if refreshed.Status != "running" {
 		refreshed.Status = "running"
 	}
 	refreshed.LastObservedAt = now.Format(time.RFC3339)
-	processAlive := manifest.PID > 0 && runProcessRunning(manifest.PID, manifest.PIDIdentity)
+	processAlive := runManifestProcessAlive(manifest)
 	finalized := !processAlive
 	exists, hasContent, digest, identity, exitCode, err := inspect(manifest, manifest.ResultSealRequired && finalized, finalized)
 	afterRunResultInspect()
+	snapshot := runResultSnapshot{exists: exists, hasContent: hasContent, digest: digest, identity: identity, exitCode: exitCode}
 	if err != nil {
-		return manifest, false, fmt.Errorf("verify running run result: %w", err)
+		return manifest, false, snapshot, fmt.Errorf("verify running run result: %w", err)
 	}
 	if exists && hasContent && finalized && exitCode == 0 {
 		status := "completed"
 		notReviewed, err := reviewerRunRecordedWithoutTools(manifest)
 		if err != nil {
-			return manifest, false, err
+			return manifest, false, snapshot, err
 		}
 		if notReviewed {
 			status = RunStatusNotReviewed
@@ -750,16 +778,16 @@ func refreshRunManifest(manifest RunManifest, now time.Time, inspect func(RunMan
 			refreshed.ResultIdentity = identity
 		}
 		refreshed.FinishedAt = refreshed.LastObservedAt
-		return refreshed, true, nil
+		return refreshed, true, snapshot, nil
 	}
 	if manifest.PID > 0 && !processAlive {
 		refreshed.Status = "exited"
 		refreshed.ExitCode = exitCode
 		refreshed.ResultSHA256 = ""
 		refreshed.FinishedAt = refreshed.LastObservedAt
-		return refreshed, true, nil
+		return refreshed, true, snapshot, nil
 	}
-	return refreshed, refreshed.LastObservedAt != manifest.LastObservedAt, nil
+	return refreshed, refreshed.LastObservedAt != manifest.LastObservedAt, snapshot, nil
 }
 
 func FormatRunStart(report RunStartReport) string {
@@ -1083,6 +1111,16 @@ func inspectRunResultInDir(manifest RunManifest, runDir *anchoredDir, requireSea
 	}
 	if entryErr := verifyResultEntryMatches(runDir, info, finalized); entryErr != nil {
 		return false, false, "", "", 0, entryErr
+	}
+	sealAfter, sealAfterErr := readRunResultSeal(runDir)
+	if sealAfterErr != nil {
+		return false, false, "", "", 0, fmt.Errorf("read run result seal after inspection: %w", sealAfterErr)
+	}
+	if (seal == nil) != (sealAfter == nil) {
+		return false, false, "", "", 0, fmt.Errorf("run result seal changed during inspection")
+	}
+	if seal != nil && *seal != *sealAfter {
+		return false, false, "", "", 0, fmt.Errorf("run result seal changed during inspection")
 	}
 	if !finalized {
 		return true, hasContent, digest, identity, exitCode, nil

@@ -335,13 +335,20 @@ seal, preserving ordinary completion classification while wrapper processes
 that drop inherited descriptors cannot break result delivery. The supervisor
 reports the actual executor PID and process identity in its startup
 acknowledgement, and that executor PID is published and watched instead of the
-supervisor PID so direct termination targets the executor. Renaming the
-physical run directory and installing a replacement cannot redirect result
-writes; empty reservations are removed by the supervisor or, after an abrupt
-termination, by the watcher or manual locked status refresh only when the entry
-still matches the reserved identity and zero size, so external completion
-remains available, while replacement result entries fail the recorded identity
-check instead of being finalized. Platforms without descriptor paths retain
+supervisor PID so direct termination targets the executor. The supervisor PID
+and process identity are persisted in the running manifest, and every refresh
+path treats the run as live while either the executor or its supervisor still
+matches its recorded process identity, so manual status, receipt, and external
+completion cannot mistake verified supervisor seal finalization for a missing
+seal. Renaming the physical run directory and installing a replacement cannot
+redirect result writes; empty reservations are removed by the supervisor under
+the run-directory transition lock, or after an abrupt termination by the
+watcher or manual locked status refresh only when the entry still matches the
+reserved identity and zero size, so external completion remains available
+while replacement result entries fail the recorded identity check instead of
+being finalized. Dry-run external completion previews an eligible zero-byte
+reservation cleanup without removing the reservation or changing the manifest;
+only apply performs the cleanup. Platforms without descriptor paths retain
 the rebound pathname fallback, where renaming the physical run directory and
 installing a replacement during execution can still redirect later
 pathname-based result writes. Manifest publication revalidates
@@ -349,24 +356,29 @@ the bound path and identity before rename; a binding mismatch aborts before the
 executor starts or the manifest is published. After publication the launcher
 starts a detached internal exit watcher bound to the physical manifest path,
 run-directory identity, run ID, repository, ticket, executor PID, process-instance
-identity, launch-time reserved result identity, and whether a verified result
-seal is required. It waits for both the executor and the launch supervisor to
-exit before refreshing, so supervisor finalization such as verified seal
-publication completes first; then it refreshes and persists the
-exact manifest without requiring a later status, receipt, or finish command, so
-completed and zero-tool reviewer runs leave `running` promptly and runs
-directories symlinked at launch still resolve to the bound physical directory;
-existing lazy refresh remains available. The watcher writes only while the
-directory identity and freshly reloaded run binding still match the launch
-binding, including the launch-time reserved result identity, and the run remains
-running, so it leaves already completed, externally completed, replaced, or
-rebound runs untouched; immediately before the manifest rename it revalidates
-the bound path and identity, rejects a manifest whose recorded manifest or
-result destination no longer resolves to the bound run directory, rejects a
-manifest whose result identity was dropped or changed, rejects a manifest whose
+identity, launch-time reserved result identity, launch-time seal requirement,
+and launch supervisor PID and process identity. It waits for both the executor
+and the launch supervisor to exit before refreshing, so supervisor finalization
+such as verified seal publication completes first; then it refreshes and
+persists the exact manifest without requiring a later status, receipt, or
+finish command, so completed and zero-tool reviewer runs leave `running`
+promptly and runs directories symlinked at launch still resolve to the bound
+physical directory; existing lazy refresh remains available. The watcher writes
+only while the directory identity and freshly reloaded run binding still match
+the launch binding, including the launch-time reserved result identity, seal
+requirement, and supervisor binding, and the run remains running, so it leaves
+already completed, externally completed, replaced, or rebound runs untouched.
+Immediately before the manifest rename it revalidates the bound path and
+identity, rejects a manifest whose recorded manifest or result destination no
+longer resolves to the bound run directory, rejects a manifest whose result
+identity or seal requirement was dropped or changed, rejects a manifest whose
 bytes changed during refresh, and for terminal status revalidates result
 presence, identity, exit state, and content digest so a replacement or deletion
-between inspection and publication is refused. An
+between inspection and publication is refused. Result inspection checks the
+directory entry still identifies the inspected inode after reading and
+rechecks the supervisor seal after the result read; terminal publication
+rechecks the manifest bytes again after result validation so a concurrent
+terminal manifest cannot be overwritten. An
 indeterminate process probe is treated as still running so transient inspection
 failures cannot finalize a live executor,
 while a Darwin zero-length process lookup reported as EIO counts as exited only

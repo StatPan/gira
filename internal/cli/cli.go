@@ -5355,6 +5355,8 @@ func startRunProcessImpl(manifest gira.RunManifest, publish runProcessPublisher,
 	if executorPID := launch.ExecutorPID(); executorPID > 0 {
 		supervisorPID = cmd.Process.Pid
 		supervisorIdentity = launchPIDIdentity
+		manifest.SupervisorPID = supervisorPID
+		manifest.SupervisorPIDIdentity = supervisorIdentity
 		pid = executorPID
 		if identity := launch.ExecutorIdentity(); identity != "" {
 			manifest.PIDIdentity = identity

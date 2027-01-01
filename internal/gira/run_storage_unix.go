@@ -408,15 +408,21 @@ func cleanupVerifiedResultDescriptors(resultFile, dirFile *os.File, exitCode int
 func cleanupHeldResultDescriptor(resultFile, dirFile *os.File) error {
 	var cleanupErr error
 	if resultFile != nil && dirFile != nil {
-		info, statErr := resultFile.Stat()
-		if statErr != nil {
-			cleanupErr = fmt.Errorf("inspect held result descriptor: %w", statErr)
-		} else if info.Size() == 0 {
-			dir := &anchoredDir{file: dirFile}
-			cleanupErr = dir.removeIfMatches("result.md", info)
-			_ = dir.close()
-			dirFile = nil
+		dir := &anchoredDir{file: dirFile}
+		unlock, lockErr := dir.lock()
+		if lockErr != nil {
+			cleanupErr = fmt.Errorf("lock held result directory: %w", lockErr)
+		} else {
+			info, statErr := resultFile.Stat()
+			if statErr != nil {
+				cleanupErr = fmt.Errorf("inspect held result descriptor: %w", statErr)
+			} else if info.Size() == 0 {
+				cleanupErr = dir.removeIfMatches("result.md", info)
+			}
+			unlock()
 		}
+		_ = dir.close()
+		dirFile = nil
 	}
 	if dirFile != nil {
 		_ = dirFile.Close()

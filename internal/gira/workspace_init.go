@@ -259,6 +259,15 @@ func normalizeWorkspaceInitScope(value string) (string, error) {
 }
 
 func workspaceInitCheckoutRepo(path string, repos []string) (string, error) {
+	if _, err := os.Stat(path); err != nil {
+		if os.IsNotExist(err) {
+			if len(repos) > 0 {
+				return repos[0], nil
+			}
+			return "", fmt.Errorf("workspace init requires at least one repository")
+		}
+		return "", fmt.Errorf("workspace init could not inspect checkout path %q: %w", path, err)
+	}
 	origin, ok, err := repoContextFromGitOrigin(path, ExecCommandRunner{})
 	if err != nil {
 		return "", fmt.Errorf("workspace init could not determine checkout repository: %w", err)

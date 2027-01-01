@@ -370,40 +370,11 @@ func BuildMergeQueue(client ReviewGateClient, now time.Time, apply bool) (MergeQ
 				// instead of the review gate's native-approval blocker.
 				suppressReviewGateApprovalBlocker(&item)
 			}
+			applyFreshMergeQueueCheckStatus(&item, decision.CheckStatus)
 			if decision.Blocker != "" {
 				appendFinishBlocker(&item, decision.Blocker, decision.Remediation, nil)
 				blocked = append(blocked, item)
 				continue
-			}
-			switch decision.CheckStatus {
-			case "failing":
-				item.PR.CheckStatus = "failing"
-				if !contains(item.Blockers, BlockerFailingChecks) {
-					// A same-head rerun can fail after the queue listing was read.
-					// Keep the existing blocker when present and add the fresh one.
-					item.Blockers = append(item.Blockers, BlockerFailingChecks)
-					item.Findings = append(item.Findings, ReviewGateFinding{
-						FindingClass: ReviewFindingClassProvider,
-						Code:         BlockerFailingChecks,
-						Enforced:     false,
-						Message:      "pull request checks are failing",
-						Target:       fmt.Sprintf("pr#%d", item.PR.Number),
-					})
-				}
-			case "pending":
-				item.PR.CheckStatus = "pending"
-				if !contains(item.Blockers, BlockerChecksPending) {
-					// A same-head rerun can become pending again after the queue
-					// listing was read. Never dispatch while checks are unfinished.
-					item.Blockers = append(item.Blockers, BlockerChecksPending)
-					item.Findings = append(item.Findings, ReviewGateFinding{
-						FindingClass: ReviewFindingClassProvider,
-						Code:         BlockerChecksPending,
-						Enforced:     false,
-						Message:      "pull request checks are still pending",
-						Target:       fmt.Sprintf("pr#%d", item.PR.Number),
-					})
-				}
 			}
 			if canPinHead {
 				if !isFullCommitSHA(decision.HeadSHA) {
@@ -735,6 +706,63 @@ func (c GHReviewGateClient) EvaluateFinishReviewPolicy(number int) (FinishPolicy
 	decision.Blocker = evidence.Blocker
 	decision.Remediation = evidence.Remediation
 	return decision, nil
+}
+
+func applyFreshMergeQueueCheckStatus(item *ReviewQueueItem, fresh string) {
+	status := strings.ToLower(strings.TrimSpace(fresh))
+	if status == "" {
+		return
+	}
+	switch status {
+	case "failing":
+		// A same-head rerun can fail after the queue listing was read.
+		removeMergeQueueCheckBlocker(item, BlockerChecksPending)
+		item.PR.CheckStatus = "failing"
+		if !contains(item.Blockers, BlockerFailingChecks) {
+			item.Blockers = append(item.Blockers, BlockerFailingChecks)
+			item.Findings = append(item.Findings, ReviewGateFinding{
+				FindingClass: ReviewFindingClassProvider,
+				Code:         BlockerFailingChecks,
+				Enforced:     false,
+				Message:      "pull request checks are failing",
+				Target:       fmt.Sprintf("pr#%d", item.PR.Number),
+			})
+		}
+	case "pending":
+		// A same-head rerun can become pending again after the queue listing was
+		// read. Never dispatch while checks are unfinished.
+		removeMergeQueueCheckBlocker(item, BlockerFailingChecks)
+		item.PR.CheckStatus = "pending"
+		if !contains(item.Blockers, BlockerChecksPending) {
+			item.Blockers = append(item.Blockers, BlockerChecksPending)
+			item.Findings = append(item.Findings, ReviewGateFinding{
+				FindingClass: ReviewFindingClassProvider,
+				Code:         BlockerChecksPending,
+				Enforced:     false,
+				Message:      "pull request checks are still pending",
+				Target:       fmt.Sprintf("pr#%d", item.PR.Number),
+			})
+		}
+	case "passing":
+		removeMergeQueueCheckBlocker(item, BlockerFailingChecks)
+		removeMergeQueueCheckBlocker(item, BlockerChecksPending)
+		item.PR.CheckStatus = "passing"
+	}
+}
+
+func removeMergeQueueCheckBlocker(item *ReviewQueueItem, blocker string) {
+	item.Blockers = removeString(item.Blockers, blocker)
+	if len(item.Findings) == 0 {
+		return
+	}
+	filtered := make([]ReviewGateFinding, 0, len(item.Findings))
+	for _, finding := range item.Findings {
+		if finding.Code == blocker {
+			continue
+		}
+		filtered = append(filtered, finding)
+	}
+	item.Findings = filtered
 }
 
 func suppressReviewGateApprovalBlocker(item *ReviewQueueItem) {

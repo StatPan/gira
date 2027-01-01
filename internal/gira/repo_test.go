@@ -3,6 +3,7 @@ package gira
 import (
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -65,6 +66,25 @@ func TestRepoContextFromGitOriginDistinguishesOperationalFailureFromAbsentOrigin
 	}
 	if _, _, err := repoContextFromGitOrigin(".", repoContextTestRunner{errs: map[string]error{"git remote get-url origin": fmt.Errorf("fatal: bad config line 1 in file .git/config")}}); err == nil {
 		t.Fatal("operational git failure must not be treated as absent origin")
+	}
+}
+
+func TestIsGitOriginAbsentErrorUsesExitCodesNotEnglishText(t *testing.T) {
+	errNoRemote := exec.Command("sh", "-c", "echo 'erreur: distant introuvable' >&2; exit 2").Run()
+	if !isGitOriginAbsentError(errNoRemote, t.TempDir()) {
+		t.Fatalf("exit 2 must be recognized as absent origin without English text: %v", errNoRemote)
+	}
+	noRepo := t.TempDir()
+	errNotRepo := exec.Command("sh", "-c", "echo 'fatal: pas un depot' >&2; exit 128").Run()
+	if !isGitOriginAbsentError(errNotRepo, noRepo) {
+		t.Fatalf("exit 128 outside checkout must be recognized as absent origin: %v", errNotRepo)
+	}
+	repoDir := t.TempDir()
+	if err := os.Mkdir(filepath.Join(repoDir, ".git"), 0o755); err != nil {
+		t.Fatalf("mkdir .git: %v", err)
+	}
+	if isGitOriginAbsentError(errNotRepo, repoDir) {
+		t.Fatalf("exit 128 inside checkout must be treated as operational failure: %v", errNotRepo)
 	}
 }
 

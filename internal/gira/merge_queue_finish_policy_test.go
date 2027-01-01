@@ -1019,3 +1019,111 @@ func TestMergeQueueApplyRefusesClientWithoutHeadPinnedMerge(t *testing.T) {
 		t.Fatalf("partial report should retain candidate: %+v", report)
 	}
 }
+
+func TestMergeQueueFreshPassingChecksClearStalePendingBlocker(t *testing.T) {
+	t.Chdir(t.TempDir())
+	const (
+		prNumber = 125
+		headSHA  = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+		baseSHA  = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+	)
+	now := time.Date(2026, 5, 1, 0, 0, 0, 0, time.UTC)
+	status := DevPRStatusResult{
+		PRNumber:       prNumber,
+		HeadSHA:        headSHA,
+		BaseSHA:        baseSHA,
+		ReviewDecision: "REVIEW_REQUIRED",
+		Binding:        DevPRBinding{Trusted: true, BaseRef: "main"},
+	}
+	receipt := qaIndependentReceipt(status, "qa-recorder")
+	reviews := []finishReview{qaReceiptReview(t, 811, "qa-recorder", receipt)}
+	runner := recordedOnlyMergeQueueRunner(t, prNumber, headSHA, baseSHA, reviews)
+	runner.outputs[fmt.Sprintf("gh pr view %d --repo StatPan/gira --json number,state,isDraft,reviewDecision,headRefOid,headRefName,isCrossRepository,baseRefOid,baseRefName,url,author,statusCheckRollup", prNumber)] = mustJSON(t, map[string]any{
+		"number":         prNumber,
+		"state":          "OPEN",
+		"isDraft":        false,
+		"reviewDecision": "APPROVED",
+		"headRefOid":     headSHA,
+		"baseRefOid":     baseSHA,
+		"baseRefName":    "main",
+		"url":            "https://github.com/StatPan/gira/pull/125",
+		"author":         map[string]string{"login": "pr-author-fixture"},
+		"statusCheckRollup": []map[string]any{
+			{"__typename": "CheckRun", "status": "COMPLETED", "conclusion": "SUCCESS"},
+		},
+	})
+	client := recordedOnlyMergeQueueClient(t, runner, prNumber, headSHA)
+	client.prs[0].ReviewDecision = "REVIEW_REQUIRED"
+	client.prs[0].CheckStatus = "pending"
+
+	report, err := BuildMergeQueue(client, now, true)
+	if err != nil {
+		t.Fatalf("BuildMergeQueue err=%v", err)
+	}
+	if len(report.Blocked) != 0 || len(report.Candidates) != 1 || len(report.Merged) != 1 || report.Merged[0] != prNumber {
+		t.Fatalf("fresh passing checks should clear stale pending blocker: report=%+v", report)
+	}
+	item := report.Candidates[0]
+	if item.PR.CheckStatus != "passing" || contains(item.Blockers, BlockerChecksPending) || contains(item.Blockers, BlockerFailingChecks) {
+		t.Fatalf("candidate retained stale check status or blocker: %+v", item)
+	}
+	for _, finding := range item.Findings {
+		if finding.Code == BlockerChecksPending || finding.Code == BlockerFailingChecks {
+			t.Fatalf("candidate retained stale check finding: %+v", finding)
+		}
+	}
+}
+
+func TestMergeQueueFreshPendingChecksReplaceStaleFailingBlocker(t *testing.T) {
+	t.Chdir(t.TempDir())
+	const (
+		prNumber = 126
+		headSHA  = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+		baseSHA  = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+	)
+	now := time.Date(2026, 5, 1, 0, 0, 0, 0, time.UTC)
+	status := DevPRStatusResult{
+		PRNumber:       prNumber,
+		HeadSHA:        headSHA,
+		BaseSHA:        baseSHA,
+		ReviewDecision: "REVIEW_REQUIRED",
+		Binding:        DevPRBinding{Trusted: true, BaseRef: "main"},
+	}
+	receipt := qaIndependentReceipt(status, "qa-recorder")
+	reviews := []finishReview{qaReceiptReview(t, 812, "qa-recorder", receipt)}
+	runner := recordedOnlyMergeQueueRunner(t, prNumber, headSHA, baseSHA, reviews)
+	runner.outputs[fmt.Sprintf("gh pr view %d --repo StatPan/gira --json number,state,isDraft,reviewDecision,headRefOid,headRefName,isCrossRepository,baseRefOid,baseRefName,url,author,statusCheckRollup", prNumber)] = mustJSON(t, map[string]any{
+		"number":         prNumber,
+		"state":          "OPEN",
+		"isDraft":        false,
+		"reviewDecision": "APPROVED",
+		"headRefOid":     headSHA,
+		"baseRefOid":     baseSHA,
+		"baseRefName":    "main",
+		"url":            "https://github.com/StatPan/gira/pull/126",
+		"author":         map[string]string{"login": "pr-author-fixture"},
+		"statusCheckRollup": []map[string]any{
+			{"__typename": "CheckRun", "status": "IN_PROGRESS", "conclusion": ""},
+		},
+	})
+	client := recordedOnlyMergeQueueClient(t, runner, prNumber, headSHA)
+	client.prs[0].ReviewDecision = "REVIEW_REQUIRED"
+	client.prs[0].CheckStatus = "failing"
+
+	report, err := BuildMergeQueue(client, now, true)
+	if err != nil {
+		t.Fatalf("BuildMergeQueue err=%v", err)
+	}
+	if len(client.merged) != 0 || len(report.Blocked) != 1 || len(report.Merged) != 0 {
+		t.Fatalf("fresh pending checks must block dispatch: report=%+v", report)
+	}
+	item := report.Blocked[0]
+	if item.PR.CheckStatus != "pending" || !contains(item.Blockers, BlockerChecksPending) || contains(item.Blockers, BlockerFailingChecks) {
+		t.Fatalf("blocked item did not replace stale failing status with pending: %+v", item)
+	}
+	for _, finding := range item.Findings {
+		if finding.Code == BlockerFailingChecks {
+			t.Fatalf("blocked item retained stale failing finding: %+v", finding)
+		}
+	}
+}

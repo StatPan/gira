@@ -391,7 +391,8 @@ func validateRepoLocalConfigRepo(path string) error {
 	if err != nil || !hasConfig {
 		return err
 	}
-	origin, hasOrigin, err := repoContextFromGitOrigin(".", ExecCommandRunner{})
+	checkoutDir := filepath.Dir(filepath.Dir(filepath.Clean(path)))
+	origin, hasOrigin, err := repoContextFromGitOrigin(checkoutDir, ExecCommandRunner{})
 	if err != nil {
 		return err
 	}

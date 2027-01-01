@@ -238,4 +238,24 @@ func TestRecordedExplicitBaseIgnoresSyntheticOverrideTarget(t *testing.T) {
 	if err != nil || pr.BaseBranch != "release/2.0" {
 		t.Fatalf("recorded explicit base failed PR resolution: result=%+v err=%v", pr, err)
 	}
+	configuredOverride := devStartIssue{Number: 126, Title: "Work command", Body: RenderTicketLifecycleBlock(TicketLifecycleState{
+		BaseBranch: "release/2.0", BaseSource: "branch_policy.release", BranchPolicyMode: BranchPolicyModeCustom, Target: ticketBaseTargetOverride,
+	})}
+	if _, err := resolveTicketPRBase(repo, configuredOverride, &workRunner{}); err == nil || !strings.Contains(err.Error(), `does not match branch policy target "override"`) {
+		t.Fatalf("configured override target mismatch was not enforced: %v", err)
+	}
+}
+
+func TestLocalBranchPolicyMatchesRepoNameCaseInsensitively(t *testing.T) {
+	root := t.TempDir()
+	writeTestFile(t, filepath.Join(root, ".gira", "config.yaml"), "repo: statpan/GIRA\nbranch_policy:\n  mode: custom\n  default_base: trunk\nprofiles:\n  default:\n    labels: []\n")
+	t.Chdir(root)
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	policy, err := resolveRepoBranchPolicy(RepoRef{Owner: "StatPan", Name: "gira"}, &workRunner{})
+	if err != nil {
+		t.Fatalf("resolveRepoBranchPolicy error: %v", err)
+	}
+	if policy.ConfigSource != "repo_local_contract" || policy.Mode != BranchPolicyModeCustom || policy.DefaultBase != "trunk" {
+		t.Fatalf("local policy was discarded for case-only repo difference: %+v", policy)
+	}
 }

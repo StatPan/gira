@@ -227,7 +227,10 @@ type TicketStatusTelemetry struct {
 var workStatusMissingPRRetryAttempts = 3
 var workStatusMissingPRRetryDelay = time.Second
 
-const ticketBaseTargetOverride = "override"
+const (
+	ticketBaseTargetOverride = "override"
+	ticketBaseSourceExplicit = "explicit --base"
+)
 
 type ticketStartBaseResolution struct {
 	BaseBranch           string
@@ -254,7 +257,7 @@ func resolveTicketStartBase(repo RepoRef, issue devStartIssue, explicitBase stri
 		}
 		return ticketStartBaseResolution{
 			BaseBranch:           base,
-			BaseSource:           "explicit --base",
+			BaseSource:           ticketBaseSourceExplicit,
 			PolicyMode:           policy.Mode,
 			Target:               ticketBaseTargetOverride,
 			FeatureBranchPattern: configuredFeatureBranchPattern(policy),
@@ -344,7 +347,9 @@ func validateRecordedTicketBase(policy ResolvedBranchPolicy, recorded TicketLife
 		return fmt.Errorf("recorded base branch %q is not allowed by repository branch policy", base)
 	}
 	target := strings.TrimSpace(recorded.Target)
-	if target != "" && target != ticketBaseTargetOverride {
+	source := strings.TrimSpace(recorded.BaseSource)
+	syntheticOverride := target == ticketBaseTargetOverride && source == ticketBaseSourceExplicit
+	if target != "" && !syntheticOverride {
 		if mapped, ok := policy.Targets[target]; ok && strings.TrimSpace(mapped) != "" && strings.TrimSpace(mapped) != base {
 			return fmt.Errorf("recorded base branch %q does not match branch policy target %q (%q)", base, target, strings.TrimSpace(mapped))
 		}
@@ -426,8 +431,11 @@ func loadLocalBranchPolicyConfig(repo RepoRef, runner CommandRunner) (*BranchPol
 		if err != nil {
 			return nil, err
 		}
-		if configuredRepo := strings.TrimSpace(cfg.Repo); configuredRepo != "" && configuredRepo != repo.FullName() {
-			continue
+		if configuredRepo := strings.TrimSpace(cfg.Repo); configuredRepo != "" {
+			parsed, err := ParseRepoRef(configuredRepo)
+			if err != nil || !sameRepoRef(parsed, repo) {
+				continue
+			}
 		}
 		if cfg.BranchPolicy != nil {
 			return cfg.BranchPolicy, nil

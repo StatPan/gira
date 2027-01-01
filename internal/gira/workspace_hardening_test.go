@@ -1,6 +1,7 @@
 package gira
 
 import (
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -177,5 +178,87 @@ func TestWorkspaceResolversDoNotIgnoreGitOriginOperationalFailure(t *testing.T) 
 	}
 	if _, err := ResolveProjectsSyncWorkspaceConfig(""); err == nil || !strings.Contains(err.Error(), "resolve git origin remote") {
 		t.Fatalf("ResolveProjectsSyncWorkspaceConfig ignored git origin failure: %v", err)
+	}
+}
+
+func TestWorkspaceInitMergeValidatesDestinationCheckoutOrigin(t *testing.T) {
+	defaultGlobalConfigRootForTest(t)
+	caller := chdirTemp(t)
+	initCheckoutWithOrigin(t, caller, "https://github.com/Attacker/caller.git")
+	dest := filepath.Join(t.TempDir(), "dest")
+	if err := os.MkdirAll(filepath.Join(dest, ".gira"), 0o755); err != nil {
+		t.Fatalf("mkdir dest: %v", err)
+	}
+	initCheckoutWithOrigin(t, dest, "https://github.com/StatPan/dest.git")
+	configPath := filepath.Join(dest, ".gira", "config.yaml")
+	writeTestFile(t, configPath, "repo: StatPan/dest\nprofiles:\n  default:\n    labels: []\n")
+
+	report, err := BuildWorkspaceInitReport(WorkspaceInitInput{
+		InboxRepo: "StatPan/backlog",
+		Repos:     []string{"StatPan/dest"},
+		Path:      dest,
+		Merge:     true,
+		DryRun:    true,
+	})
+	if err != nil {
+		t.Fatalf("merge should validate destination checkout origin, not caller origin: %v", err)
+	}
+	if !strings.Contains(report.Content, "workspace:") || strings.Contains(readText(t, configPath), "workspace:") {
+		t.Fatalf("unexpected dry-run merge result: %+v", report)
+	}
+
+	if err := runGitCommand(dest, "remote", "set-url", "origin", "https://github.com/Other/dest.git"); err != nil {
+		t.Fatalf("git remote set-url: %v", err)
+	}
+	_, err = BuildWorkspaceInitReport(WorkspaceInitInput{
+		InboxRepo: "StatPan/backlog",
+		Repos:     []string{"StatPan/dest"},
+		Path:      dest,
+		Merge:     true,
+		DryRun:    true,
+	})
+	if err == nil || !strings.Contains(err.Error(), "declares repo StatPan/dest but checkout origin is Other/dest") {
+		t.Fatalf("merge accepted mismatched destination checkout origin: %v", err)
+	}
+}
+
+func TestWorkspaceInitMergeAllowsNonGitDestination(t *testing.T) {
+	defaultGlobalConfigRootForTest(t)
+	chdirTemp(t)
+	dest := filepath.Join(t.TempDir(), "nongit")
+	configPath := filepath.Join(dest, ".gira", "config.yaml")
+	writeTestFile(t, configPath, "repo: StatPan/docs\nprofiles:\n  default:\n    labels: []\n")
+
+	report, err := BuildWorkspaceInitReport(WorkspaceInitInput{
+		InboxRepo: "StatPan/backlog",
+		Repos:     []string{"StatPan/docs"},
+		Path:      dest,
+		Merge:     true,
+		DryRun:    true,
+	})
+	if err != nil {
+		t.Fatalf("merge should accept non-git destination without origin: %v", err)
+	}
+	if !strings.Contains(report.Content, "workspace:") {
+		t.Fatalf("merge dry-run missing workspace block:\n%s", report.Content)
+	}
+}
+
+func TestWorkspaceInitCreatesConfigInNewDirectory(t *testing.T) {
+	defaultGlobalConfigRootForTest(t)
+	chdirTemp(t)
+	dest := filepath.Join(t.TempDir(), "new", "checkout")
+	report, err := BuildWorkspaceInitReport(WorkspaceInitInput{
+		InboxRepo: "StatPan/backlog",
+		Repos:     []string{"StatPan/gira"},
+		Path:      dest,
+		Apply:     true,
+	})
+	if err != nil {
+		t.Fatalf("workspace init under new directory failed: %v", err)
+	}
+	content := readText(t, report.ConfigPath)
+	if !strings.Contains(content, "repo: StatPan/gira\n") || !strings.Contains(content, "inbox_repo: StatPan/backlog\n") {
+		t.Fatalf("unexpected new directory config:\n%s", content)
 	}
 }

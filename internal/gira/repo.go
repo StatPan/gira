@@ -1,9 +1,11 @@
 package gira
 
 import (
+	"errors"
 	"fmt"
 	"net/url"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"unicode"
@@ -186,7 +188,7 @@ func repoContextFromGitOrigin(workDir string, runner CommandRunner) (RepoRef, bo
 		output, err = runner.Run("git", "-C", workDir, "remote", "get-url", "origin")
 	}
 	if err != nil {
-		if isGitOriginAbsentError(err) {
+		if isGitOriginAbsentError(err, workDir) {
 			return RepoRef{}, false, nil
 		}
 		return RepoRef{}, false, fmt.Errorf("resolve git origin remote: %w", err)
@@ -198,15 +200,57 @@ func repoContextFromGitOrigin(workDir string, runner CommandRunner) (RepoRef, bo
 	return repo, true, nil
 }
 
-func isGitOriginAbsentError(err error) bool {
+func isGitOriginAbsentError(err error, workDir string) bool {
 	if err == nil {
 		return false
 	}
+	var exitErr *exec.ExitError
+	if errors.As(err, &exitErr) {
+		switch exitErr.ExitCode() {
+		case 2:
+			// git remote get-url reports a missing configured remote with exit 2.
+			return true
+		case 128:
+			// A fatal error outside a Git checkout means there is no origin to
+			// validate; inside a checkout it is an operational failure.
+			return !pathInsideGitCheckout(workDir)
+		default:
+			return false
+		}
+	}
+	if errors.Is(err, exec.ErrNotFound) {
+		return false
+	}
+	// Keep compatibility with synthetic runners that return plain errors.
 	text := strings.ToLower(err.Error())
 	if strings.Contains(text, "not a git repository") {
 		return true
 	}
 	return strings.Contains(text, "no such remote") && strings.Contains(text, "origin")
+}
+
+func pathInsideGitCheckout(workDir string) bool {
+	if strings.TrimSpace(workDir) == "" {
+		workDir = "."
+	}
+	abs, err := filepath.Abs(workDir)
+	if err != nil {
+		return false
+	}
+	info, err := os.Stat(abs)
+	if err != nil || !info.IsDir() {
+		return false
+	}
+	for {
+		if _, err := os.Stat(filepath.Join(abs, ".git")); err == nil {
+			return true
+		}
+		parent := filepath.Dir(abs)
+		if parent == abs {
+			return false
+		}
+		abs = parent
+	}
 }
 
 func repoContextFromGlobalAlias(configRoot string, alias string) (ResolvedRepoContext, bool, error) {

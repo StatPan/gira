@@ -2105,7 +2105,7 @@ func TestWorkspaceStatusJSON(t *testing.T) {
 		if configPath != "testdata/workspace.yaml" {
 			t.Fatalf("unexpected config path: %s", configPath)
 		}
-		if options.CacheTTL != 5*time.Minute || options.MaxConcurrency != 4 || options.Refresh {
+		if options.CacheTTL != 5*time.Minute || options.MaxConcurrency != 8 || options.IncludeQueueDetail || options.Refresh {
 			t.Fatalf("unexpected workspace status options: %+v", options)
 		}
 		return gira.WorkspaceReport{
@@ -2142,7 +2142,7 @@ func TestWorkspaceStatusPassesOptimizationOptions(t *testing.T) {
 		if len(options.Repos) != 2 || options.Repos[0].FullName() != "StatPan/app-a" || options.Repos[1].FullName() != "StatPan/app-b" {
 			t.Fatalf("unexpected repo filters: %+v", options.Repos)
 		}
-		if options.Limit != 5 || !options.ActiveOnly || options.MaxConcurrency != 2 || options.CacheTTL != time.Minute || !options.Refresh || options.CacheRoot != "/tmp/gira-cache" {
+		if options.Limit != 5 || !options.ActiveOnly || !options.IncludeQueueDetail || options.MaxConcurrency != 2 || options.CacheTTL != time.Minute || !options.Refresh || options.CacheRoot != "/tmp/gira-cache" {
 			t.Fatalf("unexpected options: %+v", options)
 		}
 		return gira.WorkspaceReport{
@@ -2153,7 +2153,7 @@ func TestWorkspaceStatusPassesOptimizationOptions(t *testing.T) {
 	}
 
 	var stdout, stderr bytes.Buffer
-	code := Run([]string{"workspace", "status", "--config", "testdata/workspace.yaml", "--repo", "StatPan/app-a,StatPan/app-b", "--limit", "5", "--active-only", "--max-concurrency", "2", "--cache-ttl", "1m", "--refresh", "--cache-root", "/tmp/gira-cache"}, &stdout, &stderr)
+	code := Run([]string{"workspace", "status", "--config", "testdata/workspace.yaml", "--repo", "StatPan/app-a,StatPan/app-b", "--limit", "5", "--active-only", "--queue-detail", "--max-concurrency", "2", "--cache-ttl", "1m", "--refresh", "--cache-root", "/tmp/gira-cache"}, &stdout, &stderr)
 	if code != 0 {
 		t.Fatalf("exit code = %d, want 0; stderr: %s", code, stderr.String())
 	}

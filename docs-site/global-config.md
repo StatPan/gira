@@ -83,9 +83,12 @@ gira workspace status --repo OWNER/app
 ```
 
 `workspace status` reports the GitHub API budget when available, bounds
-concurrent repo fetches, and reuses recent per-repo status cache for five
-minutes by default. Future GUI/background surfaces should refresh on a
-multi-minute interval and reserve `--refresh` for explicit operator reads.
+concurrent repo fetches, reuses recent per-repo status cache for five minutes by
+default, and keeps partial results with explicit failed repositories on partial
+failure. Default status reads skip per-ticket queue detail; pass `--queue-detail`
+to include that evidence with bounded parallel, cached reads. Future
+GUI/background surfaces should refresh on a multi-minute interval and reserve
+`--refresh` for explicit operator reads.
 
 The broader GitHub API budget model is documented in [API Limits](api-limits.md).
 That model separates REST core, GraphQL, search, content-generation pressure,

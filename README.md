@@ -415,8 +415,9 @@ gira projects sync --apply --config .gira/config.yaml
 
 `workspace status` is safe for larger global workspaces: it reports GitHub API
 budget when available, bounds concurrent repo reads, caches per-repo status for
-five minutes by default, and supports `--repo`, `--limit`, `--active-only`, and
-`--refresh` for practical CLI and future GUI refresh loops.
+five minutes by default, keeps partial results with explicit failed repositories
+when a repo read fails, and supports `--repo`, `--limit`, `--active-only`,
+`--queue-detail`, and `--refresh` for practical CLI and future GUI refresh loops.
 
 Use `gira config storage --repo OWNER/REPO` when you need to see what Gira
 stores locally. It is read-only and classifies config, private runtime state,

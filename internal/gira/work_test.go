@@ -63,6 +63,26 @@ func (r *workRunner) Run(name string, args ...string) ([]byte, error) {
 	return nil, fmt.Errorf("unexpected call: %s", key)
 }
 
+func workTimelineEmpty() []byte {
+	return []byte(`[]`)
+}
+
+func workTimelinePR(prNumbers ...int) []byte {
+	events := make([]string, 0, len(prNumbers))
+	for _, prNumber := range prNumbers {
+		events = append(events, fmt.Sprintf(`{"event":"cross-referenced","source":{"issue":{"number":%d,"pull_request":{"url":"https://api.github.com/repos/StatPan/gira/pulls/%d","html_url":"https://github.com/StatPan/gira/pull/%d"}}}}`, prNumber, prNumber, prNumber))
+	}
+	return []byte("[" + strings.Join(events, ",") + "]")
+}
+
+func workRESTPullFixture(prNumber int, state string, draft bool, headRef, baseRef string) []byte {
+	return []byte(fmt.Sprintf(`{"number":%d,"title":"feat: Work command","body":"Closes #126","state":%q,"html_url":"https://github.com/StatPan/gira/pull/%d","user":{"login":"StatPan"},"draft":%t,"mergeable_state":"clean","head":{"ref":%q,"sha":""},"base":{"ref":%q,"sha":""}}`, prNumber, state, prNumber, draft, headRef, baseRef))
+}
+
+func workRESTMergedPullFixture(prNumber int, headRef, baseRef string) []byte {
+	return []byte(fmt.Sprintf(`{"number":%d,"title":"feat: Work command","body":"Closes #126","state":"closed","html_url":"https://github.com/StatPan/gira/pull/%d","user":{"login":"StatPan"},"draft":false,"merged_at":"2026-01-01T00:00:00Z","merge_commit_sha":"merge%06d","mergeable_state":"clean","head":{"ref":%q,"sha":""},"base":{"ref":%q,"sha":""}}`, prNumber, prNumber, prNumber, headRef, baseRef))
+}
+
 func defaultBranchPolicyTestOutput(key string) ([]byte, bool) {
 	if key == "git remote get-url origin" {
 		return []byte("https://github.com/StatPan/gira.git"), true
@@ -850,12 +870,15 @@ func TestOpenWorkPRApplyDraftKeepsInProgress(t *testing.T) {
 	repo := RepoRef{Owner: "StatPan", Name: "gira"}
 	issueJSON := []byte(`{"number":126,"title":"Work command","state":"open","labels":[{"name":"status:in-progress"}]}`)
 	runner := &workRunner{outputs: map[string][]byte{
-		"gh api repos/StatPan/gira/issues/126": issueJSON,
+		"gh api repos/StatPan/gira/issues/126":                     issueJSON,
+		"gh api repos/StatPan/gira/issues/126/timeline --paginate": workTimelineEmpty(),
+		"gh api repos/StatPan/gira/pulls/200":                      workRESTPullFixture(200, "open", true, "issue-126-work-command", "main"),
 		"gh pr list --repo StatPan/gira --state all --search repo:StatPan/gira is:pr 126 --json number,title,body,state,url,author,reviewDecision,isDraft,mergeStateStatus,statusCheckRollup,headRefName,baseRefName,headRefOid,baseRefOid --limit 20": []byte(`[]`),
 		"git branch --show-current":                            []byte("issue-126-work-command\n"),
 		"git rev-parse --abbrev-ref --symbolic-full-name @{u}": []byte("origin/issue-126-work-command\n"),
-		"gh pr create --repo StatPan/gira --title feat: Work command --body Closes #126 --base main --draft": []byte("https://github.com/StatPan/gira/pull/200\n"),
+		"gh pr create --repo StatPan/gira --title feat: Work command --body Closes #126 --base main --head issue-126-work-command --draft": []byte("https://github.com/StatPan/gira/pull/200\n"),
 	}, queues: map[string][][]byte{
+		"gh api repos/StatPan/gira/issues/126/timeline --paginate": {workTimelineEmpty(), workTimelineEmpty(), workTimelinePR(200)},
 		"gh pr list --repo StatPan/gira --state all --search repo:StatPan/gira is:pr 126 --json number,title,body,state,url,author,reviewDecision,isDraft,mergeStateStatus,statusCheckRollup,headRefName,baseRefName,headRefOid,baseRefOid --limit 20": {
 			[]byte(`[]`),
 			[]byte(`[]`),
@@ -878,17 +901,20 @@ func TestOpenWorkPRWithOptionsUsesFinalTitleAndBodyOnCreate(t *testing.T) {
 	title := " ABC-123: final PR title "
 	body := "## Summary\n\nFinal body for the first CI run.\n\nCloses #126\n"
 	prListKey := "gh pr list --repo StatPan/gira --state all --search repo:StatPan/gira is:pr 126 --json number,title,body,state,url,author,reviewDecision,isDraft,mergeStateStatus,statusCheckRollup,headRefName,baseRefName,headRefOid,baseRefOid --limit 20"
-	createKey := "gh pr create --repo StatPan/gira --title " + title + " --body " + body + " --base main"
+	createKey := "gh pr create --repo StatPan/gira --title " + title + " --body " + body + " --base main --head issue-126-work-command"
 	runner := &workRunner{
 		outputs: map[string][]byte{
-			"gh api repos/StatPan/gira/issues/126":                 issueJSON,
-			"git branch --show-current":                            []byte("issue-126-work-command\n"),
-			"git rev-parse --abbrev-ref --symbolic-full-name @{u}": []byte("origin/issue-126-work-command\n"),
+			"gh api repos/StatPan/gira/issues/126":                     issueJSON,
+			"gh api repos/StatPan/gira/issues/126/timeline --paginate": workTimelineEmpty(),
+			"gh api repos/StatPan/gira/pulls/205":                      workRESTPullFixture(205, "open", false, "issue-126-work-command", "main"),
+			"git branch --show-current":                                []byte("issue-126-work-command\n"),
+			"git rev-parse --abbrev-ref --symbolic-full-name @{u}":     []byte("origin/issue-126-work-command\n"),
 			createKey: []byte("https://github.com/StatPan/gira/pull/205\n"),
 			"gh api repos/StatPan/gira/issues/126/labels/status:in-progress -X DELETE":         nil,
 			"gh api repos/StatPan/gira/issues/126/labels -X POST -f labels[]=status:in-review": nil,
 		},
 		queues: map[string][][]byte{
+			"gh api repos/StatPan/gira/issues/126/timeline --paginate": {workTimelineEmpty(), workTimelineEmpty(), workTimelinePR(205)},
 			prListKey: {
 				[]byte(`[]`),
 				[]byte(`[]`),
@@ -923,7 +949,8 @@ func TestOpenWorkPRWithOptionsDryRunShowsTitleBodyAndApprovalFlags(t *testing.T)
 	title := "ABC-123: dry-run title"
 	body := "## Summary\n\nDry-run body\n\nCloses #126\n"
 	runner := &workRunner{outputs: map[string][]byte{
-		"gh api repos/StatPan/gira/issues/126": []byte(`{"number":126,"title":"Work command","state":"open","labels":[{"name":"status:in-progress"}]}`),
+		"gh api repos/StatPan/gira/issues/126":                     []byte(`{"number":126,"title":"Work command","state":"open","labels":[{"name":"status:in-progress"}]}`),
+		"gh api repos/StatPan/gira/issues/126/timeline --paginate": workTimelineEmpty(),
 		"gh pr list --repo StatPan/gira --state all --search repo:StatPan/gira is:pr 126 --json number,title,body,state,url,author,reviewDecision,isDraft,mergeStateStatus,statusCheckRollup,headRefName,baseRefName,headRefOid,baseRefOid --limit 20": []byte(`[]`),
 		"git branch --show-current": []byte("issue-126-work-command\n"),
 	}, errs: map[string]error{
@@ -991,7 +1018,9 @@ func TestOpenWorkPRWithOptionsRejectsNULBodyBeforePush(t *testing.T) {
 func TestOpenWorkPRWithOptionsExistingPRDryRunDoesNotPreviewUnappliedMetadata(t *testing.T) {
 	repo := RepoRef{Owner: "StatPan", Name: "gira"}
 	runner := &workRunner{outputs: map[string][]byte{
-		"gh api repos/StatPan/gira/issues/126": []byte(`{"number":126,"title":"Work command","state":"open","labels":[{"name":"status:in-progress"}]}`),
+		"gh api repos/StatPan/gira/issues/126":                     []byte(`{"number":126,"title":"Work command","state":"open","labels":[{"name":"status:in-progress"}]}`),
+		"gh api repos/StatPan/gira/issues/126/timeline --paginate": workTimelinePR(202),
+		"gh api repos/StatPan/gira/pulls/202":                      workRESTPullFixture(202, "open", false, "issue-126-work-command", "main"),
 		"gh pr list --repo StatPan/gira --state all --search repo:StatPan/gira is:pr 126 --json number,title,body,state,url,author,reviewDecision,isDraft,mergeStateStatus,statusCheckRollup,headRefName,baseRefName,headRefOid,baseRefOid --limit 20": []byte(`[{"number":202,"title":"old title","body":"Closes #126","state":"OPEN","url":"https://github.com/StatPan/gira/pull/202","reviewDecision":"","isDraft":false,"mergeStateStatus":"CLEAN","headRefName":"issue-126-work-command","baseRefName":"main","headRefOid":"head220","statusCheckRollup":[]}]`),
 	}}
 	result, err := OpenWorkPRWithOptions(repo, 126, WorkPROptions{DryRun: true, Title: "ABC-123: final title", Body: "## Summary\n\nNew body\n\nCloses #126"}, runner)
@@ -1020,14 +1049,17 @@ func TestOpenWorkPRApplyNonDraftMovesInReview(t *testing.T) {
 	repo := RepoRef{Owner: "StatPan", Name: "gira"}
 	issueJSON := []byte(`{"number":126,"title":"Work command","state":"open","labels":[{"name":"status:in-progress"}]}`)
 	runner := &workRunner{outputs: map[string][]byte{
-		"gh api repos/StatPan/gira/issues/126": issueJSON,
+		"gh api repos/StatPan/gira/issues/126":                     issueJSON,
+		"gh api repos/StatPan/gira/issues/126/timeline --paginate": workTimelineEmpty(),
+		"gh api repos/StatPan/gira/pulls/201":                      workRESTPullFixture(201, "open", false, "issue-126-work-command", "main"),
 		"gh pr list --repo StatPan/gira --state all --search repo:StatPan/gira is:pr 126 --json number,title,body,state,url,author,reviewDecision,isDraft,mergeStateStatus,statusCheckRollup,headRefName,baseRefName,headRefOid,baseRefOid --limit 20": []byte(`[]`),
-		"git branch --show-current":                                                                  []byte("issue-126-work-command\n"),
-		"git rev-parse --abbrev-ref --symbolic-full-name @{u}":                                       []byte("origin/issue-126-work-command\n"),
-		"gh pr create --repo StatPan/gira --title feat: Work command --body Closes #126 --base main": []byte("https://github.com/StatPan/gira/pull/201\n"),
-		"gh api repos/StatPan/gira/issues/126/labels/status:in-progress -X DELETE":                   nil,
-		"gh api repos/StatPan/gira/issues/126/labels -X POST -f labels[]=status:in-review":           nil,
+		"git branch --show-current":                            []byte("issue-126-work-command\n"),
+		"git rev-parse --abbrev-ref --symbolic-full-name @{u}": []byte("origin/issue-126-work-command\n"),
+		"gh pr create --repo StatPan/gira --title feat: Work command --body Closes #126 --base main --head issue-126-work-command": []byte("https://github.com/StatPan/gira/pull/201\n"),
+		"gh api repos/StatPan/gira/issues/126/labels/status:in-progress -X DELETE":                                                 nil,
+		"gh api repos/StatPan/gira/issues/126/labels -X POST -f labels[]=status:in-review":                                         nil,
 	}, queues: map[string][][]byte{
+		"gh api repos/StatPan/gira/issues/126/timeline --paginate": {workTimelineEmpty(), workTimelineEmpty(), workTimelinePR(201)},
 		"gh pr list --repo StatPan/gira --state all --search repo:StatPan/gira is:pr 126 --json number,title,body,state,url,author,reviewDecision,isDraft,mergeStateStatus,statusCheckRollup,headRefName,baseRefName,headRefOid,baseRefOid --limit 20": {
 			[]byte(`[]`),
 			[]byte(`[]`),
@@ -1051,15 +1083,18 @@ func TestOpenWorkPRApplyUsesRecordedLifecycleBase(t *testing.T) {
 	repo := RepoRef{Owner: "StatPan", Name: "gira"}
 	body := RenderTicketLifecycleBlock(TicketLifecycleState{BaseBranch: "release/2.0", BaseSource: "branch_policy.release", BranchPolicyMode: BranchPolicyModeReleaseTrain, Target: "release"})
 	runner := &workRunner{outputs: map[string][]byte{
-		"gh api repos/StatPan/gira/issues/126": []byte(`{"number":126,"title":"Work command","state":"open","body":` + strconv.Quote(body) + `,"labels":[{"name":"status:in-progress"}]}`),
+		"gh api repos/StatPan/gira/issues/126":                     []byte(`{"number":126,"title":"Work command","state":"open","body":` + strconv.Quote(body) + `,"labels":[{"name":"status:in-progress"}]}`),
+		"gh api repos/StatPan/gira/issues/126/timeline --paginate": workTimelineEmpty(),
+		"gh api repos/StatPan/gira/pulls/201":                      workRESTPullFixture(201, "open", false, "issue-126-work-command", "release/2.0"),
 		"gh pr list --repo StatPan/gira --state all --search repo:StatPan/gira is:pr 126 --json number,title,body,state,url,author,reviewDecision,isDraft,mergeStateStatus,statusCheckRollup,headRefName,baseRefName,headRefOid,baseRefOid --limit 20": []byte(`[]`),
-		"git ls-remote --exit-code --heads origin release/2.0":                                              []byte("abc\trefs/heads/release/2.0"),
-		"git branch --show-current":                                                                         []byte("issue-126-work-command\n"),
-		"git rev-parse --abbrev-ref --symbolic-full-name @{u}":                                              []byte("origin/issue-126-work-command\n"),
-		"gh pr create --repo StatPan/gira --title feat: Work command --body Closes #126 --base release/2.0": []byte("https://github.com/StatPan/gira/pull/201\n"),
-		"gh api repos/StatPan/gira/issues/126/labels/status:in-progress -X DELETE":                          nil,
-		"gh api repos/StatPan/gira/issues/126/labels -X POST -f labels[]=status:in-review":                  nil,
+		"git ls-remote --exit-code --heads origin release/2.0": []byte("abc\trefs/heads/release/2.0"),
+		"git branch --show-current":                            []byte("issue-126-work-command\n"),
+		"git rev-parse --abbrev-ref --symbolic-full-name @{u}": []byte("origin/issue-126-work-command\n"),
+		"gh pr create --repo StatPan/gira --title feat: Work command --body Closes #126 --base release/2.0 --head issue-126-work-command": []byte("https://github.com/StatPan/gira/pull/201\n"),
+		"gh api repos/StatPan/gira/issues/126/labels/status:in-progress -X DELETE":                                                        nil,
+		"gh api repos/StatPan/gira/issues/126/labels -X POST -f labels[]=status:in-review":                                                nil,
 	}, queues: map[string][][]byte{
+		"gh api repos/StatPan/gira/issues/126/timeline --paginate": {workTimelineEmpty(), workTimelineEmpty(), workTimelinePR(201)},
 		"gh pr list --repo StatPan/gira --state all --search repo:StatPan/gira is:pr 126 --json number,title,body,state,url,author,reviewDecision,isDraft,mergeStateStatus,statusCheckRollup,headRefName,baseRefName,headRefOid,baseRefOid --limit 20": {
 			[]byte(`[]`),
 			[]byte(`[]`),
@@ -1192,7 +1227,8 @@ func TestGetWorkStatusReportsBranchBaseMismatchWarning(t *testing.T) {
 func TestOpenWorkPRDryRunReportsMissingLinkedPR(t *testing.T) {
 	repo := RepoRef{Owner: "StatPan", Name: "gira"}
 	runner := &workRunner{outputs: map[string][]byte{
-		"gh api repos/StatPan/gira/issues/126": []byte(`{"number":126,"title":"Work command","state":"open","labels":[{"name":"status:in-progress"}]}`),
+		"gh api repos/StatPan/gira/issues/126":                     []byte(`{"number":126,"title":"Work command","state":"open","labels":[{"name":"status:in-progress"}]}`),
+		"gh api repos/StatPan/gira/issues/126/timeline --paginate": workTimelineEmpty(),
 		"gh pr list --repo StatPan/gira --state all --search repo:StatPan/gira is:pr 126 --json number,title,body,state,url,author,reviewDecision,isDraft,mergeStateStatus,statusCheckRollup,headRefName,baseRefName,headRefOid,baseRefOid --limit 20": []byte(`[]`),
 		"git branch --show-current": []byte("issue-126-work-command\n"),
 	}, errs: map[string]error{
@@ -1242,12 +1278,15 @@ func TestOpenWorkPRDryRunReportsMissingLinkedPR(t *testing.T) {
 func TestOpenWorkPRApplyPushesUnpushedTicketBranch(t *testing.T) {
 	repo := RepoRef{Owner: "StatPan", Name: "gira"}
 	runner := &workRunner{outputs: map[string][]byte{
-		"gh api repos/StatPan/gira/issues/126": []byte(`{"number":126,"title":"Work command","state":"open","labels":[{"name":"status:in-progress"}]}`),
+		"gh api repos/StatPan/gira/issues/126":                     []byte(`{"number":126,"title":"Work command","state":"open","labels":[{"name":"status:in-progress"}]}`),
+		"gh api repos/StatPan/gira/issues/126/timeline --paginate": workTimelineEmpty(),
+		"gh api repos/StatPan/gira/pulls/204":                      workRESTPullFixture(204, "open", true, "issue-126-work-command", "main"),
 		"gh pr list --repo StatPan/gira --state all --search repo:StatPan/gira is:pr 126 --json number,title,body,state,url,author,reviewDecision,isDraft,mergeStateStatus,statusCheckRollup,headRefName,baseRefName,headRefOid,baseRefOid --limit 20": []byte(`[]`),
 		"git branch --show-current":                 []byte("issue-126-work-command\n"),
 		"git push -u origin issue-126-work-command": nil,
-		"gh pr create --repo StatPan/gira --title feat: Work command --body Closes #126 --base main --draft": []byte("https://github.com/StatPan/gira/pull/204\n"),
+		"gh pr create --repo StatPan/gira --title feat: Work command --body Closes #126 --base main --head issue-126-work-command --draft": []byte("https://github.com/StatPan/gira/pull/204\n"),
 	}, queues: map[string][][]byte{
+		"gh api repos/StatPan/gira/issues/126/timeline --paginate": {workTimelineEmpty(), workTimelineEmpty(), workTimelinePR(204)},
 		"gh pr list --repo StatPan/gira --state all --search repo:StatPan/gira is:pr 126 --json number,title,body,state,url,author,reviewDecision,isDraft,mergeStateStatus,statusCheckRollup,headRefName,baseRefName,headRefOid,baseRefOid --limit 20": {
 			[]byte(`[]`),
 			[]byte(`[]`),
@@ -1265,7 +1304,7 @@ func TestOpenWorkPRApplyPushesUnpushedTicketBranch(t *testing.T) {
 		t.Fatalf("expected pushed branch and created PR, got %+v", result)
 	}
 	pushIndex := callIndex(runner.calls, "git push -u origin issue-126-work-command")
-	createIndex := callIndex(runner.calls, "gh pr create --repo StatPan/gira --title feat: Work command --body Closes #126 --base main --draft")
+	createIndex := callIndex(runner.calls, "gh pr create --repo StatPan/gira --title feat: Work command --body Closes #126 --base main --head issue-126-work-command --draft")
 	if pushIndex < 0 || createIndex < 0 || pushIndex > createIndex {
 		t.Fatalf("expected push before PR create, calls=%v", runner.calls)
 	}
@@ -1275,7 +1314,8 @@ func TestOpenWorkPRAcceptsRecordedCustomWorkBranch(t *testing.T) {
 	repo := RepoRef{Owner: "StatPan", Name: "gira"}
 	body := RenderTicketLifecycleBlock(TicketLifecycleState{BaseBranch: "main", WorkBranch: "feat/i126-work-command"})
 	runner := &workRunner{outputs: map[string][]byte{
-		"gh api repos/StatPan/gira/issues/126": []byte(`{"number":126,"title":"Work command","state":"open","body":` + strconv.Quote(body) + `,"labels":[{"name":"status:in-progress"}]}`),
+		"gh api repos/StatPan/gira/issues/126":                     []byte(`{"number":126,"title":"Work command","state":"open","body":` + strconv.Quote(body) + `,"labels":[{"name":"status:in-progress"}]}`),
+		"gh api repos/StatPan/gira/issues/126/timeline --paginate": workTimelineEmpty(),
 		"gh pr list --repo StatPan/gira --state all --search repo:StatPan/gira is:pr 126 --json number,title,body,state,url,author,reviewDecision,isDraft,mergeStateStatus,statusCheckRollup,headRefName,baseRefName,headRefOid,baseRefOid --limit 20": []byte(`[]`),
 		"git branch --show-current":                            []byte("feat/i126-work-command\n"),
 		"git rev-parse --abbrev-ref --symbolic-full-name @{u}": []byte("origin/feat/i126-work-command\n"),
@@ -1308,15 +1348,18 @@ func TestWorkStatusUsesRecordedWorkBranchAndReportsMismatch(t *testing.T) {
 func TestOpenWorkPRApplyPushesWhenUpstreamIsBaseBranch(t *testing.T) {
 	repo := RepoRef{Owner: "StatPan", Name: "gira"}
 	runner := &workRunner{outputs: map[string][]byte{
-		"gh api repos/StatPan/gira/issues/126": []byte(`{"number":126,"title":"Work command","state":"open","labels":[{"name":"status:in-progress"}]}`),
+		"gh api repos/StatPan/gira/issues/126":                     []byte(`{"number":126,"title":"Work command","state":"open","labels":[{"name":"status:in-progress"}]}`),
+		"gh api repos/StatPan/gira/issues/126/timeline --paginate": workTimelineEmpty(),
+		"gh api repos/StatPan/gira/pulls/204":                      workRESTPullFixture(204, "open", false, "issue-126-work-command", "main"),
 		"gh pr list --repo StatPan/gira --state all --search repo:StatPan/gira is:pr 126 --json number,title,body,state,url,author,reviewDecision,isDraft,mergeStateStatus,statusCheckRollup,headRefName,baseRefName,headRefOid,baseRefOid --limit 20": []byte(`[]`),
-		"git branch --show-current":                                                                  []byte("issue-126-work-command\n"),
-		"git rev-parse --abbrev-ref --symbolic-full-name @{u}":                                       []byte("origin/main\n"),
-		"git push -u origin issue-126-work-command":                                                  nil,
-		"gh pr create --repo StatPan/gira --title feat: Work command --body Closes #126 --base main": []byte("https://github.com/StatPan/gira/pull/204\n"),
-		"gh api repos/StatPan/gira/issues/126/labels/status:in-progress -X DELETE":                   nil,
-		"gh api repos/StatPan/gira/issues/126/labels -X POST -f labels[]=status:in-review":           nil,
+		"git branch --show-current":                            []byte("issue-126-work-command\n"),
+		"git rev-parse --abbrev-ref --symbolic-full-name @{u}": []byte("origin/main\n"),
+		"git push -u origin issue-126-work-command":            nil,
+		"gh pr create --repo StatPan/gira --title feat: Work command --body Closes #126 --base main --head issue-126-work-command": []byte("https://github.com/StatPan/gira/pull/204\n"),
+		"gh api repos/StatPan/gira/issues/126/labels/status:in-progress -X DELETE":                                                 nil,
+		"gh api repos/StatPan/gira/issues/126/labels -X POST -f labels[]=status:in-review":                                         nil,
 	}, queues: map[string][][]byte{
+		"gh api repos/StatPan/gira/issues/126/timeline --paginate": {workTimelineEmpty(), workTimelineEmpty(), workTimelinePR(204)},
 		"gh pr list --repo StatPan/gira --state all --search repo:StatPan/gira is:pr 126 --json number,title,body,state,url,author,reviewDecision,isDraft,mergeStateStatus,statusCheckRollup,headRefName,baseRefName,headRefOid,baseRefOid --limit 20": {
 			[]byte(`[]`),
 			[]byte(`[]`),
@@ -1336,7 +1379,8 @@ func TestOpenWorkPRApplyPushesWhenUpstreamIsBaseBranch(t *testing.T) {
 func TestOpenWorkPRApplyRejectsUnsafeTicketBranchBeforePush(t *testing.T) {
 	repo := RepoRef{Owner: "StatPan", Name: "gira"}
 	runner := &workRunner{outputs: map[string][]byte{
-		"gh api repos/StatPan/gira/issues/126": []byte(`{"number":126,"title":"Work command","state":"open","labels":[{"name":"status:in-progress"}]}`),
+		"gh api repos/StatPan/gira/issues/126":                     []byte(`{"number":126,"title":"Work command","state":"open","labels":[{"name":"status:in-progress"}]}`),
+		"gh api repos/StatPan/gira/issues/126/timeline --paginate": workTimelineEmpty(),
 		"gh pr list --repo StatPan/gira --state all --search repo:StatPan/gira is:pr 126 --json number,title,body,state,url,author,reviewDecision,isDraft,mergeStateStatus,statusCheckRollup,headRefName,baseRefName,headRefOid,baseRefOid --limit 20": []byte(`[]`),
 		"git branch --show-current": []byte("issue-126-work-command:refs/heads/main\n"),
 	}}
@@ -1353,7 +1397,8 @@ func TestOpenWorkPRApplyRejectsUnsafeTicketBranchBeforePush(t *testing.T) {
 func TestOpenWorkPRApplySanitizesPushFailure(t *testing.T) {
 	repo := RepoRef{Owner: "StatPan", Name: "gira"}
 	runner := &workRunner{outputs: map[string][]byte{
-		"gh api repos/StatPan/gira/issues/126": []byte(`{"number":126,"title":"Work command","state":"open","labels":[{"name":"status:in-progress"}]}`),
+		"gh api repos/StatPan/gira/issues/126":                     []byte(`{"number":126,"title":"Work command","state":"open","labels":[{"name":"status:in-progress"}]}`),
+		"gh api repos/StatPan/gira/issues/126/timeline --paginate": workTimelineEmpty(),
 		"gh pr list --repo StatPan/gira --state all --search repo:StatPan/gira is:pr 126 --json number,title,body,state,url,author,reviewDecision,isDraft,mergeStateStatus,statusCheckRollup,headRefName,baseRefName,headRefOid,baseRefOid --limit 20": []byte(`[]`),
 		"git branch --show-current": []byte("issue-126-work-command\n"),
 	}, errs: map[string]error{
@@ -1386,14 +1431,17 @@ func TestValidateGitPushTargetRejectsRemoteURLWithoutEchoingCredentials(t *testi
 func TestOpenWorkPRApplyAcceptsValidCustomBranchWithAdvisory(t *testing.T) {
 	repo := RepoRef{Owner: "StatPan", Name: "gira"}
 	runner := &workRunner{outputs: map[string][]byte{
-		"gh api repos/StatPan/gira/issues/126": []byte(`{"number":126,"title":"Work command","state":"open","labels":[{"name":"status:in-progress"}]}`),
+		"gh api repos/StatPan/gira/issues/126":                     []byte(`{"number":126,"title":"Work command","state":"open","labels":[{"name":"status:in-progress"}]}`),
+		"gh api repos/StatPan/gira/issues/126/timeline --paginate": workTimelineEmpty(),
+		"gh api repos/StatPan/gira/pulls/204":                      workRESTPullFixture(204, "open", false, "team/work-command", "main"),
 		"gh pr list --repo StatPan/gira --state all --search repo:StatPan/gira is:pr 126 --json number,title,body,state,url,author,reviewDecision,isDraft,mergeStateStatus,statusCheckRollup,headRefName,baseRefName,headRefOid,baseRefOid --limit 20": []byte(`[]`),
 		"git branch --show-current":            []byte("team/work-command\n"),
 		"git push -u origin team/work-command": nil,
-		"gh pr create --repo StatPan/gira --title feat: Work command --body Closes #126 --base main": []byte("https://github.com/StatPan/gira/pull/204\n"),
-		"gh api repos/StatPan/gira/issues/126/labels/status:in-progress -X DELETE":                   nil,
-		"gh api repos/StatPan/gira/issues/126/labels -X POST -f labels[]=status:in-review":           nil,
+		"gh pr create --repo StatPan/gira --title feat: Work command --body Closes #126 --base main --head team/work-command": []byte("https://github.com/StatPan/gira/pull/204\n"),
+		"gh api repos/StatPan/gira/issues/126/labels/status:in-progress -X DELETE":                                            nil,
+		"gh api repos/StatPan/gira/issues/126/labels -X POST -f labels[]=status:in-review":                                    nil,
 	}, queues: map[string][][]byte{
+		"gh api repos/StatPan/gira/issues/126/timeline --paginate": {workTimelineEmpty(), workTimelineEmpty(), workTimelinePR(204)},
 		"gh pr list --repo StatPan/gira --state all --search repo:StatPan/gira is:pr 126 --json number,title,body,state,url,author,reviewDecision,isDraft,mergeStateStatus,statusCheckRollup,headRefName,baseRefName,headRefOid,baseRefOid --limit 20": {
 			[]byte(`[]`),
 			[]byte(`[]`),
@@ -1436,7 +1484,9 @@ func containsCallWith(calls []string, prefix string, contains string) bool {
 func TestOpenWorkPRApplyReusesExistingLinkedPR(t *testing.T) {
 	repo := RepoRef{Owner: "StatPan", Name: "gira"}
 	runner := &workRunner{outputs: map[string][]byte{
-		"gh api repos/StatPan/gira/issues/126": []byte(`{"number":126,"title":"Work command","state":"open","labels":[{"name":"status:in-progress"}]}`),
+		"gh api repos/StatPan/gira/issues/126":                     []byte(`{"number":126,"title":"Work command","state":"open","labels":[{"name":"status:in-progress"}]}`),
+		"gh api repos/StatPan/gira/issues/126/timeline --paginate": workTimelinePR(202),
+		"gh api repos/StatPan/gira/pulls/202":                      workRESTPullFixture(202, "open", false, "issue-126-work-command", "main"),
 		"gh pr list --repo StatPan/gira --state all --search repo:StatPan/gira is:pr 126 --json number,title,body,state,url,author,reviewDecision,isDraft,mergeStateStatus,statusCheckRollup,headRefName,baseRefName,headRefOid,baseRefOid --limit 20": []byte(`[{"number":202,"title":"x","body":"Closes #126","state":"OPEN","url":"https://github.com/StatPan/gira/pull/202","reviewDecision":"","isDraft":false,"mergeStateStatus":"CLEAN","statusCheckRollup":[]}]`),
 		"gh api repos/StatPan/gira/issues/126/labels/status:in-progress -X DELETE":         nil,
 		"gh api repos/StatPan/gira/issues/126/labels -X POST -f labels[]=status:in-review": nil,
@@ -1460,7 +1510,9 @@ func TestOpenWorkPRRejectsExistingPRBaseMismatch(t *testing.T) {
 	repo := RepoRef{Owner: "StatPan", Name: "gira"}
 	body := RenderTicketLifecycleBlock(TicketLifecycleState{BaseBranch: "main", BaseSource: "branch_policy.default"})
 	runner := &workRunner{outputs: map[string][]byte{
-		"gh api repos/StatPan/gira/issues/126": []byte(`{"number":126,"title":"Work command","state":"open","body":` + strconv.Quote(body) + `,"labels":[{"name":"status:in-progress"}]}`),
+		"gh api repos/StatPan/gira/issues/126":                     []byte(`{"number":126,"title":"Work command","state":"open","body":` + strconv.Quote(body) + `,"labels":[{"name":"status:in-progress"}]}`),
+		"gh api repos/StatPan/gira/issues/126/timeline --paginate": workTimelinePR(202),
+		"gh api repos/StatPan/gira/pulls/202":                      workRESTPullFixture(202, "open", false, "issue-126-work-command", "develop"),
 		"gh pr list --repo StatPan/gira --state all --search repo:StatPan/gira is:pr 126 --json number,title,body,state,url,author,reviewDecision,isDraft,mergeStateStatus,statusCheckRollup,headRefName,baseRefName,headRefOid,baseRefOid --limit 20": []byte(`[{"number":202,"title":"x","body":"Closes #126","state":"OPEN","url":"https://github.com/StatPan/gira/pull/202","reviewDecision":"","isDraft":false,"mergeStateStatus":"CLEAN","headRefName":"issue-126-work-command","baseRefName":"develop","headRefOid":"head220","statusCheckRollup":[]}]`),
 	}}
 
@@ -1484,7 +1536,9 @@ func TestOpenWorkPRRejectsExistingPRBaseMismatch(t *testing.T) {
 func TestOpenWorkPRApplyDraftFlagReusesExistingNonDraftPR(t *testing.T) {
 	repo := RepoRef{Owner: "StatPan", Name: "gira"}
 	runner := &workRunner{outputs: map[string][]byte{
-		"gh api repos/StatPan/gira/issues/126": []byte(`{"number":126,"title":"Work command","state":"open","labels":[{"name":"status:in-progress"}]}`),
+		"gh api repos/StatPan/gira/issues/126":                     []byte(`{"number":126,"title":"Work command","state":"open","labels":[{"name":"status:in-progress"}]}`),
+		"gh api repos/StatPan/gira/issues/126/timeline --paginate": workTimelinePR(202),
+		"gh api repos/StatPan/gira/pulls/202":                      workRESTPullFixture(202, "open", false, "issue-126-work-command", "main"),
 		"gh pr list --repo StatPan/gira --state all --search repo:StatPan/gira is:pr 126 --json number,title,body,state,url,author,reviewDecision,isDraft,mergeStateStatus,statusCheckRollup,headRefName,baseRefName,headRefOid,baseRefOid --limit 20": []byte(`[{"number":202,"title":"x","body":"Closes #126","state":"OPEN","url":"https://github.com/StatPan/gira/pull/202","reviewDecision":"","isDraft":false,"mergeStateStatus":"CLEAN","statusCheckRollup":[]}]`),
 		"gh api repos/StatPan/gira/issues/126/labels/status:in-progress -X DELETE":         nil,
 		"gh api repos/StatPan/gira/issues/126/labels -X POST -f labels[]=status:in-review": nil,
@@ -1507,7 +1561,9 @@ func TestOpenWorkPRApplyDraftFlagReusesExistingNonDraftPR(t *testing.T) {
 func TestOpenWorkPRExistingDraftStaysInProgress(t *testing.T) {
 	repo := RepoRef{Owner: "StatPan", Name: "gira"}
 	runner := &workRunner{outputs: map[string][]byte{
-		"gh api repos/StatPan/gira/issues/126": []byte(`{"number":126,"title":"Work command","state":"open","labels":[{"name":"status:ready"}]}`),
+		"gh api repos/StatPan/gira/issues/126":                     []byte(`{"number":126,"title":"Work command","state":"open","labels":[{"name":"status:ready"}]}`),
+		"gh api repos/StatPan/gira/issues/126/timeline --paginate": workTimelinePR(202),
+		"gh api repos/StatPan/gira/pulls/202":                      workRESTPullFixture(202, "open", true, "issue-126-work-command", "main"),
 		"gh pr list --repo StatPan/gira --state all --search repo:StatPan/gira is:pr 126 --json number,title,body,state,url,author,reviewDecision,isDraft,mergeStateStatus,statusCheckRollup,headRefName,baseRefName,headRefOid,baseRefOid --limit 20": []byte(`[{"number":202,"title":"x","body":"Closes #126","state":"OPEN","url":"https://github.com/StatPan/gira/pull/202","reviewDecision":"","isDraft":true,"mergeStateStatus":"UNKNOWN","statusCheckRollup":[]}]`),
 		"gh api repos/StatPan/gira/issues/126/labels/status:ready -X DELETE":                 nil,
 		"gh api repos/StatPan/gira/issues/126/labels -X POST -f labels[]=status:in-progress": nil,
@@ -1534,10 +1590,20 @@ func TestOpenWorkPRApplyRevalidatesTerminalPairAfterStaleDryRun(t *testing.T) {
 	openPR := []byte(`[{"number":202,"title":"feat: Work command","body":"Closes #126","state":"OPEN","url":"https://github.com/StatPan/gira/pull/202","reviewDecision":"","isDraft":false,"mergeStateStatus":"CLEAN","headRefName":"issue-126-work-command","baseRefName":"main","headRefOid":"head220","statusCheckRollup":[]}]`)
 	mergedPR := []byte(`[{"number":202,"title":"feat: Work command","body":"Closes #126","state":"MERGED","url":"https://github.com/StatPan/gira/pull/202","reviewDecision":"","isDraft":false,"mergeStateStatus":"UNKNOWN","headRefName":"issue-126-work-command","baseRefName":"main","headRefOid":"head220","statusCheckRollup":[]}]`)
 	runner := &workRunner{
-		outputs: map[string][]byte{issueCall: closedDoneIssue, prCall: mergedPR},
+		outputs: map[string][]byte{
+			issueCall: closedDoneIssue,
+			prCall:    mergedPR,
+			"gh api repos/StatPan/gira/issues/126/timeline --paginate": workTimelinePR(202),
+			"gh api repos/StatPan/gira/pulls/202":                      workRESTMergedPullFixture(202, "issue-126-work-command", "main"),
+		},
 		queues: map[string][][]byte{
 			issueCall: {openIssue, openIssue, closedDoneIssue},
 			prCall:    {openPR, openPR, mergedPR},
+			"gh api repos/StatPan/gira/pulls/202": {
+				workRESTPullFixture(202, "open", false, "issue-126-work-command", "main"),
+				workRESTPullFixture(202, "open", false, "issue-126-work-command", "main"),
+				workRESTMergedPullFixture(202, "issue-126-work-command", "main"),
+			},
 		},
 	}
 
@@ -1574,7 +1640,12 @@ func TestOpenWorkPRApplyFailsClosedIssueOpenPRWithoutLabelMutation(t *testing.T)
 	prCall := "gh pr list --repo StatPan/gira --state all --search repo:StatPan/gira is:pr 126 --json number,title,body,state,url,author,reviewDecision,isDraft,mergeStateStatus,statusCheckRollup,headRefName,baseRefName,headRefOid,baseRefOid --limit 20"
 	issue := []byte(`{"number":126,"title":"Work command","state":"closed","labels":[{"name":"status:done"}]}`)
 	pr := []byte(`[{"number":202,"title":"feat: Work command","body":"Closes #126","state":"OPEN","url":"https://github.com/StatPan/gira/pull/202","reviewDecision":"","isDraft":false,"mergeStateStatus":"CLEAN","headRefName":"issue-126-work-command","baseRefName":"main","headRefOid":"head220","statusCheckRollup":[]}]`)
-	runner := &workRunner{outputs: map[string][]byte{issueCall: issue, prCall: pr}}
+	runner := &workRunner{outputs: map[string][]byte{
+		issueCall: issue,
+		prCall:    pr,
+		"gh api repos/StatPan/gira/issues/126/timeline --paginate": workTimelinePR(202),
+		"gh api repos/StatPan/gira/pulls/202":                      workRESTPullFixture(202, "open", false, "issue-126-work-command", "main"),
+	}}
 
 	result, err := OpenWorkPR(repo, 126, false, false, runner)
 	if err == nil || !strings.Contains(err.Error(), "terminal_state_mismatch") {
@@ -1596,7 +1667,13 @@ func TestOpenWorkPRApplyFailsClosedAmbiguousMergedPairWithoutLabelMutation(t *te
 	prCall := "gh pr list --repo StatPan/gira --state all --search repo:StatPan/gira is:pr 126 --json number,title,body,state,url,author,reviewDecision,isDraft,mergeStateStatus,statusCheckRollup,headRefName,baseRefName,headRefOid,baseRefOid --limit 20"
 	issue := []byte(`{"number":126,"title":"Work command","state":"closed","labels":[{"name":"status:done"}]}`)
 	prs := []byte(`[{"number":202,"title":"first","body":"Closes #126","state":"MERGED","url":"https://github.com/StatPan/gira/pull/202","reviewDecision":"","isDraft":false,"mergeStateStatus":"UNKNOWN","headRefName":"issue-126-work-command","baseRefName":"main","headRefOid":"head220","statusCheckRollup":[]},{"number":203,"title":"second","body":"Closes #126","state":"MERGED","url":"https://github.com/StatPan/gira/pull/203","reviewDecision":"","isDraft":false,"mergeStateStatus":"UNKNOWN","headRefName":"issue-126-work-command","baseRefName":"main","headRefOid":"head221","statusCheckRollup":[]}]`)
-	runner := &workRunner{outputs: map[string][]byte{issueCall: issue, prCall: prs}}
+	runner := &workRunner{outputs: map[string][]byte{
+		issueCall: issue,
+		prCall:    prs,
+		"gh api repos/StatPan/gira/issues/126/timeline --paginate": workTimelinePR(202, 203),
+		"gh api repos/StatPan/gira/pulls/202":                      workRESTMergedPullFixture(202, "issue-126-work-command", "main"),
+		"gh api repos/StatPan/gira/pulls/203":                      workRESTMergedPullFixture(203, "issue-126-work-command", "main"),
+	}}
 
 	result, err := OpenWorkPR(repo, 126, false, false, runner)
 	if err == nil || !strings.Contains(err.Error(), "terminal_state_ambiguous") {
@@ -1619,6 +1696,7 @@ func TestOpenWorkPRApplyClosedIssueWithoutPRStopsBeforeCreate(t *testing.T) {
 	runner := &workRunner{outputs: map[string][]byte{
 		issueCall: []byte(`{"number":126,"title":"Work command","state":"closed","labels":[{"name":"status:done"}]}`),
 		prCall:    []byte(`[]`),
+		"gh api repos/StatPan/gira/issues/126/timeline --paginate": workTimelineEmpty(),
 	}}
 
 	result, err := OpenWorkPR(repo, 126, false, false, runner)

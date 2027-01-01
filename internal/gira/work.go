@@ -1105,6 +1105,10 @@ func OpenWorkPRWithOptions(repo RepoRef, issueNumber int, options WorkPROptions,
 		return result, err
 	}
 	applyDevPRBindingPolicy(&prStatus, issueNumber, devPRBindingPolicyFromIssue(issue, runner, repo))
+	if prStatus.LookupIncomplete {
+		result.Blockers = appendUniqueStrings(result.Blockers, "linked_pr_lookup_incomplete")
+		return result, fmt.Errorf("linked PR discovery for issue #%d was incomplete; confirm linked PR state and retry", issueNumber)
+	}
 	if prStatus.PRNumber != 0 {
 		if customTitle || customBody {
 			result.Warnings = appendUniqueStrings(result.Warnings, "existing_linked_pr_metadata_unchanged")
@@ -1242,8 +1246,8 @@ func OpenWorkPRWithOptions(repo RepoRef, issueNumber int, options WorkPROptions,
 		return result, nil
 	}
 
-	validateFreshIssueEligibility := func(freshIssue devStartIssue) error {
-		if _, terminalErr := classifyWorkPRProviderPair(freshIssue, prStatus); terminalErr != nil {
+	validateFreshIssueEligibility := func(freshIssue devStartIssue, pr DevPRStatusResult) error {
+		if _, terminalErr := classifyWorkPRProviderPair(freshIssue, pr); terminalErr != nil {
 			result.Blockers = appendUniqueStrings(result.Blockers, workPRTerminalBlocker(terminalErr))
 			return terminalErr
 		}
@@ -1259,7 +1263,7 @@ func OpenWorkPRWithOptions(repo RepoRef, issueNumber int, options WorkPROptions,
 	if err != nil {
 		return result, err
 	}
-	if err := validateFreshIssueEligibility(prePushIssue); err != nil {
+	if err := validateFreshIssueEligibility(prePushIssue, prStatus); err != nil {
 		return result, err
 	}
 	prePushBase, err := resolveTicketPRBase(repo, prePushIssue, runner)
@@ -1296,7 +1300,7 @@ func OpenWorkPRWithOptions(repo RepoRef, issueNumber int, options WorkPROptions,
 	if err != nil {
 		return result, err
 	}
-	if err := validateFreshIssueEligibility(preCreateIssue); err != nil {
+	if err := validateFreshIssueEligibility(preCreateIssue, prStatus); err != nil {
 		return result, err
 	}
 	preCreateBase, err := resolveTicketPRBase(repo, preCreateIssue, runner)
@@ -1326,11 +1330,48 @@ func OpenWorkPRWithOptions(repo RepoRef, issueNumber int, options WorkPROptions,
 	if err != nil {
 		return result, err
 	}
+	if preCreatePR.LookupIncomplete {
+		result.Blockers = appendUniqueStrings(result.Blockers, "linked_pr_lookup_incomplete")
+		return result, fmt.Errorf("linked PR discovery for issue #%d was incomplete; refusing to create a possibly duplicate PR", issueNumber)
+	}
 	if preCreatePR.PRNumber != 0 {
 		result.PRNumber = preCreatePR.PRNumber
 		result.PRURL = preCreatePR.PRURL
 		result.Blockers = appendUniqueStrings(result.Blockers, "linked_pr_exists")
 		return result, fmt.Errorf("linked PR #%d already exists for issue #%d; refusing to create a duplicate PR", preCreatePR.PRNumber, issueNumber)
+	}
+	// Linked-PR discovery can take time. Revalidate ticket eligibility, the
+	// recorded base, and the checkout branch after discovery so a stale dry-run
+	// or a concurrent provider change cannot produce an incorrect PR.
+	finalIssue, err := fetchDevIssue(repo, issueNumber, runner)
+	if err != nil {
+		return result, err
+	}
+	if err := validateFreshIssueEligibility(finalIssue, preCreatePR); err != nil {
+		return result, err
+	}
+	finalBase, err := resolveTicketPRBase(repo, finalIssue, runner)
+	if err != nil {
+		return result, err
+	}
+	if strings.TrimSpace(push.Branch) == strings.TrimSpace(base.BaseBranch) || strings.TrimSpace(push.Branch) == strings.TrimSpace(finalBase.BaseBranch) {
+		return result, fmt.Errorf("refusing to create ticket PR from resolved base branch %s; choose a work branch before opening the PR", push.Branch)
+	}
+	if strings.TrimSpace(finalBase.BaseBranch) != strings.TrimSpace(preCreateBase.BaseBranch) {
+		if err := validateRemoteBranchExists("origin", finalBase.BaseBranch, runner); err != nil {
+			return result, err
+		}
+	}
+	finalBranchOut, err := runner.Run("git", "branch", "--show-current")
+	if err != nil {
+		return result, fmt.Errorf("read current branch before PR create: %w", err)
+	}
+	finalBranch := strings.TrimSpace(string(finalBranchOut))
+	if finalBranch == "" {
+		return result, fmt.Errorf("cannot create PR from detached HEAD; checkout the ticket branch, then run `gira ticket pr --apply`")
+	}
+	if finalBranch != strings.TrimSpace(push.Branch) {
+		return result, fmt.Errorf("refusing to create ticket PR: current branch %q does not match validated branch %q", finalBranch, push.Branch)
 	}
 	createTitle, createBody := "", ""
 	if customTitle {
@@ -1339,10 +1380,10 @@ func OpenWorkPRWithOptions(repo RepoRef, issueNumber int, options WorkPROptions,
 	if customBody {
 		createBody = prBody
 	}
-	createdBase := preCreateBase
+	createdBase := finalBase
 	result.RecordedBase = createdBase.BaseBranch
 	result.RecordedBaseSource = createdBase.BaseSource
-	opened, err := openDevPRForIssue(repo, issueNumber, preCreateIssue, DevPRCreateOptions{Draft: draft, Base: createdBase.BaseBranch, Title: createTitle, Body: createBody}, runner)
+	opened, err := openDevPRForIssue(repo, issueNumber, finalIssue, DevPRCreateOptions{Draft: draft, Base: createdBase.BaseBranch, Head: push.Branch, Title: createTitle, Body: createBody}, runner)
 	if err != nil {
 		return result, err
 	}

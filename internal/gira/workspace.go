@@ -392,8 +392,7 @@ func resolveWorkspaceConfigFromGlobalRegistry(configRoot string) (WorkspaceConfi
 		resolved, err := resolveGlobalWorkspaceConfig(root, ctx.GlobalRepo.Workspace.Name)
 		return resolved, err == nil, err
 	}
-	localPath := DefaultInitConfigPath(".")
-	repo, hasRepo, err := repoContextFromConfig(localPath)
+	repo, hasRepo, err := repoContextFromRepoLocalConfigs()
 	if err != nil {
 		return WorkspaceConfigResolved{}, false, err
 	}
@@ -416,13 +415,15 @@ func resolveWorkspaceConfigFromGlobalRegistry(configRoot string) (WorkspaceConfi
 	return resolveGlobalWorkspaceContainingRepo(root, repo)
 }
 
-func repoLocalConfigCandidatePaths() []string {
+func repoLocalConfigCandidatePaths() ([]string, error) {
 	bases := []string{"."}
 	if output, err := (ExecCommandRunner{}).Run("git", "rev-parse", "--show-toplevel"); err == nil {
 		root := strings.TrimRight(string(output), "\r\n")
 		if root != "" && root != "." {
 			bases = append(bases, root)
 		}
+	} else if !isGitOriginAbsentError(err, ".") {
+		return nil, fmt.Errorf("resolve git checkout root: %w", err)
 	}
 	seen := map[string]struct{}{}
 	paths := make([]string, 0, len(bases)*2)
@@ -436,11 +437,15 @@ func repoLocalConfigCandidatePaths() []string {
 			paths = append(paths, clean)
 		}
 	}
-	return paths
+	return paths, nil
 }
 
 func repoContextFromRepoLocalConfigs() (RepoRef, bool, error) {
-	for _, path := range repoLocalConfigCandidatePaths() {
+	paths, err := repoLocalConfigCandidatePaths()
+	if err != nil {
+		return RepoRef{}, false, err
+	}
+	for _, path := range paths {
 		repo, ok, err := repoContextFromConfig(path)
 		if err != nil {
 			return RepoRef{}, false, err
@@ -504,7 +509,11 @@ func validateRepoLocalConfigRepo(path string) error {
 }
 
 func validateRepoLocalConfigClaims() error {
-	for _, path := range repoLocalConfigCandidatePaths() {
+	paths, err := repoLocalConfigCandidatePaths()
+	if err != nil {
+		return err
+	}
+	for _, path := range paths {
 		if err := validateRepoLocalConfigRepo(path); err != nil {
 			return err
 		}
@@ -552,12 +561,25 @@ func resolveProjectsSyncWorkspaceFromRepoRegistry(configRoot string) (WorkspaceC
 }
 
 func validateRegisteredPathCheckout(ctx ResolvedRepoContext) error {
+	if err := validateRepoLocalConfigClaims(); err != nil {
+		return err
+	}
 	origin, hasOrigin, err := repoContextFromGitOrigin(".", ExecCommandRunner{})
 	if err != nil {
 		return err
 	}
-	if hasOrigin && !sameRepoRef(origin, ctx.Repo) {
-		return fmt.Errorf("global repo registry path %s declares repo %s but checkout origin is %s", ctx.GlobalRepoPath, ctx.Repo.FullName(), origin.FullName())
+	if hasOrigin {
+		if !sameRepoRef(origin, ctx.Repo) {
+			return fmt.Errorf("global repo registry path %s declares repo %s but checkout origin is %s", ctx.GlobalRepoPath, ctx.Repo.FullName(), origin.FullName())
+		}
+		return nil
+	}
+	configured, hasConfig, err := repoContextFromRepoLocalConfigs()
+	if err != nil {
+		return err
+	}
+	if hasConfig && !sameRepoRef(configured, ctx.Repo) {
+		return fmt.Errorf("global repo registry path %s declares repo %s but repo-local config declares repo %s", ctx.GlobalRepoPath, ctx.Repo.FullName(), configured.FullName())
 	}
 	return nil
 }

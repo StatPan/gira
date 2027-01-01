@@ -174,11 +174,68 @@ func TestWorkspaceResolversDoNotIgnoreGitOriginOperationalFailure(t *testing.T) 
 	}
 	writeTestFile(t, filepath.Join(dir, ".git", "config"), "[broken\n")
 
-	if _, err := ResolveWorkspaceConfig(""); err == nil || !strings.Contains(err.Error(), "resolve git origin remote") {
-		t.Fatalf("ResolveWorkspaceConfig ignored git origin failure: %v", err)
+	if _, err := ResolveWorkspaceConfig(""); err == nil || !strings.Contains(err.Error(), "resolve git checkout root") {
+		t.Fatalf("ResolveWorkspaceConfig ignored checkout root failure: %v", err)
 	}
-	if _, err := ResolveProjectsSyncWorkspaceConfig(""); err == nil || !strings.Contains(err.Error(), "resolve git origin remote") {
-		t.Fatalf("ResolveProjectsSyncWorkspaceConfig ignored git origin failure: %v", err)
+	if _, err := ResolveProjectsSyncWorkspaceConfig(""); err == nil || !strings.Contains(err.Error(), "resolve git checkout root") {
+		t.Fatalf("ResolveProjectsSyncWorkspaceConfig ignored checkout root failure: %v", err)
+	}
+}
+
+func TestRootClaimDiscoveryRejectsCheckoutRootFailureFromSubdirectory(t *testing.T) {
+	defaultGlobalConfigRootForTest(t)
+	checkout := t.TempDir()
+	subdir := filepath.Join(checkout, "nested")
+	if err := os.MkdirAll(subdir, 0o755); err != nil {
+		t.Fatalf("mkdir subdir: %v", err)
+	}
+	writeTestFile(t, filepath.Join(checkout, ".gira", "config.yaml"), "repo: Claim/repo\n")
+	writeTestFile(t, filepath.Join(checkout, ".git", "config"), "[broken\n")
+	t.Chdir(subdir)
+
+	if _, err := ResolveWorkspaceConfig(""); err == nil || !strings.Contains(err.Error(), "resolve git checkout root") {
+		t.Fatalf("ResolveWorkspaceConfig ignored checkout root failure from subdir: %v", err)
+	}
+	if _, err := ResolveProjectsSyncWorkspaceConfig(""); err == nil || !strings.Contains(err.Error(), "resolve git checkout root") {
+		t.Fatalf("ResolveProjectsSyncWorkspaceConfig ignored checkout root failure from subdir: %v", err)
+	}
+}
+
+func TestResolveWorkspaceConfigRootOnlyTOMLFromSubdirSelectsNonDefaultGlobalWorkspace(t *testing.T) {
+	checkout := t.TempDir()
+	subdir := filepath.Join(checkout, "nested")
+	if err := os.MkdirAll(subdir, 0o755); err != nil {
+		t.Fatalf("mkdir subdir: %v", err)
+	}
+	root := defaultGlobalConfigRootForTest(t)
+	writeTestFile(t, filepath.Join(root, "workspaces", "registered.yaml"), "workspace:\n  name: registered\n  owner: Origin\n  inbox_repo: Origin/backlog\n  repos:\n    - Origin/repo\n")
+	writeTestFile(t, filepath.Join(checkout, ".gira", "config.toml"), "repo = \"Origin/repo\"\n")
+	if err := runGitCommand(checkout, "init"); err != nil {
+		t.Fatalf("git init: %v", err)
+	}
+	t.Chdir(subdir)
+
+	resolved, err := ResolveWorkspaceConfig("")
+	if err != nil {
+		t.Fatalf("ResolveWorkspaceConfig from subdir ignored root TOML identity: %v", err)
+	}
+	if resolved.Name != "registered" || resolved.InboxRepo.FullName() != "Origin/backlog" {
+		t.Fatalf("unexpected resolved workspace: %+v", resolved)
+	}
+}
+
+func TestRegisteredPathWithoutOriginRejectsConflictingLocalClaim(t *testing.T) {
+	dir := chdirTemp(t)
+	root := defaultGlobalConfigRootForTest(t)
+	writeTestFile(t, filepath.Join(root, "workspaces", "stale.yaml"), "workspace:\n  name: stale\n  owner: Origin\n  inbox_repo: Origin/backlog\n  repos:\n    - Origin/repo\n")
+	writeTestFile(t, filepath.Join(root, "repos", "Origin", "repo.yaml"), fmt.Sprintf("repo: Origin/repo\npath: %s\nworkspace:\n  name: stale\n", filepath.ToSlash(dir)))
+	writeTestFile(t, filepath.Join(dir, ".gira", "config.yaml"), "repo: Local/app\n")
+
+	if _, err := ResolveWorkspaceConfig(""); err == nil || !strings.Contains(err.Error(), "repo-local config declares repo Local/app") {
+		t.Fatalf("registered path without origin accepted conflicting local claim: %v", err)
+	}
+	if _, err := ResolveProjectsSyncWorkspaceConfig(""); err == nil || !strings.Contains(err.Error(), "repo-local config declares repo Local/app") {
+		t.Fatalf("projects sync registered path without origin accepted conflicting local claim: %v", err)
 	}
 }
 

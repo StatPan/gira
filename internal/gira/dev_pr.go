@@ -27,6 +27,7 @@ type DevPROpenResult struct {
 type DevPRCreateOptions struct {
 	Draft bool
 	Base  string
+	Head  string
 	Title string
 	Body  string
 }
@@ -260,6 +261,10 @@ func openDevPRForIssue(repo RepoRef, issueNumber int, issue devStartIssue, optio
 	base := strings.TrimSpace(options.Base)
 	if base != "" {
 		args = append(args, "--base", base)
+	}
+	head := strings.TrimSpace(options.Head)
+	if head != "" {
+		args = append(args, "--head", head)
 	}
 	if options.Draft {
 		args = append(args, "--draft")

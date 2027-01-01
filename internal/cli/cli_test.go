@@ -11171,3 +11171,47 @@ func TestNewWorkStartResultWithOptionsKeepsUnicodeWhitespaceSelections(t *testin
 		}
 	}
 }
+
+func TestTicketParentSetAcceptsCrossRepositoryReference(t *testing.T) {
+	restore := newTicketParentReport
+	t.Cleanup(func() { newTicketParentReport = restore })
+	newTicketParentReport = func(input gira.TicketParentInput) (gira.TicketParentReport, error) {
+		if input.Repo.FullName() != "StatPan/gira" || input.Ticket != 42 || input.Set != 10 || input.SetRepo.FullName() != "StatPan/backlog" || !input.DryRun || input.Apply {
+			t.Fatalf("unexpected cross-repo parent input: %+v", input)
+		}
+		return gira.TicketParentReport{
+			SchemaVersion: gira.TicketParentReportSchemaVersion,
+			Repo:          input.Repo.FullName(),
+			Ticket:        input.Ticket,
+			TargetParent:  &gira.TicketParentIssue{Repo: input.SetRepo.FullName(), Number: input.Set, Title: "Parent"},
+			DryRun:        true,
+			Actions:       []gira.TicketParentAction{{Action: "parent:set", Status: "planned", Detail: "link #42 under StatPan/backlog#10"}},
+			NextStep:      "gira ticket parent 42 --repo StatPan/gira",
+		}, nil
+	}
+
+	var stdout, stderr bytes.Buffer
+	code := Run([]string{"ticket", "parent", "42", "--repo", "StatPan/gira", "--set", "StatPan/backlog#10", "--dry-run", "--json"}, &stdout, &stderr)
+	if code != 0 {
+		t.Fatalf("exit code = %d, want 0; stderr: %s", code, stderr.String())
+	}
+	for _, want := range []string{`"repo": "StatPan/backlog"`, `"number": 10`, `"action": "parent:set"`} {
+		if !strings.Contains(stdout.String(), want) {
+			t.Fatalf("cross-repo ticket parent JSON missing %q:\n%s", want, stdout.String())
+		}
+	}
+}
+
+func TestTicketParentSetRejectsMalformedValue(t *testing.T) {
+	restore := newTicketParentReport
+	t.Cleanup(func() { newTicketParentReport = restore })
+	newTicketParentReport = func(input gira.TicketParentInput) (gira.TicketParentReport, error) {
+		t.Fatalf("malformed --set should not call report builder: %+v", input)
+		return gira.TicketParentReport{}, nil
+	}
+	var stdout, stderr bytes.Buffer
+	code := Run([]string{"ticket", "parent", "42", "--repo", "StatPan/gira", "--set", "not-a-ref#x", "--dry-run"}, &stdout, &stderr)
+	if code != 2 || !strings.Contains(stderr.String(), "invalid --set value") {
+		t.Fatalf("code=%d stderr=%q, want invalid --set error", code, stderr.String())
+	}
+}

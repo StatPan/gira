@@ -63,7 +63,7 @@ func TestBuildEpicStatusMergesNativeSubIssues(t *testing.T) {
 			`{"number":12,"title":"Body child","state":"closed","labels":[{"name":"type:task"}],"milestone":null,"html_url":"u12"}` +
 			`]]`),
 		"gh api repos/StatPan/gira/issues/10/sub_issues -X GET -H Accept: application/vnd.github+json -H X-GitHub-Api-Version: 2026-03-10 -f per_page=100": []byte(`[` +
-			`{"id":1100,"number":11,"title":"Native child","state":"open","labels":[{"name":"type:task"}],"html_url":"u11"}` +
+			`{"id":1100,"number":11,"title":"Native child","state":"open","labels":[{"name":"type:task"}],"html_url":"https://github.com/StatPan/gira/issues/11"}` +
 			`]`),
 	}}
 

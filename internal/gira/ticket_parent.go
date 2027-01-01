@@ -3,6 +3,7 @@ package gira
 import (
 	"encoding/json"
 	"fmt"
+	"net/url"
 	"strconv"
 	"strings"
 )
@@ -10,12 +11,13 @@ import (
 const TicketParentReportSchemaVersion = "ticket-parent-report/v1"
 
 type TicketParentInput struct {
-	Repo   RepoRef `json:"repo"`
-	Ticket int     `json:"ticket"`
-	Set    int     `json:"set,omitempty"`
-	Clear  bool    `json:"clear,omitempty"`
-	DryRun bool    `json:"dry_run,omitempty"`
-	Apply  bool    `json:"apply,omitempty"`
+	Repo    RepoRef `json:"repo"`
+	Ticket  int     `json:"ticket"`
+	Set     int     `json:"set,omitempty"`
+	SetRepo RepoRef `json:"set_repo,omitempty"`
+	Clear   bool    `json:"clear,omitempty"`
+	DryRun  bool    `json:"dry_run,omitempty"`
+	Apply   bool    `json:"apply,omitempty"`
 }
 
 type TicketParentReport struct {
@@ -32,6 +34,7 @@ type TicketParentReport struct {
 }
 
 type TicketParentIssue struct {
+	Repo   string `json:"repo,omitempty"`
 	Number int    `json:"number"`
 	Title  string `json:"title,omitempty"`
 	State  string `json:"state,omitempty"`
@@ -45,12 +48,14 @@ type TicketParentAction struct {
 }
 
 type githubIssueRaw struct {
-	ID      int64  `json:"id"`
-	Number  int    `json:"number"`
-	Title   string `json:"title"`
-	State   string `json:"state"`
-	HTMLURL string `json:"html_url"`
-	Labels  []struct {
+	ID            int64  `json:"id"`
+	Number        int    `json:"number"`
+	Title         string `json:"title"`
+	State         string `json:"state"`
+	HTMLURL       string `json:"html_url"`
+	RepositoryURL string `json:"repository_url"`
+	URL           string `json:"url"`
+	Labels        []struct {
 		Name string `json:"name"`
 	} `json:"labels"`
 	Milestone *struct {
@@ -59,6 +64,83 @@ type githubIssueRaw struct {
 	PullRequest *struct {
 		URL string `json:"url"`
 	} `json:"pull_request"`
+}
+
+func parseGitHubIssueRepositoryURL(raw string) (RepoRef, int, bool) {
+	value := strings.TrimSpace(raw)
+	if value == "" {
+		return RepoRef{}, 0, false
+	}
+	parsed, err := url.Parse(value)
+	if err != nil {
+		return RepoRef{}, 0, false
+	}
+	parts := strings.Split(strings.Trim(parsed.Path, "/"), "/")
+	switch strings.ToLower(parsed.Hostname()) {
+	case "github.com":
+		if len(parts) != 4 || parts[2] != "issues" {
+			return RepoRef{}, 0, false
+		}
+		repo, err := ParseRepoRef(parts[0] + "/" + parts[1])
+		if err != nil {
+			return RepoRef{}, 0, false
+		}
+		number, err := strconv.Atoi(parts[3])
+		if err != nil || number <= 0 {
+			return RepoRef{}, 0, false
+		}
+		return repo, number, true
+	case "api.github.com":
+		if len(parts) != 3 && len(parts) != 5 {
+			return RepoRef{}, 0, false
+		}
+		if parts[0] != "repos" {
+			return RepoRef{}, 0, false
+		}
+		repo, err := ParseRepoRef(parts[1] + "/" + parts[2])
+		if err != nil {
+			return RepoRef{}, 0, false
+		}
+		if len(parts) == 3 {
+			return repo, 0, true
+		}
+		if parts[3] != "issues" {
+			return RepoRef{}, 0, false
+		}
+		number, err := strconv.Atoi(parts[4])
+		if err != nil || number <= 0 {
+			return RepoRef{}, 0, false
+		}
+		return repo, number, true
+	default:
+		return RepoRef{}, 0, false
+	}
+}
+
+func githubIssueRepository(issue githubIssueRaw) (RepoRef, error) {
+	repo := RepoRef{}
+	found := false
+	for _, rawURL := range []string{issue.HTMLURL, issue.RepositoryURL, issue.URL} {
+		if strings.TrimSpace(rawURL) == "" {
+			continue
+		}
+		parsedRepo, number, ok := parseGitHubIssueRepositoryURL(rawURL)
+		if !ok {
+			return RepoRef{}, fmt.Errorf("issue #%d has an unreadable repository URL", issue.Number)
+		}
+		if number > 0 && issue.Number > 0 && number != issue.Number {
+			return RepoRef{}, fmt.Errorf("issue #%d has a repository URL for issue #%d", issue.Number, number)
+		}
+		if found && !sameRepoRef(parsedRepo, repo) {
+			return RepoRef{}, fmt.Errorf("issue #%d has conflicting repository URLs", issue.Number)
+		}
+		repo = parsedRepo
+		found = true
+	}
+	if !found {
+		return RepoRef{}, fmt.Errorf("issue #%d has no readable repository URL", issue.Number)
+	}
+	return repo, nil
 }
 
 func BuildTicketParentReport(input TicketParentInput, runner CommandRunner) (TicketParentReport, error) {
@@ -74,7 +156,11 @@ func BuildTicketParentReport(input TicketParentInput, runner CommandRunner) (Tic
 	if (input.Set > 0 || input.Clear) && input.DryRun == input.Apply {
 		return TicketParentReport{}, fmt.Errorf("exactly one of --dry-run or --apply is required")
 	}
-	if input.Set == input.Ticket {
+	parentRepo := input.Repo
+	if input.Set > 0 && repoRefIsSet(input.SetRepo) {
+		parentRepo = input.SetRepo
+	}
+	if input.Set > 0 && sameRepoRef(parentRepo, input.Repo) && input.Set == input.Ticket {
 		return TicketParentReport{}, fmt.Errorf("ticket cannot be its own parent")
 	}
 
@@ -97,13 +183,21 @@ func BuildTicketParentReport(input TicketParentInput, runner CommandRunner) (Tic
 	if currentErr != nil && !isGitHubParentMissing(currentErr) {
 		return report, fmt.Errorf("fetch parent issue: %w", currentErr)
 	}
+	currentParentRepo := input.Repo
 	if current != nil {
+		currentParentRepo, err = githubIssueRepository(*current)
+		if err != nil {
+			return report, fmt.Errorf("resolve current parent repository: %w", err)
+		}
 		report.CurrentParent = ticketParentIssueFromRaw(*current)
+		if !sameRepoRef(currentParentRepo, input.Repo) {
+			report.CurrentParent.Repo = currentParentRepo.FullName()
+		}
 	}
 
 	switch {
 	case input.Set > 0:
-		parent, err := fetchGitHubIssue(input.Repo, input.Set, runner)
+		parent, err := fetchGitHubIssue(parentRepo, input.Set, runner)
 		if err != nil {
 			return report, fmt.Errorf("fetch target parent: %w", err)
 		}
@@ -111,15 +205,18 @@ func BuildTicketParentReport(input TicketParentInput, runner CommandRunner) (Tic
 			return report, fmt.Errorf("#%d is a pull request, not an issue", input.Set)
 		}
 		report.TargetParent = ticketParentIssueFromRaw(parent)
+		if !sameRepoRef(parentRepo, input.Repo) {
+			report.TargetParent.Repo = parentRepo.FullName()
+		}
 		status := plannedOrAppliedStatus(input.DryRun)
-		report.Actions = append(report.Actions, TicketParentAction{Action: "parent:set", Status: status, Detail: fmt.Sprintf("link #%d under #%d", input.Ticket, input.Set)})
+		report.Actions = append(report.Actions, TicketParentAction{Action: "parent:set", Status: status, Detail: fmt.Sprintf("link #%d under %s", input.Ticket, ticketParentDisplayRef(input.Repo, parentRepo, input.Set))})
 		report.NextStep = fmt.Sprintf("gira ticket parent %d --repo %s", input.Ticket, input.Repo.FullName())
 		if input.DryRun {
 			report.Approval = TicketParentApprovalEvidence(report, "set")
 			return report, nil
 		}
-		replaceParent := report.CurrentParent != nil && report.CurrentParent.Number != input.Set
-		if err := addGitHubSubIssue(input.Repo, input.Set, child.ID, replaceParent, runner); err != nil {
+		replaceParent := report.CurrentParent != nil && (!sameRepoRef(currentParentRepo, parentRepo) || report.CurrentParent.Number != input.Set)
+		if err := addGitHubSubIssue(parentRepo, input.Set, child.ID, replaceParent, runner); err != nil {
 			return report, fmt.Errorf("set parent issue: %w", err)
 		}
 	case input.Clear:
@@ -129,23 +226,30 @@ func BuildTicketParentReport(input TicketParentInput, runner CommandRunner) (Tic
 			report.NextStep = "no parent link present"
 			return report, nil
 		}
-		report.Actions = append(report.Actions, TicketParentAction{Action: "parent:clear", Status: status, Detail: fmt.Sprintf("remove #%d from #%d", input.Ticket, report.CurrentParent.Number)})
+		report.Actions = append(report.Actions, TicketParentAction{Action: "parent:clear", Status: status, Detail: fmt.Sprintf("remove #%d from %s", input.Ticket, ticketParentDisplayRef(input.Repo, currentParentRepo, report.CurrentParent.Number))})
 		report.NextStep = fmt.Sprintf("gira ticket parent %d --repo %s", input.Ticket, input.Repo.FullName())
 		if input.DryRun {
 			report.Approval = TicketParentApprovalEvidence(report, "clear")
 			return report, nil
 		}
-		if err := removeGitHubSubIssue(input.Repo, report.CurrentParent.Number, child.ID, runner); err != nil {
+		if err := removeGitHubSubIssue(currentParentRepo, report.CurrentParent.Number, child.ID, runner); err != nil {
 			return report, fmt.Errorf("clear parent issue: %w", err)
 		}
 	default:
 		if report.CurrentParent == nil {
 			report.NextStep = fmt.Sprintf("gira ticket parent %d --repo %s --set PARENT --dry-run", input.Ticket, input.Repo.FullName())
 		} else {
-			report.NextStep = fmt.Sprintf("gira epic status --repo %s --ticket %d", input.Repo.FullName(), report.CurrentParent.Number)
+			report.NextStep = fmt.Sprintf("gira epic status --repo %s --ticket %d", currentParentRepo.FullName(), report.CurrentParent.Number)
 		}
 	}
 	return report, nil
+}
+
+func ticketParentDisplayRef(baseRepo RepoRef, parentRepo RepoRef, number int) string {
+	if sameRepoRef(parentRepo, baseRepo) {
+		return fmt.Sprintf("#%d", number)
+	}
+	return fmt.Sprintf("%s#%d", parentRepo.FullName(), number)
 }
 
 func TicketParentApprovalEvidence(report TicketParentReport, mode string) *ApprovalEvidence {
@@ -176,7 +280,11 @@ func ticketParentApprovalCommand(report TicketParentReport, mode string, applyMo
 	switch mode {
 	case "set":
 		if report.TargetParent != nil {
-			args = append(args, "--set", strconv.Itoa(report.TargetParent.Number))
+			target := strconv.Itoa(report.TargetParent.Number)
+			if report.TargetParent.Repo != "" && !strings.EqualFold(strings.TrimSpace(report.TargetParent.Repo), strings.TrimSpace(report.Repo)) {
+				target = report.TargetParent.Repo + "#" + target
+			}
+			args = append(args, "--set", target)
 		}
 	case "clear":
 		args = append(args, "--clear")

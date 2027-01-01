@@ -308,11 +308,23 @@ func discoverGoalChildRefs(repo RepoRef, goal devStartIssue, runner CommandRunne
 		if len(nativeChildren) >= 100 {
 			failures = append(failures, discoveryFailure{source: "github_sub_issues", code: "source_limit"})
 		}
+		invalidRepoURL := false
 		for _, child := range nativeChildren {
-			if child.Number <= 0 || child.Number == goal.Number || child.PullRequest != nil {
+			if child.Number <= 0 || child.PullRequest != nil {
 				continue
 			}
-			goalChildRefAdd(refs, goalChildRef{Repo: repo, Number: child.Number, RelationSource: GoalChildRelationSourceGitHubSubIssue})
+			childRepo, err := githubIssueRepository(child)
+			if err != nil {
+				invalidRepoURL = true
+				continue
+			}
+			if sameRepoRef(childRepo, repo) && child.Number == goal.Number {
+				continue
+			}
+			goalChildRefAdd(refs, goalChildRef{Repo: childRepo, Number: child.Number, RelationSource: GoalChildRelationSourceGitHubSubIssue})
+		}
+		if invalidRepoURL {
+			failures = append(failures, discoveryFailure{source: "github_sub_issues", code: "invalid_repo_url"})
 		}
 	} else {
 		code := "transport_unknown"

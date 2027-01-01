@@ -28,7 +28,7 @@ func (r *workGraphRunner) Run(name string, args ...string) ([]byte, error) {
 		return []byte(fmt.Sprintf(`{"number":100,"title":"Typed goal","state":"open","body":%q,"labels":[{"name":"type:epic"},{"name":"status:ready"}]}`, r.body)), nil
 	case call == "gh api repos/OWNER/repo/issues/100/sub_issues -X GET -H Accept: application/vnd.github+json -H X-GitHub-Api-Version: 2026-03-10 -f per_page=100":
 		if r.child {
-			return []byte(`[{"number":101}]`), nil
+			return []byte(`[{"number":101,"html_url":"https://github.com/OWNER/repo/issues/101"}]`), nil
 		}
 		return []byte(`[]`), nil
 	case call == "gh issue view 100 --repo OWNER/repo --json comments":
@@ -306,7 +306,7 @@ func (r *resumableWorkGraphRunner) Run(name string, args ...string) ([]byte, err
 		rows := make([]map[string]any, 0, len(numbers))
 		for _, number := range numbers {
 			issue := r.issues[number]
-			rows = append(rows, map[string]any{"id": issue.ID, "number": issue.Number})
+			rows = append(rows, map[string]any{"id": issue.ID, "number": issue.Number, "html_url": "https://github.com/OWNER/repo/issues/" + strconv.Itoa(issue.Number)})
 		}
 		return json.Marshal(rows)
 	case call == "gh issue view 100 --repo OWNER/repo --json comments":

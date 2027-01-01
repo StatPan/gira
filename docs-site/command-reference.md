@@ -3070,21 +3070,21 @@ Documented in: `README.md`, `docs-site/ticket-workflow.md`, `docs/dogfood.md`
 
 ## `ticket parent`
 
-Show, set, or clear a native GitHub sub-issue parent without adding a separate link command family.
+Show, set, or clear a native GitHub sub-issue parent, including cross-repository parents without adding a separate link command family.
 
 Discovery tier: `managed_delivery`.
 
 Usage:
 
 ```bash
-gira ticket parent TICKET [--set PARENT|--clear] [--dry-run|--apply] [--repo OWNER/REPO] [--json]
+gira ticket parent TICKET [--set PARENT|OWNER/REPO#N|--clear] [--dry-run|--apply] [--repo OWNER/REPO] [--json]
 ```
 
 Since: `v1.17.0`
 
 Flags:
 
-- `--set`: Set the native GitHub parent issue.
+- `--set`: Set the native GitHub parent issue (N or OWNER/REPO#N).
 - `--clear`: Clear the native GitHub parent issue.
 - `--dry-run`: Preview the parent mutation.
 - `--apply`: Apply the parent mutation.
@@ -3095,6 +3095,12 @@ Examples:
 
 ```bash
 gira ticket parent 42 --set 10 --dry-run
+```
+
+- Preview cross-repository parent link
+
+```bash
+gira ticket parent 42 --set StatPan/backlog#10 --dry-run
 ```
 
 - Show current parent

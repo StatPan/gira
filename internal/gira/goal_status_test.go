@@ -55,7 +55,7 @@ func TestBuildGoalStatusReportIncludesNativeChildren(t *testing.T) {
 	repo := RepoRef{Owner: "StatPan", Name: "gira"}
 	runner := goalStatusFixtureRunner{responses: map[string]string{
 		"gh api repos/StatPan/gira/issues/100": `{"number":100,"title":"Goal mode","state":"open","body":"## Goal\nShip goal mode","labels":[{"name":"type:epic"},{"name":"status:ready"}]}`,
-		"gh api repos/StatPan/gira/issues/100/sub_issues -X GET -H Accept: application/vnd.github+json -H X-GitHub-Api-Version: 2026-03-10 -f per_page=100": `[{"number":101,"title":"Native child","state":"open"}]`,
+		"gh api repos/StatPan/gira/issues/100/sub_issues -X GET -H Accept: application/vnd.github+json -H X-GitHub-Api-Version: 2026-03-10 -f per_page=100": `[{"number":101,"title":"Native child","state":"open","html_url":"https://github.com/StatPan/gira/issues/101"}]`,
 		"gh issue view 100 --repo StatPan/gira --json comments": `{"comments":[]}`,
 		"gh api repos/StatPan/gira/issues/101":                  `{"number":101,"title":"Native child","state":"open","body":"## Goal\nReady\n\n## Acceptance Criteria\n- done","labels":[{"name":"type:task"},{"name":"status:ready"}]}`,
 		"gh pr list --repo StatPan/gira --state all --search repo:StatPan/gira is:pr 101 --json number,title,body,state,url,author,reviewDecision,isDraft,mergeStateStatus,statusCheckRollup,headRefName,baseRefName,headRefOid,baseRefOid --limit 20": `[]`,
@@ -73,7 +73,7 @@ func TestBuildGoalStatusReportIncludesNativeChildren(t *testing.T) {
 func TestDiscoverGoalChildRefsMergesNativeAndTypedEvidence(t *testing.T) {
 	repo := RepoRef{Owner: "StatPan", Name: "gira"}
 	runner := goalStatusFixtureRunner{responses: map[string]string{
-		"gh api repos/StatPan/gira/issues/100/sub_issues -X GET -H Accept: application/vnd.github+json -H X-GitHub-Api-Version: 2026-03-10 -f per_page=100": `[{"number":101,"title":"Duplicate native","state":"open"},{"number":102,"title":"Native only","state":"open"}]`,
+		"gh api repos/StatPan/gira/issues/100/sub_issues -X GET -H Accept: application/vnd.github+json -H X-GitHub-Api-Version: 2026-03-10 -f per_page=100": `[{"number":101,"title":"Duplicate native","state":"open","html_url":"https://github.com/StatPan/gira/issues/101"},{"number":102,"title":"Native only","state":"open","html_url":"https://github.com/StatPan/gira/issues/102"}]`,
 		"gh issue view 100 --repo StatPan/gira --json comments": `{"comments":[{"body":"Created child tickets: #102 and #103\n<!-- gira:goal-child-link/v1 repo=StatPan/gira issue=101 -->\n<!-- gira:goal-child-link/v1 repo=StatPan/gira issue=103 -->"}]}`,
 	}}
 
@@ -247,7 +247,7 @@ Grounding-gap parent: #160
 func TestDiscoverGoalChildRefsIgnoresLegacyParentAndProseReferences(t *testing.T) {
 	repo := RepoRef{Owner: "StatPan", Name: "gira"}
 	runner := goalStatusFixtureRunner{responses: map[string]string{
-		"gh api repos/StatPan/gira/issues/100/sub_issues -X GET -H Accept: application/vnd.github+json -H X-GitHub-Api-Version: 2026-03-10 -f per_page=100": `[{"number":101,"title":"Native","state":"open"}]`,
+		"gh api repos/StatPan/gira/issues/100/sub_issues -X GET -H Accept: application/vnd.github+json -H X-GitHub-Api-Version: 2026-03-10 -f per_page=100": `[{"number":101,"title":"Native","state":"open","html_url":"https://github.com/StatPan/gira/issues/101"}]`,
 		"gh issue view 100 --repo StatPan/gira --json comments": `{"comments":[{"body":"Goal planning says #102 is next. Parent: #100. StatPan/gira#103."}]}`,
 	}}
 	discovery := discoverGoalChildRefs(repo, devStartIssue{Number: 100, Body: "## Child tickets\n- #102\nGrounding-gap parent: #160\nParent: #100"}, runner)

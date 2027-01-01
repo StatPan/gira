@@ -41,8 +41,8 @@ func declaredStartRunner(extra map[string][]byte) *workRunner {
 		outputs[key] = value
 	}
 	return &workRunner{outputs: outputs, errs: map[string]error{
-		"git show-ref --verify --quiet refs/heads/issue-126-work-command": fmt.Errorf("exit status 1"),
-		"git ls-remote --exit-code --heads origin issue-126-work-command": fmt.Errorf("exit status 2"),
+		"git show-ref --verify --quiet refs/heads/issue-126-work-command":            fmt.Errorf("exit status 1"),
+		"git ls-remote --exit-code --heads origin refs/heads/issue-126-work-command": fmt.Errorf("exit status 2"),
 	}}
 }
 
@@ -201,8 +201,8 @@ func TestStartWorkDeclaredWorkflowRejectsFreshInvalidStartSourceBeforeMutation(t
 			"gh api repos/StatPan/gira/issues/126/labels -X POST -f labels[]=status:doing": nil,
 		},
 		errs: map[string]error{
-			"git show-ref --verify --quiet refs/heads/issue-126-work-command": fmt.Errorf("exit status 1"),
-			"git ls-remote --exit-code --heads origin issue-126-work-command": fmt.Errorf("exit status 2"),
+			"git show-ref --verify --quiet refs/heads/issue-126-work-command":            fmt.Errorf("exit status 1"),
+			"git ls-remote --exit-code --heads origin refs/heads/issue-126-work-command": fmt.Errorf("exit status 2"),
 		},
 	}
 	_, err := StartWork(repo, 126, false, runner)

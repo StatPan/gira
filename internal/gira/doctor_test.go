@@ -376,7 +376,7 @@ func readyDoctorRunner() onboardFakeRunner {
 			"gh issue list --repo StatPan/gira --state all --label gira:bootstrap --json number,title,labels --limit 1000": desiredBootstrapIssuesJSON(),
 			"git rev-parse --is-inside-work-tree":                                                                          "true",
 			"git rev-parse --show-toplevel":                                                                                repoRoot,
-			"git ls-remote --exit-code --heads origin main":                                                                "abc\trefs/heads/main",
+			"git ls-remote --exit-code --heads origin refs/heads/main":                                                     "abc\trefs/heads/main",
 			"git branch --show-current": "main",
 			"git status --porcelain":    "",
 		},

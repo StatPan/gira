@@ -1,9 +1,11 @@
 package gira
 
 import (
+	"errors"
 	"fmt"
 	"net/url"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"unicode"
@@ -132,16 +134,29 @@ func ResolveRepoContextDetails(options RepoContextOptions) (ResolvedRepoContext,
 	} else if ok {
 		return ctx, nil
 	}
-	if repo, ok, err := repoContextFromConfig(DefaultInitConfigPath(workDir)); err != nil {
+	repoConfigBase := workDir
+	if canonical := canonicalWorkspaceIdentityPath(workDir); strings.TrimSpace(canonical) != "" {
+		repoConfigBase = canonical
+	}
+	yamlPath := DefaultInitConfigPath(repoConfigBase)
+	if repo, ok, err := repoContextFromConfig(yamlPath); err != nil {
 		return ResolvedRepoContext{}, err
 	} else if ok {
-		return ResolvedRepoContext{Repo: repo, Source: "repo_config", Detail: DefaultInitConfigPath(workDir)}, nil
+		detailPath := DefaultInitConfigPath(workDir)
+		if canonicalWorkspaceIdentityPath(detailPath) != yamlPath {
+			detailPath = yamlPath
+		}
+		return ResolvedRepoContext{Repo: repo, Source: "repo_config", Detail: detailPath}, nil
 	}
-	tomlPath := filepath.Join(workDir, ".gira", "config.toml")
+	tomlPath := filepath.Join(repoConfigBase, ".gira", "config.toml")
 	if repo, ok, err := repoContextFromConfig(tomlPath); err != nil {
 		return ResolvedRepoContext{}, err
 	} else if ok {
-		return ResolvedRepoContext{Repo: repo, Source: "repo_config", Detail: tomlPath}, nil
+		detailPath := filepath.Join(workDir, ".gira", "config.toml")
+		if canonicalWorkspaceIdentityPath(detailPath) != tomlPath {
+			detailPath = tomlPath
+		}
+		return ResolvedRepoContext{Repo: repo, Source: "repo_config", Detail: detailPath}, nil
 	}
 	return ResolvedRepoContext{}, fmt.Errorf("repo context unavailable: pass --repo OWNER/REPO, register a global repo alias/path, set repo in .gira/config.yaml, or run from a git checkout with a GitHub origin remote")
 }
@@ -186,13 +201,73 @@ func repoContextFromGitOrigin(workDir string, runner CommandRunner) (RepoRef, bo
 		output, err = runner.Run("git", "-C", workDir, "remote", "get-url", "origin")
 	}
 	if err != nil {
-		return RepoRef{}, false, nil
+		if isGitOriginAbsentError(err, workDir) {
+			return RepoRef{}, false, nil
+		}
+		return RepoRef{}, false, fmt.Errorf("resolve git origin remote: %w", err)
 	}
 	repo, err := ParseGitHubRemoteRepo(strings.TrimSpace(string(output)))
 	if err != nil {
 		return RepoRef{}, false, fmt.Errorf("repo context unavailable: origin remote is not a GitHub OWNER/REPO URL; pass --repo OWNER/REPO or set repo in .gira/config.yaml")
 	}
 	return repo, true, nil
+}
+
+func isGitOriginAbsentError(err error, workDir string) bool {
+	if err == nil {
+		return false
+	}
+	var exitErr *exec.ExitError
+	if errors.As(err, &exitErr) {
+		switch exitErr.ExitCode() {
+		case 2:
+			// git remote get-url reports a missing configured remote with exit 2.
+			return true
+		case 128:
+			// A fatal error outside a Git checkout means there is no origin to
+			// validate; inside a checkout it is an operational failure.
+			return !pathInsideGitCheckout(workDir)
+		default:
+			return false
+		}
+	}
+	if errors.Is(err, exec.ErrNotFound) {
+		return false
+	}
+	// Keep compatibility with synthetic runners that return plain errors.
+	text := strings.ToLower(err.Error())
+	if strings.Contains(text, "not a git repository") {
+		return true
+	}
+	return strings.Contains(text, "no such remote") && strings.Contains(text, "origin")
+}
+
+func pathInsideGitCheckout(workDir string) bool {
+	if strings.TrimSpace(workDir) == "" {
+		workDir = "."
+	}
+	resolved := workDir
+	if eval, evalErr := filepath.EvalSymlinks(workDir); evalErr == nil {
+		resolved = eval
+	}
+	abs, err := filepath.Abs(resolved)
+	if err != nil {
+		return false
+	}
+	info, err := os.Stat(abs)
+	if err != nil || !info.IsDir() {
+		return false
+	}
+	for {
+		if _, err := os.Stat(filepath.Join(abs, ".git")); err == nil {
+			return true
+		}
+		parent := filepath.Dir(abs)
+		if parent == abs {
+			return false
+		}
+		abs = parent
+	}
 }
 
 func repoContextFromGlobalAlias(configRoot string, alias string) (ResolvedRepoContext, bool, error) {
@@ -223,11 +298,10 @@ func repoContextFromGlobalPath(configRoot string, workDir string) (ResolvedRepoC
 	if err != nil {
 		return ResolvedRepoContext{}, false, err
 	}
-	workPath, err := filepath.Abs(workDir)
-	if err != nil {
-		return ResolvedRepoContext{}, false, fmt.Errorf("resolve repo context path %q: %w", workDir, err)
+	workPath := canonicalWorkspaceIdentityPath(workDir)
+	if strings.TrimSpace(workPath) == "" {
+		workPath = canonicalWorkspaceIdentityPath(".")
 	}
-	workPath = filepath.Clean(workPath)
 	var match ResolvedRepoContext
 	bestLength := -1
 	duplicateBest := false
@@ -358,6 +432,8 @@ func repoContextPathMatchBase(registeredPath string, workPath string) (string, b
 	if !ok {
 		return "", false
 	}
+	base = canonicalWorkspaceIdentityPath(base)
+	workPath = canonicalWorkspaceIdentityPath(workPath)
 	if samePath(base, workPath) {
 		return base, true
 	}
@@ -384,14 +460,10 @@ func normalizeRepoContextRegistryPath(value string) (string, bool) {
 		if trimmed == "~" {
 			trimmed = home
 		} else {
-			trimmed = filepath.Join(home, strings.TrimPrefix(trimmed, "~/"))
+			trimmed = home + strings.TrimPrefix(trimmed, "~")
 		}
 	}
-	abs, err := filepath.Abs(trimmed)
-	if err != nil {
-		return "", false
-	}
-	return filepath.Clean(abs), true
+	return trimmed, true
 }
 
 func normalizeRepoContextWorkDir(value string) (string, error) {
@@ -402,7 +474,7 @@ func normalizeRepoContextWorkDir(value string) (string, error) {
 	if strings.ContainsRune(trimmed, 0) {
 		return "", fmt.Errorf("repo context workdir must not contain NUL bytes")
 	}
-	return filepath.Clean(trimmed), nil
+	return trimmed, nil
 }
 
 func samePath(a string, b string) bool {
@@ -426,7 +498,19 @@ func ParseGitHubRemoteRepo(remoteURL string) (RepoRef, error) {
 	if err != nil {
 		return RepoRef{}, fmt.Errorf("parse remote URL: %w", err)
 	}
-	if !strings.EqualFold(parsed.Hostname(), "github.com") {
+	scheme := strings.ToLower(parsed.Scheme)
+	switch scheme {
+	case "https", "http", "ssh", "git", "git+ssh", "ssh+git":
+	default:
+		return RepoRef{}, fmt.Errorf("remote URL scheme is not supported for GitHub remotes")
+	}
+	host := strings.ToLower(parsed.Hostname())
+	if host == "ssh.github.com" {
+		isSSH := scheme == "ssh" || scheme == "git+ssh" || scheme == "ssh+git"
+		if !isSSH || parsed.Port() != "443" {
+			return RepoRef{}, fmt.Errorf("remote URL host is not github.com")
+		}
+	} else if host != "github.com" {
 		return RepoRef{}, fmt.Errorf("remote URL host is not github.com")
 	}
 	return repoFromRemotePath(parsed.Path)
@@ -438,6 +522,9 @@ func parseSCPStyleGitHubRemote(value string) (RepoRef, bool) {
 		return RepoRef{}, false
 	}
 	host := hostAndPath[0]
+	if strings.ContainsAny(host, "/\\") {
+		return RepoRef{}, false
+	}
 	if at := strings.LastIndex(host, "@"); at >= 0 {
 		host = host[at+1:]
 	}

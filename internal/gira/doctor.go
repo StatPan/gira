@@ -279,7 +279,7 @@ func repoAccessDoctorCheck(repo RepoRef, runner CommandRunner) DoctorCheck {
 		}
 	}
 	branch := "unknown"
-	if view.DefaultBranchRef != nil && strings.TrimSpace(view.DefaultBranchRef.Name) != "" {
+	if view.DefaultBranchRef != nil && trimASCIIWhitespace(view.DefaultBranchRef.Name) != "" {
 		branch = view.DefaultBranchRef.Name
 	}
 	permission := strings.TrimSpace(view.ViewerPermission)
@@ -597,7 +597,7 @@ func localGitStateCheck(runner CommandRunner) DoctorCheck {
 			Remediation: "run `git status` to inspect the local worktree",
 		}
 	}
-	branch := strings.TrimSpace(string(branchOutput))
+	branch := trimGitLineOutput(branchOutput)
 	detached := branch == ""
 	if statusErr != nil {
 		if detached {

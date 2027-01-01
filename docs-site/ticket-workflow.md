@@ -38,6 +38,11 @@ A custom body must include a closing reference such as `Closes #42`. Without
 these options, Gira keeps the default `feat: <ticket title>` title and
 generated closing body.
 
+Branch publication pushes directly to the validated destination URL rather
+than by a named remote. If your repository uses a `pre-push` hook, Git passes
+that destination URL as the hook's first argument instead of `origin`; hooks
+that require the literal remote name should accept the resolved URL as well.
+
 When an issue already exists, start it explicitly:
 
 ```bash

@@ -2,6 +2,7 @@ package gira
 
 import (
 	"fmt"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -111,8 +112,8 @@ func TestStartWorkStatuslessOpenIssueDryRunGuidesToApply(t *testing.T) {
 		"gh api repos/StatPan/gira/issues/33": issueJSON,
 		"git branch --show-current":           []byte("main\n"),
 	}, errs: map[string]error{
-		"git show-ref --verify --quiet refs/heads/issue-33-rag-docling": fmt.Errorf("exit status 1"),
-		"git ls-remote --exit-code --heads origin issue-33-rag-docling": fmt.Errorf("exit status 2"),
+		"git show-ref --verify --quiet refs/heads/issue-33-rag-docling":            fmt.Errorf("exit status 1"),
+		"git ls-remote --exit-code --heads origin refs/heads/issue-33-rag-docling": fmt.Errorf("exit status 2"),
 	}}
 
 	result, err := StartWorkWithOptions(repo, 33, WorkStartOptions{DryRun: true, Branch: "auto"}, runner)
@@ -129,12 +130,15 @@ func TestStartWorkStatuslessOpenIssueDryRunGuidesToApply(t *testing.T) {
 }
 
 func TestStartWorkStatuslessOpenIssueDryRunNextStepPreservesBranchAndBase(t *testing.T) {
+	root := t.TempDir()
+	writeTestFile(t, filepath.Join(root, ".gira", "config.yaml"), "repo: StatPan/gira\nbranch_policy:\n  mode: custom\n  default_base: main\n  targets:\n    default: main\n    release: release\nprofiles:\n  default:\n    labels: []\n")
+	t.Chdir(root)
 	repo := RepoRef{Owner: "StatPan", Name: "gira"}
 	issueJSON := []byte(`{"number":33,"title":"RAG Docling","state":"open","labels":[{"name":"type:task"}]}`)
 	runner := &workRunner{outputs: map[string][]byte{
-		"gh api repos/StatPan/gira/issues/33":              issueJSON,
-		"git branch --show-current":                        []byte("feature/current\n"),
-		"git ls-remote --exit-code --heads origin release": []byte("abc\trefs/heads/release\n"),
+		"gh api repos/StatPan/gira/issues/33":                         issueJSON,
+		"git branch --show-current":                                   []byte("feature/current\n"),
+		"git ls-remote --exit-code --heads origin refs/heads/release": []byte("abc\trefs/heads/release\n"),
 	}}
 
 	result, err := StartWorkWithOptions(repo, 33, WorkStartOptions{DryRun: true, Branch: "current", BaseOverride: "release"}, runner)
@@ -151,12 +155,15 @@ func TestStartWorkStatuslessOpenIssueDryRunNextStepPreservesBranchAndBase(t *tes
 }
 
 func TestStartWorkStatuslessEarlyErrorNextStepDoesNotSuggestAdopt(t *testing.T) {
+	root := t.TempDir()
+	writeTestFile(t, filepath.Join(root, ".gira", "config.yaml"), "repo: StatPan/gira\nbranch_policy:\n  mode: custom\n  default_base: main\n  targets:\n    default: main\n    release: release\nprofiles:\n  default:\n    labels: []\n")
+	t.Chdir(root)
 	repo := RepoRef{Owner: "StatPan", Name: "gira"}
 	issueJSON := []byte(`{"number":33,"title":"RAG Docling","state":"open","labels":[{"name":"type:task"}]}`)
 	runner := &workRunner{outputs: map[string][]byte{
-		"gh api repos/StatPan/gira/issues/33":              issueJSON,
-		"git branch --show-current":                        []byte("release\n"),
-		"git ls-remote --exit-code --heads origin release": []byte("abc\trefs/heads/release\n"),
+		"gh api repos/StatPan/gira/issues/33":                         issueJSON,
+		"git branch --show-current":                                   []byte("release\n"),
+		"git ls-remote --exit-code --heads origin refs/heads/release": []byte("abc\trefs/heads/release\n"),
 	}}
 
 	result, err := StartWorkWithOptions(repo, 33, WorkStartOptions{DryRun: true, Branch: "current", BaseOverride: "release"}, runner)

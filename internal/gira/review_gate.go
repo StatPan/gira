@@ -13,6 +13,7 @@ import (
 const (
 	BlockerMissingApproval   = "missing_approval"
 	BlockerFailingChecks     = "failing_checks"
+	BlockerChecksPending     = "checks_pending"
 	BlockerUnresolvedBlocker = "unresolved_blockers"
 	BlockerPolicyViolation   = "policy_violation"
 
@@ -220,7 +221,7 @@ func (c GHReviewGateClient) MergePRAtHead(number int, headSHA, headRefName strin
 	if !result.Merged {
 		return fmt.Errorf("merge of PR #%d was not completed immediately; finish_review_policy cannot be rechecked for a deferred merge", number)
 	}
-	if headRefName = strings.TrimSpace(headRefName); headRefName != "" {
+	if headRefName = trimASCIIWhitespace(headRefName); headRefName != "" {
 		// Branch cleanup is best effort after the already-completed merge.
 		_, _ = c.runner.Run("gh", "api", "-X", "DELETE", fmt.Sprintf("repos/%s/git/refs/heads/%s", c.repo.FullName(), headRefName))
 	}
@@ -363,28 +364,40 @@ func BuildMergeQueue(client ReviewGateClient, now time.Time, apply bool) (MergeQ
 				continue
 			}
 			decision = evaluated
+			if decision.State != nil {
+				liveState := strings.ToUpper(strings.TrimSpace(*decision.State))
+				if liveState != "OPEN" {
+					if liveState == "" {
+						appendFinishBlocker(&item, "merge_queue_pr_state_unavailable", "live PR state is unavailable; rerun gira merge queue.", nil)
+					} else {
+						appendFinishBlocker(&item, "merge_queue_pr_not_open", "PR is no longer open according to the live provider view; rerun gira merge queue.", nil)
+					}
+					blocked = append(blocked, item)
+					continue
+				}
+			}
+			freshHeadMatches := mergeQueueFreshHeadMatches(decision.HeadSHA, item.PR.HeadSHA)
+			if freshHeadMatches {
+				// Re-apply native draft and approval state from the live PR view
+				// so stale listing data cannot clear a blocker after approval
+				// withdrawal or draft conversion.
+				applyFreshMergeQueueNativeState(&item, decision, queue.Policy)
+			}
 			if isRecordedReviewPolicy(decision.PolicyValue) {
 				// Recorded modes can accept a GO receipt submitted as a
 				// COMMENTED review, so the finish policy owns review evidence
 				// instead of the review gate's native-approval blocker.
 				suppressReviewGateApprovalBlocker(&item)
 			}
+			refreshMergeQueueStaleReview(&item, now)
 			if decision.Blocker != "" {
+				if freshHeadMatches {
+					applyFreshMergeQueueCheckStatus(&item, decision.CheckStatus)
+				}
 				appendFinishBlocker(&item, decision.Blocker, decision.Remediation, nil)
+				refreshMergeQueueStaleReview(&item, now)
 				blocked = append(blocked, item)
 				continue
-			}
-			if decision.CheckStatus == "failing" && !contains(item.Blockers, BlockerFailingChecks) {
-				// A same-head rerun can fail after the queue listing was read.
-				// Keep the existing blocker when present and add the fresh one.
-				item.Blockers = append(item.Blockers, BlockerFailingChecks)
-				item.Findings = append(item.Findings, ReviewGateFinding{
-					FindingClass: ReviewFindingClassProvider,
-					Code:         BlockerFailingChecks,
-					Enforced:     false,
-					Message:      "pull request checks are failing",
-					Target:       fmt.Sprintf("pr#%d", item.PR.Number),
-				})
 			}
 			if canPinHead {
 				if !isFullCommitSHA(decision.HeadSHA) {
@@ -392,12 +405,17 @@ func BuildMergeQueue(client ReviewGateClient, now time.Time, apply bool) (MergeQ
 					blocked = append(blocked, item)
 					continue
 				}
-				if !isFullCommitSHA(item.PR.HeadSHA) || !strings.EqualFold(strings.TrimSpace(item.PR.HeadSHA), strings.TrimSpace(decision.HeadSHA)) {
+				if !freshHeadMatches || !isFullCommitSHA(item.PR.HeadSHA) {
 					appendFinishBlocker(&item, "merge_queue_head_changed", "PR head changed after the queue listing; rerun gira merge queue so CI and policy are evaluated for the current head.", nil)
 					blocked = append(blocked, item)
 					continue
 				}
+			} else if !freshHeadMatches {
+				appendFinishBlocker(&item, "merge_queue_head_changed", "PR head changed after the queue listing; rerun gira merge queue so CI and policy are evaluated for the current head.", nil)
+				blocked = append(blocked, item)
+				continue
 			}
+			applyFreshMergeQueueCheckStatus(&item, decision.CheckStatus)
 		}
 		if len(item.Blockers) > 0 {
 			blocked = append(blocked, item)
@@ -480,7 +498,7 @@ func BuildReleaseReadiness(client ReviewGateClient, now time.Time) (ReleaseReadi
 		findings = append(findings, managedPolicyFindingForTarget(policy, "must_fix_issue", "open issue has a must-fix label", fmt.Sprintf("issue#%d", issue)))
 	}
 	ready := len(blockingPRs) == 0 && (!policy.RequiresManagedDelivery() || (len(blockers) == 0 && len(mustFix) == 0))
-	return ReleaseReadinessReport{Repo: client.Repo().FullName(), Generated: now.UTC().Format(time.RFC3339), Policy: policy, Ready: ready, BlockingPRs: blockingPRs, OpenBlockers: blockers, OpenMustFix: mustFix, BlockerTaxonomy: []string{BlockerMissingApproval, BlockerFailingChecks, BlockerUnresolvedBlocker, BlockerPolicyViolation}, Findings: findings}, nil
+	return ReleaseReadinessReport{Repo: client.Repo().FullName(), Generated: now.UTC().Format(time.RFC3339), Policy: policy, Ready: ready, BlockingPRs: blockingPRs, OpenBlockers: blockers, OpenMustFix: mustFix, BlockerTaxonomy: []string{BlockerMissingApproval, BlockerFailingChecks, BlockerChecksPending, BlockerUnresolvedBlocker, BlockerPolicyViolation}, Findings: findings}, nil
 }
 
 func FormatReviewQueueText(report ReviewQueueReport) string {
@@ -544,9 +562,13 @@ func classifyPRBlockersWithPolicy(pr ReviewPR, policy ResolvedOperationPolicy) (
 			blockers = append(blockers, BlockerMissingApproval)
 		}
 	}
-	if pr.CheckStatus == "failing" {
+	switch strings.ToLower(strings.TrimSpace(pr.CheckStatus)) {
+	case "failing":
 		blockers = append(blockers, BlockerFailingChecks)
 		findings = append(findings, ReviewGateFinding{FindingClass: ReviewFindingClassProvider, Code: BlockerFailingChecks, Enforced: false, Message: "pull request checks are failing", Target: fmt.Sprintf("pr#%d", pr.Number)})
+	case "pending":
+		blockers = append(blockers, BlockerChecksPending)
+		findings = append(findings, ReviewGateFinding{FindingClass: ReviewFindingClassProvider, Code: BlockerChecksPending, Enforced: false, Message: "pull request checks are still pending", Target: fmt.Sprintf("pr#%d", pr.Number)})
 	}
 	if len(ExtractClosureIssueNumbers(pr.Body)) == 0 && !hasSubstring(pr.Labels, "docs") && !hasSubstring(pr.Labels, "chore") {
 		finding := managedPolicyFinding(policy, BlockerPolicyViolation, "pull request has no Gira closure link", pr.Number)
@@ -624,12 +646,17 @@ func ExtractClosureIssueNumbers(body string) []int {
 
 // FinishPolicyDecision is the live finish-review evaluation for one PR.
 type FinishPolicyDecision struct {
-	Blocker     string `json:"blocker,omitempty"`
-	Remediation string `json:"remediation,omitempty"`
-	HeadSHA     string `json:"head_sha,omitempty"`
-	HeadRefName string `json:"head_ref_name,omitempty"`
-	PolicyValue string `json:"policy_value,omitempty"`
-	CheckStatus string `json:"check_status,omitempty"`
+	Blocker        string    `json:"blocker,omitempty"`
+	Remediation    string    `json:"remediation,omitempty"`
+	HeadSHA        string    `json:"head_sha,omitempty"`
+	HeadRefName    string    `json:"head_ref_name,omitempty"`
+	PolicyValue    string    `json:"policy_value,omitempty"`
+	CheckStatus    string    `json:"check_status,omitempty"`
+	IsDraft        *bool     `json:"is_draft,omitempty"`
+	ReviewDecision *string   `json:"review_decision,omitempty"`
+	Body           *string   `json:"body,omitempty"`
+	Labels         *[]string `json:"labels,omitempty"`
+	State          *string   `json:"state,omitempty"`
 }
 
 // FinishPolicyClient is optional. A client that can evaluate the committed
@@ -650,21 +677,23 @@ type HeadPinnedMergeClient interface {
 // Repositories with no committed policy keep the legacy merge-queue behavior
 // when their base is fresh.
 func (c GHReviewGateClient) EvaluateFinishReviewPolicy(number int) (FinishPolicyDecision, error) {
-	out, err := c.runner.Run("gh", "pr", "view", fmt.Sprintf("%d", number), "--repo", c.repo.FullName(), "--json", "number,state,isDraft,reviewDecision,headRefOid,headRefName,isCrossRepository,baseRefOid,baseRefName,url,author,statusCheckRollup")
+	out, err := c.runner.Run("gh", "pr", "view", fmt.Sprintf("%d", number), "--repo", c.repo.FullName(), "--json", "number,state,isDraft,reviewDecision,headRefOid,headRefName,isCrossRepository,baseRefOid,baseRefName,url,author,statusCheckRollup,body,labels")
 	if err != nil {
 		return FinishPolicyDecision{}, err
 	}
 	var pr struct {
-		Number            int    `json:"number"`
-		State             string `json:"state"`
-		IsDraft           bool   `json:"isDraft"`
-		ReviewDecision    string `json:"reviewDecision"`
-		HeadRefOid        string `json:"headRefOid"`
-		HeadRefName       string `json:"headRefName"`
-		IsCrossRepository bool   `json:"isCrossRepository"`
-		BaseRefOid        string `json:"baseRefOid"`
-		BaseRefName       string `json:"baseRefName"`
-		URL               string `json:"url"`
+		Number            int             `json:"number"`
+		State             string          `json:"state"`
+		IsDraft           json.RawMessage `json:"isDraft"`
+		ReviewDecision    string          `json:"reviewDecision"`
+		HeadRefOid        string          `json:"headRefOid"`
+		HeadRefName       string          `json:"headRefName"`
+		IsCrossRepository bool            `json:"isCrossRepository"`
+		BaseRefOid        string          `json:"baseRefOid"`
+		BaseRefName       string          `json:"baseRefName"`
+		URL               string          `json:"url"`
+		Body              json.RawMessage `json:"body"`
+		Labels            json.RawMessage `json:"labels"`
 		Author            struct {
 			Login string `json:"login"`
 		} `json:"author"`
@@ -676,12 +705,21 @@ func (c GHReviewGateClient) EvaluateFinishReviewPolicy(number int) (FinishPolicy
 	if pr.Number == 0 {
 		pr.Number = number
 	}
+	isDraftValue := false
+	var isDraftPtr *bool
+	if len(pr.IsDraft) > 0 && strings.TrimSpace(string(pr.IsDraft)) != "null" {
+		if err := json.Unmarshal(pr.IsDraft, &isDraftValue); err != nil {
+			return FinishPolicyDecision{}, fmt.Errorf("parse pr view isDraft: %w", err)
+		}
+		parsedDraft := isDraftValue
+		isDraftPtr = &parsedDraft
+	}
 	status := DevPRStatusResult{
 		Repo:           c.repo.FullName(),
 		PRNumber:       pr.Number,
 		PRURL:          pr.URL,
 		State:          pr.State,
-		IsDraft:        pr.IsDraft,
+		IsDraft:        isDraftValue,
 		ReviewDecision: pr.ReviewDecision,
 		HeadSHA:        pr.HeadRefOid,
 		BaseSHA:        pr.BaseRefOid,
@@ -692,9 +730,34 @@ func (c GHReviewGateClient) EvaluateFinishReviewPolicy(number int) (FinishPolicy
 	// Only same-repository branches are safe to delete in the base repo.
 	headRefName := ""
 	if !pr.IsCrossRepository {
-		headRefName = strings.TrimSpace(pr.HeadRefName)
+		headRefName = trimASCIIWhitespace(pr.HeadRefName)
 	}
-	decision := FinishPolicyDecision{HeadSHA: status.HeadSHA, HeadRefName: headRefName, CheckStatus: checkStatusFromRollup(pr.StatusRollup)}
+	reviewDecision := strings.ToUpper(strings.TrimSpace(pr.ReviewDecision))
+	state := strings.ToUpper(strings.TrimSpace(pr.State))
+	decision := FinishPolicyDecision{
+		HeadSHA:        status.HeadSHA,
+		HeadRefName:    headRefName,
+		CheckStatus:    checkStatusFromRollup(pr.StatusRollup),
+		IsDraft:        isDraftPtr,
+		ReviewDecision: &reviewDecision,
+		State:          &state,
+	}
+	if len(pr.Body) > 0 {
+		body := ""
+		if strings.TrimSpace(string(pr.Body)) != "null" {
+			if err := json.Unmarshal(pr.Body, &body); err != nil {
+				return FinishPolicyDecision{}, fmt.Errorf("parse pr view body: %w", err)
+			}
+		}
+		decision.Body = &body
+	}
+	if len(pr.Labels) > 0 && strings.TrimSpace(string(pr.Labels)) != "null" {
+		labels, err := parseFreshPRLabels(pr.Labels)
+		if err != nil {
+			return FinishPolicyDecision{}, fmt.Errorf("parse pr view labels: %w", err)
+		}
+		decision.Labels = &labels
+	}
 	policy := resolveFinishReviewPolicy(c.repo, status, c.runner)
 	if policy.Value == FinishReviewPolicyMissing && policy.ValidationError == "" {
 		// Repositories without a committed finish policy keep the legacy
@@ -712,6 +775,126 @@ func (c GHReviewGateClient) EvaluateFinishReviewPolicy(number int) (FinishPolicy
 	decision.Blocker = evidence.Blocker
 	decision.Remediation = evidence.Remediation
 	return decision, nil
+}
+
+func mergeQueueFreshHeadMatches(decisionHead, listedHead string) bool {
+	decisionHead = strings.TrimSpace(decisionHead)
+	listedHead = strings.TrimSpace(listedHead)
+	if !isFullCommitSHA(decisionHead) || !isFullCommitSHA(listedHead) {
+		return false
+	}
+	return strings.EqualFold(decisionHead, listedHead)
+}
+
+func parseFreshPRLabels(raw json.RawMessage) ([]string, error) {
+	if strings.TrimSpace(string(raw)) == "null" {
+		return []string{}, nil
+	}
+	var items []json.RawMessage
+	if err := json.Unmarshal(raw, &items); err != nil {
+		return nil, err
+	}
+	labels := make([]string, 0, len(items))
+	for _, item := range items {
+		var name string
+		if err := json.Unmarshal(item, &name); err == nil {
+			if strings.TrimSpace(name) != "" {
+				labels = append(labels, name)
+			}
+			continue
+		}
+		var obj struct {
+			Name string `json:"name"`
+		}
+		if err := json.Unmarshal(item, &obj); err != nil {
+			return nil, err
+		}
+		if strings.TrimSpace(obj.Name) != "" {
+			labels = append(labels, obj.Name)
+		}
+	}
+	sort.Strings(labels)
+	return labels, nil
+}
+
+func refreshMergeQueueStaleReview(item *ReviewQueueItem, now time.Time) {
+	item.StaleReview = !item.UpdatedTime.IsZero() && item.UpdatedTime.Before(now.Add(-72*time.Hour)) && contains(item.Blockers, BlockerMissingApproval)
+}
+
+func applyFreshMergeQueueNativeState(item *ReviewQueueItem, decision FinishPolicyDecision, policy ResolvedOperationPolicy) {
+	if decision.IsDraft == nil && decision.ReviewDecision == nil && decision.Body == nil && decision.Labels == nil {
+		return
+	}
+	if decision.IsDraft != nil {
+		item.PR.IsDraft = *decision.IsDraft
+	}
+	if decision.ReviewDecision != nil {
+		item.PR.ReviewDecision = strings.ToUpper(strings.TrimSpace(*decision.ReviewDecision))
+	}
+	if decision.Body != nil {
+		item.PR.Body = *decision.Body
+	}
+	if decision.Labels != nil {
+		item.PR.Labels = append([]string(nil), (*decision.Labels)...)
+	}
+	item.Blockers, item.Findings = classifyPRBlockersWithPolicy(item.PR, policy)
+}
+
+func applyFreshMergeQueueCheckStatus(item *ReviewQueueItem, fresh string) {
+	status := strings.ToLower(strings.TrimSpace(fresh))
+	if status == "" {
+		return
+	}
+	switch status {
+	case "failing":
+		// A same-head rerun can fail after the queue listing was read.
+		removeMergeQueueCheckBlocker(item, BlockerChecksPending)
+		item.PR.CheckStatus = "failing"
+		if !contains(item.Blockers, BlockerFailingChecks) {
+			item.Blockers = append(item.Blockers, BlockerFailingChecks)
+			item.Findings = append(item.Findings, ReviewGateFinding{
+				FindingClass: ReviewFindingClassProvider,
+				Code:         BlockerFailingChecks,
+				Enforced:     false,
+				Message:      "pull request checks are failing",
+				Target:       fmt.Sprintf("pr#%d", item.PR.Number),
+			})
+		}
+	case "pending":
+		// A same-head rerun can become pending again after the queue listing was
+		// read. Never dispatch while checks are unfinished.
+		removeMergeQueueCheckBlocker(item, BlockerFailingChecks)
+		item.PR.CheckStatus = "pending"
+		if !contains(item.Blockers, BlockerChecksPending) {
+			item.Blockers = append(item.Blockers, BlockerChecksPending)
+			item.Findings = append(item.Findings, ReviewGateFinding{
+				FindingClass: ReviewFindingClassProvider,
+				Code:         BlockerChecksPending,
+				Enforced:     false,
+				Message:      "pull request checks are still pending",
+				Target:       fmt.Sprintf("pr#%d", item.PR.Number),
+			})
+		}
+	case "passing":
+		removeMergeQueueCheckBlocker(item, BlockerFailingChecks)
+		removeMergeQueueCheckBlocker(item, BlockerChecksPending)
+		item.PR.CheckStatus = "passing"
+	}
+}
+
+func removeMergeQueueCheckBlocker(item *ReviewQueueItem, blocker string) {
+	item.Blockers = removeString(item.Blockers, blocker)
+	if len(item.Findings) == 0 {
+		return
+	}
+	filtered := make([]ReviewGateFinding, 0, len(item.Findings))
+	for _, finding := range item.Findings {
+		if finding.Code == blocker {
+			continue
+		}
+		filtered = append(filtered, finding)
+	}
+	item.Findings = filtered
 }
 
 func suppressReviewGateApprovalBlocker(item *ReviewQueueItem) {

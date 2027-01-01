@@ -250,7 +250,7 @@ func buildTicketHandoffLinkedPR(repo RepoRef, issueNumber int, runner CommandRun
 		}
 		return &TicketHandoffLinkedPR{Available: false, Ready: false, Status: "unavailable: linked PR binding is ambiguous or untrusted (" + source + ")", LookupIncomplete: true}
 	}
-	if status.PRNumber > 0 && (strings.TrimSpace(status.HeadSHA) == "" || strings.TrimSpace(status.Binding.BaseRef) == "" || strings.TrimSpace(status.BaseSHA) == "") {
+	if status.PRNumber > 0 && (strings.TrimSpace(status.HeadSHA) == "" || trimASCIIWhitespace(status.Binding.BaseRef) == "" || strings.TrimSpace(status.BaseSHA) == "") {
 		return &TicketHandoffLinkedPR{Available: false, Ready: false, Status: "unavailable: linked PR revision metadata is incomplete (head SHA, base ref, and base SHA are required)", LookupIncomplete: true}
 	}
 	linked := &TicketHandoffLinkedPR{
@@ -262,7 +262,7 @@ func buildTicketHandoffLinkedPR(repo RepoRef, issueNumber int, runner CommandRun
 		IsDraft:        status.IsDraft,
 		Ready:          status.Ready,
 		HeadSHA:        strings.TrimSpace(status.HeadSHA),
-		BaseRef:        strings.TrimSpace(status.Binding.BaseRef),
+		BaseRef:        trimASCIIWhitespace(status.Binding.BaseRef),
 		BaseSHA:        strings.TrimSpace(status.BaseSHA),
 		Blockers:       append([]string(nil), status.Blockers...),
 		Checks:         append([]DevPRCheck(nil), status.Checks...),
@@ -299,11 +299,11 @@ func ticketHandoffReviewGuidance(body string) string {
 func buildTicketHandoffBranchPolicy(repo RepoRef, issue devStartIssue, runner CommandRunner) TicketHandoffBranchPolicy {
 	state := ParseTicketLifecycleState(issue.Body)
 	policy := TicketHandoffBranchPolicy{
-		Base:       strings.TrimSpace(state.BaseBranch),
+		Base:       trimASCIIWhitespace(state.BaseBranch),
 		Source:     strings.TrimSpace(state.BaseSource),
 		Mode:       strings.TrimSpace(state.BranchPolicyMode),
 		Target:     strings.TrimSpace(state.Target),
-		WorkBranch: strings.TrimSpace(state.WorkBranch),
+		WorkBranch: trimASCIIWhitespace(state.WorkBranch),
 	}
 	if policy.WorkBranch == "" {
 		policy.WorkBranch = formatDevBranch(DefaultDevBranchPattern, issue.Number, issue.Title)

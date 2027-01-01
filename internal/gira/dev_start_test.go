@@ -31,8 +31,8 @@ func TestStartDevBranchDryRunReadyIssue(t *testing.T) {
 		"gh api repos/StatPan/gira/issues/59":                                    []byte(issueJSON),
 		"git show-ref --verify --quiet refs/heads/issue-59-add-api-start-branch": nil,
 	}, errs: map[string]error{
-		"git show-ref --verify --quiet refs/heads/issue-59-add-api-start-branch": fmt.Errorf("exit status 1"),
-		"git ls-remote --exit-code --heads origin issue-59-add-api-start-branch": fmt.Errorf("exit status 2"),
+		"git show-ref --verify --quiet refs/heads/issue-59-add-api-start-branch":            fmt.Errorf("exit status 1"),
+		"git ls-remote --exit-code --heads origin refs/heads/issue-59-add-api-start-branch": fmt.Errorf("exit status 2"),
 	}}
 
 	result, err := StartDevBranch(repo, 59, DefaultDevBranchPattern, true, false, runner)
@@ -49,8 +49,8 @@ func TestStartDevBranchSupportsConfiguredTemplatePattern(t *testing.T) {
 	runner := &devStartRunner{outputs: map[string][]byte{
 		"gh api repos/StatPan/gira/issues/59": []byte(`{"number":59,"title":"Add API Adapter","state":"open","labels":[{"name":"status:ready"}]}`),
 	}, errs: map[string]error{
-		"git show-ref --verify --quiet refs/heads/feat/i59-add-api-adapter": fmt.Errorf("exit status 1"),
-		"git ls-remote --exit-code --heads origin feat/i59-add-api-adapter": fmt.Errorf("exit status 2"),
+		"git show-ref --verify --quiet refs/heads/feat/i59-add-api-adapter":            fmt.Errorf("exit status 1"),
+		"git ls-remote --exit-code --heads origin refs/heads/feat/i59-add-api-adapter": fmt.Errorf("exit status 2"),
 	}}
 
 	result, err := StartDevBranchWithOptions(repo, 59, DevStartOptions{Pattern: "feat/i{number}-{slug}", DryRun: true}, runner)
@@ -80,8 +80,8 @@ func TestStartDevBranchStatuslessOpenIssueIsReady(t *testing.T) {
 	runner := &devStartRunner{outputs: map[string][]byte{
 		"gh api repos/StatPan/gira/issues/59": []byte(issueJSON),
 	}, errs: map[string]error{
-		"git show-ref --verify --quiet refs/heads/issue-59-add-api-start-branch": fmt.Errorf("exit status 1"),
-		"git ls-remote --exit-code --heads origin issue-59-add-api-start-branch": fmt.Errorf("exit status 2"),
+		"git show-ref --verify --quiet refs/heads/issue-59-add-api-start-branch":            fmt.Errorf("exit status 1"),
+		"git ls-remote --exit-code --heads origin refs/heads/issue-59-add-api-start-branch": fmt.Errorf("exit status 2"),
 	}}
 
 	result, err := StartDevBranch(repo, 59, DefaultDevBranchPattern, true, false, runner)
@@ -97,8 +97,8 @@ func TestStartDevBranchRemoteConflict(t *testing.T) {
 	repo := RepoRef{Owner: "StatPan", Name: "gira"}
 	issueJSON := `{"number":59,"title":"Add API: start branch","state":"open","labels":[{"name":"status:ready"}]}`
 	runner := &devStartRunner{outputs: map[string][]byte{
-		"gh api repos/StatPan/gira/issues/59":                                    []byte(issueJSON),
-		"git ls-remote --exit-code --heads origin issue-59-add-api-start-branch": []byte("abc\trefs/heads/issue-59-add-api-start-branch"),
+		"gh api repos/StatPan/gira/issues/59":                                               []byte(issueJSON),
+		"git ls-remote --exit-code --heads origin refs/heads/issue-59-add-api-start-branch": []byte("abc\trefs/heads/issue-59-add-api-start-branch"),
 	}, errs: map[string]error{
 		"git show-ref --verify --quiet refs/heads/issue-59-add-api-start-branch": fmt.Errorf("exit status 1"),
 	}}
@@ -112,10 +112,10 @@ func TestStartDevBranchReusesExistingLocalBranch(t *testing.T) {
 	repo := RepoRef{Owner: "StatPan", Name: "gira"}
 	issueJSON := `{"number":59,"title":"Add API: start branch","state":"open","labels":[{"name":"status:ready"}]}`
 	runner := &devStartRunner{outputs: map[string][]byte{
-		"gh api repos/StatPan/gira/issues/59":                                    []byte(issueJSON),
-		"git show-ref --verify --quiet refs/heads/issue-59-add-api-start-branch": nil,
-		"git ls-remote --exit-code --heads origin issue-59-add-api-start-branch": []byte("abc\trefs/heads/issue-59-add-api-start-branch"),
-		"git checkout issue-59-add-api-start-branch":                             nil,
+		"gh api repos/StatPan/gira/issues/59":                                               []byte(issueJSON),
+		"git show-ref --verify --quiet refs/heads/issue-59-add-api-start-branch":            nil,
+		"git ls-remote --exit-code --heads origin refs/heads/issue-59-add-api-start-branch": []byte("abc\trefs/heads/issue-59-add-api-start-branch"),
+		"git checkout issue-59-add-api-start-branch":                                        nil,
 	}}
 
 	result, err := StartDevBranch(repo, 59, DefaultDevBranchPattern, false, false, runner)
@@ -167,4 +167,40 @@ func containsCall(calls []string, target string) bool {
 		}
 	}
 	return false
+}
+
+func TestInspectExistingBranchReusePreservesUnicodeWhitespaceBaseIdentity(t *testing.T) {
+	base := "main\u00a0"
+	branch := "issue-126-work-command"
+	runner := &devStartRunner{outputs: map[string][]byte{
+		"git merge-base " + branch + " origin/" + base:                      []byte("base-exact\n"),
+		"git rev-list --left-right --count " + branch + "...origin/" + base: []byte("1\t1\n"),
+		"git cherry -v origin/" + base + " " + branch:                       []byte("+ local change\n"),
+		// Decoy trimmed sibling: if inspection trims the base it reports this safe result.
+		"git merge-base " + branch + " origin/main":                      []byte("base-trimmed\n"),
+		"git rev-list --left-right --count " + branch + "...origin/main": []byte("0\t0\n"),
+		"git cherry -v origin/main " + branch:                            []byte("+ local change\n"),
+	}}
+	reuse, err := inspectExistingBranchReuse(branch, base, runner)
+	if err != nil {
+		t.Fatalf("inspectExistingBranchReuse error: %v", err)
+	}
+	if reuse.BaseRef != "origin/"+base {
+		t.Fatalf("base ref = %q, want %q", reuse.BaseRef, "origin/"+base)
+	}
+	if reuse.Safe || reuse.Behind != 1 || reuse.MergeBase != "base-exact" {
+		t.Fatalf("inspection used trimmed base or missed divergence: %+v", reuse)
+	}
+}
+
+func TestFindCleanLinkedWorktreePreservesUnicodeWhitespaceBranchIdentity(t *testing.T) {
+	branch := "topic\u00a0"
+	runner := &devStartRunner{outputs: map[string][]byte{
+		"git worktree list --porcelain":         []byte("worktree /repo/current\nbranch refs/heads/main\n\nworktree /repo/trimmed\nbranch refs/heads/topic\n\nworktree /repo/exact\nbranch refs/heads/" + branch + "\n"),
+		"git -C /repo/exact status --porcelain": nil,
+	}}
+	got := findCleanLinkedWorktreeForBranch(branch, "/repo/current", runner)
+	if got != "/repo/exact" {
+		t.Fatalf("worktree = %q, want /repo/exact; calls=%v", got, runner.calls)
+	}
 }

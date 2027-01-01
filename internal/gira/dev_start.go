@@ -82,15 +82,15 @@ func StartDevBranchWithOptions(repo RepoRef, issueNumber int, options DevStartOp
 		return DevStartResult{}, fmt.Errorf("issue must be > 0")
 	}
 	pattern := options.Pattern
-	if strings.TrimSpace(pattern) == "" {
+	if trimASCIIWhitespace(pattern) == "" {
 		pattern = DefaultDevBranchPattern
 	}
-	base := strings.TrimSpace(options.Base)
+	base := trimASCIIWhitespace(options.Base)
 	issue, err := fetchDevIssue(repo, issueNumber, runner)
 	if err != nil {
 		return DevStartResult{}, err
 	}
-	branch := strings.TrimSpace(options.Branch)
+	branch := trimASCIIWhitespace(options.Branch)
 	if branch == "" {
 		branch = formatDevBranch(pattern, issue.Number, issue.Title)
 	}
@@ -201,7 +201,7 @@ func StartDevBranchWithOptions(repo RepoRef, issueNumber int, options DevStartOp
 }
 
 func inspectExistingBranchReuse(branch string, base string, runner CommandRunner) (DevStartBranchReuseCheck, error) {
-	baseRef := "origin/" + strings.TrimSpace(base)
+	baseRef := "origin/" + base
 	report := DevStartBranchReuseCheck{
 		ExistingLocalBranch: true,
 		BaseRef:             baseRef,
@@ -352,27 +352,36 @@ func gitLocalBranchExists(branch string, runner CommandRunner) (bool, error) {
 }
 
 func gitRemoteBranchExists(branch string, runner CommandRunner) (bool, error) {
-	if _, err := runner.Run("git", "ls-remote", "--exit-code", "--heads", "origin", branch); err != nil {
-		if strings.Contains(err.Error(), "exit status 2") {
-			return false, nil
-		}
-		if strings.Contains(err.Error(), "exit status 1") {
+	if err := validateGitBranchPushName(branch); err != nil {
+		return false, err
+	}
+	out, err := runner.Run("git", "ls-remote", "--exit-code", "--heads", "origin", "refs/heads/"+branch)
+	if err != nil {
+		if isGitRemoteBranchAbsentError(err) {
 			return false, nil
 		}
 		return false, err
 	}
-	return true, nil
+	_, ok := exactRemoteBranchHeadFromLSRemote(out, branch)
+	return ok, nil
 }
 
 func validateRemoteBranchExists(remote string, branch string, runner CommandRunner) error {
 	if err := validateGitRemoteName(remote); err != nil {
 		return err
 	}
-	if _, err := runner.Run("git", "ls-remote", "--exit-code", "--heads", remote, branch); err != nil {
-		if strings.Contains(err.Error(), "exit status 2") || strings.Contains(err.Error(), "exit status 1") {
+	if err := validateGitBranchPushName(branch); err != nil {
+		return fmt.Errorf("invalid base branch %q: %w", branch, err)
+	}
+	out, err := runner.Run("git", "ls-remote", "--exit-code", "--heads", remote, "refs/heads/"+branch)
+	if err != nil {
+		if isGitRemoteBranchAbsentError(err) {
 			return fmt.Errorf("base branch %q does not exist on %s", branch, remote)
 		}
 		return fmt.Errorf("validate base branch %q on %s: %w", branch, remote, err)
+	}
+	if sha, ok := exactRemoteBranchHeadFromLSRemote(out, branch); !ok || sha == "" {
+		return fmt.Errorf("base branch %q does not exist on %s", branch, remote)
 	}
 	return nil
 }
@@ -402,14 +411,14 @@ func findCleanLinkedWorktreeForBranch(branch string, currentWorktree string, run
 	if err != nil {
 		return ""
 	}
-	for _, record := range strings.Split(strings.TrimSpace(string(out)), "\n\n") {
+	for _, record := range strings.Split(trimASCIIWhitespace(string(out)), "\n\n") {
 		var path, checkedOut string
 		for _, line := range strings.Split(record, "\n") {
 			if value, ok := strings.CutPrefix(line, "worktree "); ok {
-				path = strings.TrimSpace(value)
+				path = strings.TrimSuffix(value, "\r")
 			}
 			if value, ok := strings.CutPrefix(line, "branch refs/heads/"); ok {
-				checkedOut = strings.TrimSpace(value)
+				checkedOut = strings.TrimSuffix(value, "\r")
 			}
 		}
 		if path == "" || path == currentWorktree || checkedOut != branch {

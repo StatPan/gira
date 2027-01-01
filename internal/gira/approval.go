@@ -143,7 +143,7 @@ func workStartApprovalCommand(result WorkStartResult, canonicalCommand string, m
 	if result.BaseSource == "explicit --base" && result.BaseBranch != "" {
 		args = append(args, "--base", QuoteShellArg(result.BaseBranch))
 	}
-	selection := strings.TrimSpace(result.BranchSelection)
+	selection := trimASCIIWhitespace(result.BranchSelection)
 	// Auto is useful provenance in the result, but an approval replay must
 	// pin the effective action observed during dry-run so a checkout change
 	// cannot turn a bind into a branch creation (or vice versa).
@@ -578,7 +578,7 @@ func ticketNewApprovalCommand(report TicketNewReport, mode string) string {
 	}
 	if report.Start {
 		args = append(args, "--start")
-		if strings.TrimSpace(report.Branch) != "" {
+		if trimASCIIWhitespace(report.Branch) != "" {
 			args = append(args, "--branch", QuoteShellArg(report.Branch))
 		}
 	}

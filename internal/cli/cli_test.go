@@ -1283,6 +1283,7 @@ func stubWorkspaceInitRepos(t *testing.T) {
 }
 
 func TestWorkspaceInitProjectFlagsJSON(t *testing.T) {
+	t.Chdir(t.TempDir())
 	stubWorkspaceInitRepos(t)
 	var stdout, stderr bytes.Buffer
 	code := Run([]string{
@@ -9303,7 +9304,7 @@ func TestStatusMissingRepoContextReturnsRemediation(t *testing.T) {
 	restoreRunner := repoContextRunner
 	t.Cleanup(func() { repoContextRunner = restoreRunner })
 	repoContextRunner = devCLIRunner{errs: map[string]error{
-		"git remote get-url origin": fmt.Errorf("exit status 2"),
+		"git remote get-url origin": fmt.Errorf("error: No such remote 'origin'"),
 	}}
 
 	var stdout, stderr bytes.Buffer
@@ -9325,7 +9326,7 @@ func TestOnboardVerifyInfersRepoFromConfig(t *testing.T) {
 	})
 	withCLIRepoConfig(t, "StatPan/configured")
 	repoContextRunner = devCLIRunner{errs: map[string]error{
-		"git remote get-url origin": fmt.Errorf("config should win before origin"),
+		"git remote get-url origin": fmt.Errorf("error: No such remote 'origin'"),
 	}}
 	newOnboardVerifyReport = func(repo gira.RepoRef, stage gira.OnboardStage) (gira.OnboardVerifyReport, error) {
 		if repo.FullName() != "StatPan/configured" {
@@ -9381,7 +9382,7 @@ func TestReportWeeklyInfersRepoFromConfig(t *testing.T) {
 	})
 	withCLIRepoConfig(t, "StatPan/configured")
 	repoContextRunner = devCLIRunner{errs: map[string]error{
-		"git remote get-url origin": fmt.Errorf("config should win before origin"),
+		"git remote get-url origin": fmt.Errorf("error: No such remote 'origin'"),
 	}}
 	now := time.Date(2026, 5, 1, 0, 0, 0, 0, time.UTC)
 	reportNow = func() time.Time { return now }
@@ -10241,8 +10242,8 @@ func TestDevStartJSONDryRun(t *testing.T) {
 			"gh api repos/StatPan/gira/issues/59": []byte(`{"number":59,"title":"Start branch","state":"open","labels":[{"name":"status:ready"}]}`),
 		},
 		errs: map[string]error{
-			"git show-ref --verify --quiet refs/heads/issue-59-start-branch": fmt.Errorf("exit status 1"),
-			"git ls-remote --exit-code --heads origin issue-59-start-branch": fmt.Errorf("exit status 2"),
+			"git show-ref --verify --quiet refs/heads/issue-59-start-branch":            fmt.Errorf("exit status 1"),
+			"git ls-remote --exit-code --heads origin refs/heads/issue-59-start-branch": fmt.Errorf("exit status 2"),
 		},
 	}
 
@@ -10261,10 +10262,10 @@ func TestDevStartJSONReusesLocalBranch(t *testing.T) {
 	t.Cleanup(func() { devCommandRunner = original })
 	devCommandRunner = devCLIRunner{
 		outputs: map[string][]byte{
-			"gh api repos/StatPan/gira/issues/59":                            []byte(`{"number":59,"title":"Start branch","state":"open","labels":[{"name":"status:ready"}]}`),
-			"git show-ref --verify --quiet refs/heads/issue-59-start-branch": nil,
-			"git ls-remote --exit-code --heads origin issue-59-start-branch": []byte("abc\trefs/heads/issue-59-start-branch"),
-			"git checkout issue-59-start-branch":                             nil,
+			"gh api repos/StatPan/gira/issues/59":                                       []byte(`{"number":59,"title":"Start branch","state":"open","labels":[{"name":"status:ready"}]}`),
+			"git show-ref --verify --quiet refs/heads/issue-59-start-branch":            nil,
+			"git ls-remote --exit-code --heads origin refs/heads/issue-59-start-branch": []byte("abc\trefs/heads/issue-59-start-branch"),
+			"git checkout issue-59-start-branch":                                        nil,
 		},
 	}
 
@@ -11124,4 +11125,49 @@ func (c weeklyReviewClient) MergePR(number int) error {
 		*c.merged = append(*c.merged, number)
 	}
 	return nil
+}
+
+func TestInferTicketFromCurrentContextPreservesUnicodeWhitespaceBranchIdentity(t *testing.T) {
+	branch := "topic\u00a0"
+	exactCall := "gh pr list --repo StatPan/gira --head " + branch + " --state all --json number,body,headRefName,title,url --limit 20"
+	trimmedCall := "gh pr list --repo StatPan/gira --head topic --state all --json number,body,headRefName,title,url --limit 20"
+	runner := devCLIRunner{outputs: map[string][]byte{
+		"git branch --show-current": []byte(branch + "\n"),
+		exactCall:                   []byte(`[{"number":91,"body":"Closes #611","headRefName":"topic\u00a0","title":"exact branch","url":"https://github.com/StatPan/gira/pull/91"}]`),
+		trimmedCall:                 []byte(`[{"number":92,"body":"Closes #612","headRefName":"topic","title":"trimmed branch","url":"https://github.com/StatPan/gira/pull/92"}]`),
+	}}
+	ticket, err := inferTicketFromCurrentContext(gira.RepoRef{Owner: "StatPan", Name: "gira"}, runner)
+	if err != nil {
+		t.Fatalf("inferTicketFromCurrentContext error: %v", err)
+	}
+	if ticket != 611 {
+		t.Fatalf("ticket = %d, want 611 (exact Unicode-whitespace branch PR)", ticket)
+	}
+}
+
+func TestNewWorkStartResultWithOptionsKeepsUnicodeWhitespaceSelections(t *testing.T) {
+	restoreLegacy := newWorkStartResult
+	restoreRunner := devCommandRunner
+	t.Cleanup(func() {
+		newWorkStartResult = restoreLegacy
+		devCommandRunner = restoreRunner
+	})
+	legacyCalled := false
+	newWorkStartResult = func(repo gira.RepoRef, issue int, dryRun bool) (gira.WorkStartResult, error) {
+		legacyCalled = true
+		return gira.WorkStartResult{}, nil
+	}
+	devCommandRunner = devCLIRunner{}
+	repo := gira.RepoRef{Owner: "StatPan", Name: "gira"}
+	for _, options := range []gira.WorkStartOptions{
+		{DryRun: true, Branch: "\u00a0"},
+		{DryRun: true, AdoptBranch: "\u00a0"},
+		{DryRun: true, BaseOverride: "\u00a0"},
+	} {
+		legacyCalled = false
+		_, _ = newWorkStartResultWithOptions(repo, 126, options)
+		if legacyCalled {
+			t.Fatalf("explicit Unicode-whitespace option %+v was discarded as absent", options)
+		}
+	}
 }

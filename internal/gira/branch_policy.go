@@ -2,6 +2,7 @@ package gira
 
 import (
 	"fmt"
+	"path"
 	"sort"
 	"strings"
 )
@@ -56,7 +57,7 @@ type ResolvedBranchPolicy struct {
 }
 
 func ResolveBranchPolicy(config *BranchPolicyConfig, githubDefaultBranch string) (ResolvedBranchPolicy, error) {
-	defaultBranch := strings.TrimSpace(githubDefaultBranch)
+	defaultBranch := trimASCIIWhitespace(githubDefaultBranch)
 	if defaultBranch == "" {
 		defaultBranch = "main"
 	}
@@ -168,29 +169,29 @@ func branchPolicyPreset(mode string, defaultBranch string) (ResolvedBranchPolicy
 }
 
 func overlayBranchPolicy(policy *ResolvedBranchPolicy, raw BranchPolicyConfig) {
-	if strings.TrimSpace(raw.DefaultBase) != "" {
-		policy.DefaultBase = strings.TrimSpace(raw.DefaultBase)
+	if trimASCIIWhitespace(raw.DefaultBase) != "" {
+		policy.DefaultBase = trimASCIIWhitespace(raw.DefaultBase)
 	}
-	if strings.TrimSpace(raw.DevelopmentBase) != "" {
-		policy.DevelopmentBase = strings.TrimSpace(raw.DevelopmentBase)
+	if trimASCIIWhitespace(raw.DevelopmentBase) != "" {
+		policy.DevelopmentBase = trimASCIIWhitespace(raw.DevelopmentBase)
 	}
-	if strings.TrimSpace(raw.ProductionBase) != "" {
-		policy.ProductionBase = strings.TrimSpace(raw.ProductionBase)
+	if trimASCIIWhitespace(raw.ProductionBase) != "" {
+		policy.ProductionBase = trimASCIIWhitespace(raw.ProductionBase)
 	}
-	if strings.TrimSpace(raw.DefaultTarget) != "" {
-		policy.DefaultTarget = strings.TrimSpace(raw.DefaultTarget)
+	if trimASCIIWhitespace(raw.DefaultTarget) != "" {
+		policy.DefaultTarget = trimASCIIWhitespace(raw.DefaultTarget)
 	}
-	if strings.TrimSpace(raw.FeatureBranchPattern) != "" {
-		policy.FeatureBranchPattern = strings.TrimSpace(raw.FeatureBranchPattern)
+	if trimASCIIWhitespace(raw.FeatureBranchPattern) != "" {
+		policy.FeatureBranchPattern = trimASCIIWhitespace(raw.FeatureBranchPattern)
 	}
 	if strings.TrimSpace(raw.StartMode) != "" {
 		policy.StartMode = strings.TrimSpace(raw.StartMode)
 	}
-	if strings.TrimSpace(raw.ReleaseBranchPattern) != "" {
-		policy.ReleaseBranchPattern = strings.TrimSpace(raw.ReleaseBranchPattern)
+	if trimASCIIWhitespace(raw.ReleaseBranchPattern) != "" {
+		policy.ReleaseBranchPattern = trimASCIIWhitespace(raw.ReleaseBranchPattern)
 	}
-	if strings.TrimSpace(raw.HotfixBranchPattern) != "" {
-		policy.HotfixBranchPattern = strings.TrimSpace(raw.HotfixBranchPattern)
+	if trimASCIIWhitespace(raw.HotfixBranchPattern) != "" {
+		policy.HotfixBranchPattern = trimASCIIWhitespace(raw.HotfixBranchPattern)
 	}
 	if raw.PreserveStartBase != nil {
 		policy.PreserveStartBase = *raw.PreserveStartBase
@@ -207,7 +208,7 @@ func overlayBranchPolicy(policy *ResolvedBranchPolicy, raw BranchPolicyConfig) {
 	if raw.Targets != nil {
 		policy.Targets = map[string]string{}
 		for key, value := range raw.Targets {
-			policy.Targets[strings.TrimSpace(key)] = strings.TrimSpace(value)
+			policy.Targets[trimASCIIWhitespace(key)] = trimASCIIWhitespace(value)
 		}
 	}
 	ensureBranchPolicyTargets(policy)
@@ -217,18 +218,18 @@ func ensureBranchPolicyTargets(policy *ResolvedBranchPolicy) {
 	if policy.Targets == nil {
 		policy.Targets = map[string]string{}
 	}
-	if strings.TrimSpace(policy.DefaultBase) != "" {
-		if strings.TrimSpace(policy.Targets["default"]) == "" {
+	if trimASCIIWhitespace(policy.DefaultBase) != "" {
+		if trimASCIIWhitespace(policy.Targets["default"]) == "" {
 			policy.Targets["default"] = policy.DefaultBase
 		}
-		if strings.TrimSpace(policy.DefaultTarget) != "" && strings.TrimSpace(policy.Targets[policy.DefaultTarget]) == "" {
+		if trimASCIIWhitespace(policy.DefaultTarget) != "" && trimASCIIWhitespace(policy.Targets[policy.DefaultTarget]) == "" {
 			policy.Targets[policy.DefaultTarget] = policy.DefaultBase
 		}
 	}
-	if strings.TrimSpace(policy.DevelopmentBase) != "" && strings.TrimSpace(policy.Targets["dev"]) == "" {
+	if trimASCIIWhitespace(policy.DevelopmentBase) != "" && trimASCIIWhitespace(policy.Targets["dev"]) == "" {
 		policy.Targets["dev"] = policy.DevelopmentBase
 	}
-	if strings.TrimSpace(policy.ProductionBase) != "" && strings.TrimSpace(policy.Targets["production"]) == "" {
+	if trimASCIIWhitespace(policy.ProductionBase) != "" && trimASCIIWhitespace(policy.Targets["production"]) == "" {
 		policy.Targets["production"] = policy.ProductionBase
 	}
 }
@@ -237,10 +238,10 @@ func validateResolvedBranchPolicy(policy ResolvedBranchPolicy) error {
 	if strings.TrimSpace(policy.Mode) == "" {
 		return fmt.Errorf("branch_policy mode is required")
 	}
-	if strings.TrimSpace(policy.DefaultBase) == "" {
+	if trimASCIIWhitespace(policy.DefaultBase) == "" {
 		return fmt.Errorf("branch_policy default_base is required")
 	}
-	if strings.TrimSpace(policy.DefaultTarget) == "" {
+	if trimASCIIWhitespace(policy.DefaultTarget) == "" {
 		return fmt.Errorf("branch_policy default_target is required")
 	}
 	if strings.TrimSpace(policy.PRBaseSource) != BranchPolicyPRBaseRecordedTicketBase {
@@ -250,17 +251,52 @@ func validateResolvedBranchPolicy(policy ResolvedBranchPolicy) error {
 		return fmt.Errorf("branch_policy start_mode must be %q, %q, or %q", BranchStartModeAuto, BranchStartModeLegacyCreate, BranchStartModeExplicit)
 	}
 	for key, value := range policy.Targets {
-		if strings.TrimSpace(key) == "" {
+		if trimASCIIWhitespace(key) == "" {
 			return fmt.Errorf("branch_policy targets must not contain an empty target name")
 		}
-		if strings.TrimSpace(value) == "" {
+		if trimASCIIWhitespace(value) == "" {
 			return fmt.Errorf("branch_policy target %q must not be empty", key)
 		}
 	}
-	if strings.TrimSpace(policy.Targets[policy.DefaultTarget]) == "" {
+	if trimASCIIWhitespace(policy.Targets[policy.DefaultTarget]) == "" {
 		return fmt.Errorf("branch_policy default_target %q must resolve to a base branch", policy.DefaultTarget)
 	}
 	return nil
+}
+
+func branchPolicyAllowsBase(policy ResolvedBranchPolicy, branch string) bool {
+	branch = trimASCIIWhitespace(branch)
+	if branch == "" {
+		return false
+	}
+	if err := validateGitBranchPushName(branch); err != nil {
+		return false
+	}
+	for _, candidate := range policy.Targets {
+		if trimASCIIWhitespace(candidate) == branch {
+			return true
+		}
+	}
+	for _, candidate := range []string{policy.DefaultBase, policy.DevelopmentBase, policy.ProductionBase} {
+		if trimASCIIWhitespace(candidate) == branch {
+			return true
+		}
+	}
+	for _, pattern := range []string{policy.ReleaseBranchPattern, policy.HotfixBranchPattern} {
+		if branchPolicyPatternMatches(pattern, branch) {
+			return true
+		}
+	}
+	return false
+}
+
+func branchPolicyPatternMatches(pattern string, branch string) bool {
+	pattern = trimASCIIWhitespace(pattern)
+	if pattern == "" {
+		return false
+	}
+	matched, err := path.Match(pattern, branch)
+	return err == nil && matched
 }
 
 func validateBranchPolicyConfig(source string, field string, config *BranchPolicyConfig) error {
@@ -307,10 +343,10 @@ func renderBranchPolicyConfig(config *BranchPolicyConfig) string {
 }
 
 func writeBranchPolicyString(b *strings.Builder, key string, value string) {
-	if strings.TrimSpace(value) == "" {
+	if trimASCIIWhitespace(value) == "" {
 		return
 	}
-	fmt.Fprintf(b, "  %s: %s\n", key, yamlQuotedString(strings.TrimSpace(value)))
+	fmt.Fprintf(b, "  %s: %s\n", key, yamlQuotedString(trimASCIIWhitespace(value)))
 }
 
 func writeBranchPolicyBool(b *strings.Builder, key string, value *bool) {

@@ -195,6 +195,48 @@ func TestReviewQueueProviderFactsRemainBlockingAcrossModes(t *testing.T) {
 	}
 }
 
+func TestReviewQueueAndMergeQueueBlockPendingChecks(t *testing.T) {
+	repo, _ := ParseRepoRef("StatPan/gira")
+	now := time.Date(2026, 5, 1, 0, 0, 0, 0, time.UTC)
+	policy := ResolvedOperationPolicy{OperationMode: OperationModeObservation, DeliveryPolicy: DeliveryPolicyNone, Source: OperationPolicySourceUnconfigured}
+	for _, apply := range []bool{false, true} {
+		client := &fakeReviewGateClient{repo: repo, policy: &policy, prs: []ReviewPR{{
+			Number:         73,
+			Body:           "Closes #73",
+			ReviewDecision: "APPROVED",
+			CheckStatus:    "pending",
+			UpdatedAt:      "2026-04-30T00:00:00Z",
+		}}}
+		report, err := BuildMergeQueue(client, now, apply)
+		if err != nil {
+			t.Fatalf("BuildMergeQueue apply=%t err=%v", apply, err)
+		}
+		if len(report.Candidates) != 0 || len(report.Blocked) != 1 || len(report.Merged) != 0 || len(client.merged) != 0 {
+			t.Fatalf("pending checks must block dispatch apply=%t: report=%+v merged=%v", apply, report, client.merged)
+		}
+		blockers := report.Blocked[0].Blockers
+		if !contains(blockers, BlockerChecksPending) {
+			t.Fatalf("blockers=%v want %s", blockers, BlockerChecksPending)
+		}
+		found := false
+		for _, finding := range report.Blocked[0].Findings {
+			if finding.Code == BlockerChecksPending && finding.FindingClass == ReviewFindingClassProvider && !finding.Enforced {
+				found = true
+			}
+		}
+		if !found {
+			t.Fatalf("missing pending-check provider finding: %+v", report.Blocked[0].Findings)
+		}
+		readiness, err := BuildReleaseReadiness(client, now)
+		if err != nil {
+			t.Fatalf("BuildReleaseReadiness err=%v", err)
+		}
+		if readiness.Ready || len(readiness.BlockingPRs) != 1 || !contains(readiness.BlockingPRs[0].Blockers, BlockerChecksPending) {
+			t.Fatalf("pending checks must block release readiness: %+v", readiness)
+		}
+	}
+}
+
 func TestManagedLabelPolicyAcrossOperationModes(t *testing.T) {
 	repo, _ := ParseRepoRef("external/example")
 	now := time.Date(2026, 5, 1, 0, 0, 0, 0, time.UTC)

@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -227,6 +228,11 @@ type TicketStatusTelemetry struct {
 var workStatusMissingPRRetryAttempts = 3
 var workStatusMissingPRRetryDelay = time.Second
 
+const (
+	ticketBaseTargetOverride = "override"
+	ticketBaseSourceExplicit = "explicit --base"
+)
+
 type ticketStartBaseResolution struct {
 	BaseBranch           string
 	BaseSource           string
@@ -239,40 +245,45 @@ type ticketStartBaseResolution struct {
 }
 
 func resolveTicketStartBase(repo RepoRef, issue devStartIssue, explicitBase string, runner CommandRunner) (ticketStartBaseResolution, error) {
-	if base := strings.TrimSpace(explicitBase); base != "" {
+	if runner == nil {
+		runner = ExecCommandRunner{}
+	}
+	if base := trimASCIIWhitespace(explicitBase); base != "" {
 		policy, err := resolveRepoBranchPolicy(repo, runner)
 		if err != nil {
 			return ticketStartBaseResolution{}, err
 		}
+		if !branchPolicyAllowsBase(policy, base) {
+			return ticketStartBaseResolution{}, fmt.Errorf("explicit base branch %q is not allowed by repository branch policy", base)
+		}
 		return ticketStartBaseResolution{
 			BaseBranch:           base,
-			BaseSource:           "explicit --base",
+			BaseSource:           ticketBaseSourceExplicit,
 			PolicyMode:           policy.Mode,
-			Target:               "override",
+			Target:               ticketBaseTargetOverride,
 			FeatureBranchPattern: configuredFeatureBranchPattern(policy),
 			StartMode:            policy.StartMode,
 		}, nil
 	}
 	recorded := ParseTicketLifecycleState(issue.Body)
-	if strings.TrimSpace(recorded.BaseBranch) != "" {
-		source := strings.TrimSpace(recorded.BaseSource)
-		if source == "" {
-			source = "recorded_ticket_base"
+	if recorded.BaseBranch != "" {
+		policy, err := resolveRepoBranchPolicy(repo, runner)
+		if err != nil {
+			return ticketStartBaseResolution{}, err
 		}
-		startMode := strings.TrimSpace(recorded.StartMode)
-		if startMode == "" {
-			startMode = BranchStartModeLegacyCreate
+		if err := validateRecordedTicketBase(policy, recorded); err != nil {
+			return ticketStartBaseResolution{}, err
 		}
-		return ticketStartBaseResolution{BaseBranch: strings.TrimSpace(recorded.BaseBranch), BaseSource: source, PolicyMode: recorded.BranchPolicyMode, Target: recorded.Target, WorkBranch: strings.TrimSpace(recorded.WorkBranch), WorkBranchSource: strings.TrimSpace(recorded.WorkBranchSource), StartMode: startMode}, nil
+		return recordedTicketStartBase(recorded), nil
 	}
 	policy, err := resolveRepoBranchPolicy(repo, runner)
 	if err != nil {
 		return ticketStartBaseResolution{}, err
 	}
-	target := strings.TrimSpace(policy.DefaultTarget)
-	base := strings.TrimSpace(policy.Targets[target])
+	target := trimASCIIWhitespace(policy.DefaultTarget)
+	base := trimASCIIWhitespace(policy.Targets[target])
 	if base == "" {
-		base = strings.TrimSpace(policy.DefaultBase)
+		base = trimASCIIWhitespace(policy.DefaultBase)
 	}
 	return ticketStartBaseResolution{
 		BaseBranch:           base,
@@ -285,28 +296,108 @@ func resolveTicketStartBase(repo RepoRef, issue devStartIssue, explicitBase stri
 }
 
 func resolveTicketPRBase(repo RepoRef, issue devStartIssue, runner CommandRunner) (ticketStartBaseResolution, error) {
-	recorded := ParseTicketLifecycleState(issue.Body)
-	if strings.TrimSpace(recorded.BaseBranch) != "" {
-		source := strings.TrimSpace(recorded.BaseSource)
-		if source == "" {
-			source = "recorded_ticket_base"
-		}
-		startMode := strings.TrimSpace(recorded.StartMode)
-		if startMode == "" {
-			startMode = BranchStartModeLegacyCreate
-		}
-		return ticketStartBaseResolution{BaseBranch: strings.TrimSpace(recorded.BaseBranch), BaseSource: source, PolicyMode: recorded.BranchPolicyMode, Target: recorded.Target, WorkBranch: strings.TrimSpace(recorded.WorkBranch), WorkBranchSource: strings.TrimSpace(recorded.WorkBranchSource), StartMode: startMode}, nil
-	}
-	policy, err := resolveRepoBranchPolicy(repo, runner)
+	base, recorded, err := resolveTicketPRBaseDeferred(repo, issue, runner)
 	if err != nil {
 		return ticketStartBaseResolution{}, err
 	}
-	target := strings.TrimSpace(policy.DefaultTarget)
-	base := strings.TrimSpace(policy.Targets[target])
-	if base == "" {
-		base = strings.TrimSpace(policy.DefaultBase)
+	if recorded {
+		if err := validateRecordedTicketPRBase(repo, issue, runner); err != nil {
+			return ticketStartBaseResolution{}, err
+		}
 	}
-	return ticketStartBaseResolution{BaseBranch: base, BaseSource: branchPolicyBaseSource(policy, target), PolicyMode: policy.Mode, Target: target, FeatureBranchPattern: configuredFeatureBranchPattern(policy), StartMode: policy.StartMode}, nil
+	return base, nil
+}
+
+func resolveTicketPRBaseDeferred(repo RepoRef, issue devStartIssue, runner CommandRunner) (ticketStartBaseResolution, bool, error) {
+	if runner == nil {
+		runner = ExecCommandRunner{}
+	}
+	recorded := ParseTicketLifecycleState(issue.Body)
+	if recorded.BaseBranch != "" {
+		return recordedTicketStartBase(recorded), true, nil
+	}
+	policy, err := resolveRepoBranchPolicy(repo, runner)
+	if err != nil {
+		return ticketStartBaseResolution{}, false, err
+	}
+	target := trimASCIIWhitespace(policy.DefaultTarget)
+	base := trimASCIIWhitespace(policy.Targets[target])
+	if base == "" {
+		base = trimASCIIWhitespace(policy.DefaultBase)
+	}
+	return ticketStartBaseResolution{BaseBranch: base, BaseSource: branchPolicyBaseSource(policy, target), PolicyMode: policy.Mode, Target: target, FeatureBranchPattern: configuredFeatureBranchPattern(policy), StartMode: policy.StartMode}, false, nil
+}
+
+func validateRecordedTicketPRBase(repo RepoRef, issue devStartIssue, runner CommandRunner) error {
+	recorded := ParseTicketLifecycleState(issue.Body)
+	if recorded.BaseBranch == "" {
+		return nil
+	}
+	if runner == nil {
+		runner = ExecCommandRunner{}
+	}
+	policy, err := resolveRepoBranchPolicy(repo, runner)
+	if err != nil {
+		return err
+	}
+	return validateRecordedTicketBase(policy, recorded)
+}
+
+func recordedTicketStartBase(recorded TicketLifecycleState) ticketStartBaseResolution {
+	source := trimASCIIWhitespace(recorded.BaseSource)
+	if source == "" {
+		source = "recorded_ticket_base"
+	}
+	startMode := strings.TrimSpace(recorded.StartMode)
+	if startMode == "" {
+		startMode = BranchStartModeLegacyCreate
+	}
+	return ticketStartBaseResolution{
+		BaseBranch:       recorded.BaseBranch,
+		BaseSource:       source,
+		PolicyMode:       recorded.BranchPolicyMode,
+		Target:           recorded.Target,
+		WorkBranch:       recorded.WorkBranch,
+		WorkBranchSource: trimASCIIWhitespace(recorded.WorkBranchSource),
+		StartMode:        startMode,
+	}
+}
+
+func validateRecordedTicketBase(policy ResolvedBranchPolicy, recorded TicketLifecycleState) error {
+	base := recorded.BaseBranch
+	if !branchPolicyAllowsBase(policy, base) {
+		return fmt.Errorf("recorded base branch %q is not allowed by repository branch policy", base)
+	}
+	target := trimASCIIWhitespace(recorded.Target)
+	source := trimASCIIWhitespace(recorded.BaseSource)
+	if target == ticketBaseTargetOverride && source == ticketBaseSourceExplicit {
+		return nil
+	}
+	if target == "" {
+		return nil
+	}
+	if mapped, ok := policy.Targets[target]; ok && trimASCIIWhitespace(mapped) != "" {
+		if trimASCIIWhitespace(mapped) != base {
+			return fmt.Errorf("recorded base branch %q does not match branch policy target %q (%q)", base, target, trimASCIIWhitespace(mapped))
+		}
+		return nil
+	}
+	switch target {
+	case ticketBaseTargetOverride:
+		return fmt.Errorf("recorded base branch %q uses override target without explicit base source", base)
+	case "release":
+		if branchPolicyPatternMatches(policy.ReleaseBranchPattern, base) {
+			return nil
+		}
+		return fmt.Errorf("recorded base branch %q does not match branch policy release pattern %q", base, trimASCIIWhitespace(policy.ReleaseBranchPattern))
+	case "hotfix":
+		if branchPolicyPatternMatches(policy.HotfixBranchPattern, base) {
+			return nil
+		}
+		return fmt.Errorf("recorded base branch %q does not match branch policy hotfix pattern %q", base, trimASCIIWhitespace(policy.HotfixBranchPattern))
+	default:
+		return fmt.Errorf("recorded base branch %q references unknown branch policy target %q", base, target)
+	}
 }
 
 func branchPolicyBaseSource(policy ResolvedBranchPolicy, target string) string {
@@ -314,19 +405,19 @@ func branchPolicyBaseSource(policy ResolvedBranchPolicy, target string) string {
 	if source := strings.TrimSpace(policy.ConfigSource); source != "" {
 		parts = append(parts, source)
 	}
-	return strings.Join(append(parts, strings.TrimSpace(target)), ".")
+	return strings.Join(append(parts, trimASCIIWhitespace(target)), ".")
 }
 
 func configuredFeatureBranchPattern(policy ResolvedBranchPolicy) string {
 	if policy.Source != "config" {
 		return ""
 	}
-	return strings.TrimSpace(policy.FeatureBranchPattern)
+	return trimASCIIWhitespace(policy.FeatureBranchPattern)
 }
 
 func applyPRBaseMismatch(result *WorkPRResult, expectedBase string, actualBase string) {
-	result.RecordedBase = strings.TrimSpace(expectedBase)
-	result.ActualBase = strings.TrimSpace(actualBase)
+	result.RecordedBase = trimASCIIWhitespace(expectedBase)
+	result.ActualBase = trimASCIIWhitespace(actualBase)
 	if result.RecordedBase == "" || result.ActualBase == "" || result.RecordedBase == result.ActualBase {
 		return
 	}
@@ -336,8 +427,8 @@ func applyPRBaseMismatch(result *WorkPRResult, expectedBase string, actualBase s
 
 func resolveRepoBranchPolicy(repo RepoRef, runner CommandRunner) (ResolvedBranchPolicy, error) {
 	defaultBranch := "main"
-	if view, err := fetchRepoView(runner, repo); err == nil && view.DefaultBranchRef != nil && strings.TrimSpace(view.DefaultBranchRef.Name) != "" {
-		defaultBranch = strings.TrimSpace(view.DefaultBranchRef.Name)
+	if view, err := fetchRepoView(runner, repo); err == nil && view.DefaultBranchRef != nil && view.DefaultBranchRef.Name != "" {
+		defaultBranch = view.DefaultBranchRef.Name
 	} else if err != nil {
 		return ResolvedBranchPolicy{}, fmt.Errorf("resolve GitHub default branch: %w", err)
 	}
@@ -383,8 +474,11 @@ func loadLocalBranchPolicyConfig(repo RepoRef, runner CommandRunner) (*BranchPol
 		if err != nil {
 			return nil, err
 		}
-		if configuredRepo := strings.TrimSpace(cfg.Repo); configuredRepo != "" && configuredRepo != repo.FullName() {
-			continue
+		if configuredRepo := strings.TrimSpace(cfg.Repo); configuredRepo != "" {
+			parsed, err := ParseRepoRef(configuredRepo)
+			if err != nil || !sameRepoRef(parsed, repo) {
+				continue
+			}
 		}
 		if cfg.BranchPolicy != nil {
 			return cfg.BranchPolicy, nil
@@ -463,7 +557,7 @@ func StartWorkWithOptions(repo RepoRef, issueNumber int, options WorkStartOption
 	if runner == nil {
 		runner = ExecCommandRunner{}
 	}
-	if strings.TrimSpace(options.Branch) != "" && countWorkStartLegacyStrategies(options) > 0 {
+	if trimASCIIWhitespace(options.Branch) != "" && countWorkStartLegacyStrategies(options) > 0 {
 		return WorkStartResult{}, fmt.Errorf("--branch cannot be combined with --create, --current, or --adopt")
 	}
 	issue, err := fetchDevIssue(repo, issueNumber, runner)
@@ -553,14 +647,14 @@ func StartWorkWithOptions(repo RepoRef, issueNumber int, options WorkStartOption
 	if err != nil {
 		return WorkStartResult{}, err
 	}
-	pattern := strings.TrimSpace(base.FeatureBranchPattern)
+	pattern := trimASCIIWhitespace(base.FeatureBranchPattern)
 	if pattern == "" {
 		pattern = DefaultDevBranchPattern
 	}
 	if countWorkStartStrategies(options) > 1 {
 		return WorkStartResult{}, fmt.Errorf("choose only one of --create, --current, or --adopt")
 	}
-	suggested := strings.TrimSpace(base.WorkBranch)
+	suggested := trimASCIIWhitespace(base.WorkBranch)
 	if suggested == "" {
 		suggested = formatDevBranch(pattern, issue.Number, issue.Title)
 	}
@@ -584,8 +678,8 @@ func StartWorkWithOptions(repo RepoRef, issueNumber int, options WorkStartOption
 		TicketReadiness: &ticketReadiness,
 		nextStatusLabel: nextStatusLabel,
 	}
-	result.BranchSelection = strings.TrimSpace(options.Branch)
-	if base.WorkBranch == "" && base.StartMode == BranchStartModeExplicit && strings.TrimSpace(options.Branch) == "" && !options.Create && !options.Current && strings.TrimSpace(options.AdoptBranch) == "" {
+	result.BranchSelection = trimASCIIWhitespace(options.Branch)
+	if base.WorkBranch == "" && base.StartMode == BranchStartModeExplicit && trimASCIIWhitespace(options.Branch) == "" && !options.Create && !options.Current && trimASCIIWhitespace(options.AdoptBranch) == "" {
 		result.BranchStrategy = "selection-required"
 		result.SelectionRequired = true
 		result.NextStep = explicitBranchSelectionNextStep(repo.FullName(), issueNumber)
@@ -613,7 +707,7 @@ func StartWorkWithOptions(repo RepoRef, issueNumber int, options WorkStartOption
 	}
 
 	var start DevStartResult
-	branchSource := strings.TrimSpace(base.WorkBranchSource)
+	branchSource := trimASCIIWhitespace(base.WorkBranchSource)
 	statusLabels := append([]string{}, issue.Labels...)
 	lifecycleBody := issue.Body
 	validateFreshIssue := func(fresh devStartIssue) error {
@@ -668,9 +762,9 @@ func StartWorkWithOptions(repo RepoRef, issueNumber int, options WorkStartOption
 		result.BranchSource = "current"
 		branchSource = "current"
 	case "adopt":
-		branch := strings.TrimSpace(options.AdoptBranch)
+		branch := trimASCIIWhitespace(options.AdoptBranch)
 		if branch == "" {
-			branch = strings.TrimSpace(options.Branch)
+			branch = trimASCIIWhitespace(options.Branch)
 		}
 		if err := validateAdoptedWorkBranch(branch, base.BaseBranch, runner, true); err != nil {
 			return result, err
@@ -769,7 +863,7 @@ func countWorkStartLegacyStrategies(options WorkStartOptions) int {
 	if options.Current {
 		count++
 	}
-	if strings.TrimSpace(options.AdoptBranch) != "" {
+	if trimASCIIWhitespace(options.AdoptBranch) != "" {
 		count++
 	}
 	return count
@@ -780,7 +874,7 @@ func countWorkStartLegacyStrategies(options WorkStartOptions) int {
 // mutation, so a non-base checkout is only bound and a base/detached checkout
 // is safely created from the recorded remote base.
 func resolveWorkStartStrategy(options WorkStartOptions, base ticketStartBaseResolution, runner CommandRunner) (string, string, error) {
-	requested := strings.TrimSpace(options.Branch)
+	requested := trimASCIIWhitespace(options.Branch)
 	if requested != "" {
 		switch strings.ToLower(requested) {
 		case "auto":
@@ -788,7 +882,7 @@ func resolveWorkStartStrategy(options WorkStartOptions, base ticketStartBaseReso
 			if err != nil {
 				return "", "", err
 			}
-			if current != "" && current != strings.TrimSpace(base.BaseBranch) {
+			if current != "" && current != base.BaseBranch {
 				if err := validateAdoptedWorkBranch(current, base.BaseBranch, runner, false); err != nil {
 					return "", "", err
 				}
@@ -806,7 +900,7 @@ func resolveWorkStartStrategy(options WorkStartOptions, base ticketStartBaseReso
 	if options.Current {
 		return "current", "", nil
 	}
-	if strings.TrimSpace(options.AdoptBranch) != "" {
+	if trimASCIIWhitespace(options.AdoptBranch) != "" {
 		return "adopt", "", nil
 	}
 	if options.Create {
@@ -815,14 +909,14 @@ func resolveWorkStartStrategy(options WorkStartOptions, base ticketStartBaseReso
 	// A recorded work branch is authoritative for retries. Legacy configs
 	// retain their historical create/reuse behavior; new presets default to
 	// automatic selection.
-	if strings.TrimSpace(base.WorkBranch) != "" || base.StartMode == BranchStartModeLegacyCreate {
+	if trimASCIIWhitespace(base.WorkBranch) != "" || base.StartMode == BranchStartModeLegacyCreate {
 		return "create", "", nil
 	}
 	current, err := currentWorkBranchOptional(runner)
 	if err != nil {
 		return "", "", err
 	}
-	if current != "" && current != strings.TrimSpace(base.BaseBranch) {
+	if current != "" && current != base.BaseBranch {
 		if err := validateAdoptedWorkBranch(current, base.BaseBranch, runner, false); err != nil {
 			return "", "", err
 		}
@@ -836,13 +930,12 @@ func currentWorkBranchOptional(runner CommandRunner) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("read current work branch: %w", err)
 	}
-	return strings.TrimSpace(string(output)), nil
+	return trimGitLineOutput(output), nil
 }
 
 // issueNumberFromWorkBranch extracts the issue number from generated work
 // branch names such as issue-42-title or issue/42-title.
 func issueNumberFromWorkBranch(branch string) (int, bool) {
-	branch = strings.TrimSpace(branch)
 	var rest string
 	switch {
 	case strings.HasPrefix(branch, "issue/"):
@@ -877,7 +970,7 @@ func currentWorkBranch(runner CommandRunner) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("read current work branch: %w", err)
 	}
-	branch := strings.TrimSpace(string(output))
+	branch := trimGitLineOutput(output)
 	if branch == "" {
 		return "", fmt.Errorf("cannot adopt the current branch from a detached HEAD")
 	}
@@ -888,7 +981,7 @@ func validateAdoptedWorkBranch(branch string, base string, runner CommandRunner,
 	if err := validateGitBranchPushName(branch); err != nil {
 		return fmt.Errorf("invalid adopted work branch: %w", err)
 	}
-	if branch == strings.TrimSpace(base) {
+	if branch == base {
 		return fmt.Errorf("cannot use resolved base branch %q as a work branch", base)
 	}
 	if !requireExisting {
@@ -962,9 +1055,29 @@ func OpenWorkPRWithOptions(repo RepoRef, issueNumber int, options WorkPROptions,
 	if err != nil {
 		return WorkPRResult{}, err
 	}
-	base, err := resolveTicketPRBase(repo, issue, runner)
+	initialWorkBranch := recordedWorkBranchForPR(issue)
+	base, recordedBase, err := resolveTicketPRBaseDeferred(repo, issue, runner)
 	if err != nil {
 		return WorkPRResult{}, err
+	}
+	baseValidated := false
+	validateBase := func() error {
+		if !recordedBase || baseValidated {
+			return nil
+		}
+		if err := validateRecordedTicketPRBase(repo, issue, runner); err != nil {
+			return err
+		}
+		baseValidated = true
+		return nil
+	}
+	if recordedBase && !strings.EqualFold(strings.TrimSpace(issue.State), "closed") {
+		// An open issue cannot reconcile to a completed ticket, so reject an
+		// invalid historical base before reading or mutating PR state. Closed
+		// tickets defer this check until terminal reconciliation is ruled out.
+		if err := validateBase(); err != nil {
+			return WorkPRResult{}, err
+		}
 	}
 	status := displayStatus(deriveStatus(issue.Labels).managed)
 	targetStatus := "In review"
@@ -1014,6 +1127,10 @@ func OpenWorkPRWithOptions(repo RepoRef, issueNumber int, options WorkPROptions,
 		return result, err
 	}
 	applyDevPRBindingPolicy(&prStatus, issueNumber, devPRBindingPolicyFromIssue(issue, runner, repo))
+	if prStatus.LookupIncomplete {
+		result.Blockers = appendUniqueStrings(result.Blockers, "linked_pr_lookup_incomplete")
+		return result, fmt.Errorf("linked PR discovery for issue #%d was incomplete; confirm linked PR state and retry", issueNumber)
+	}
 	if prStatus.PRNumber != 0 {
 		if customTitle || customBody {
 			result.Warnings = appendUniqueStrings(result.Warnings, "existing_linked_pr_metadata_unchanged")
@@ -1042,6 +1159,12 @@ func OpenWorkPRWithOptions(repo RepoRef, issueNumber int, options WorkPROptions,
 				result.NextStatus = "Done"
 				result.Blockers = []string{}
 			} else {
+				if err := validateExistingWorkPRBranchIdentity(issue, prStatus, initialWorkBranch); err != nil {
+					return result, err
+				}
+				if err := validateBase(); err != nil {
+					return result, err
+				}
 				applyPRBaseMismatch(&result, base.BaseBranch, prStatus.Binding.BaseRef)
 			}
 			if result.BaseMismatch {
@@ -1088,7 +1211,15 @@ func OpenWorkPRWithOptions(repo RepoRef, issueNumber int, options WorkPROptions,
 			}
 			return result, nil
 		}
-		applyPRBaseMismatch(&result, base.BaseBranch, freshPR.Binding.BaseRef)
+		if err := validateExistingWorkPRBranchIdentity(freshIssue, freshPR, initialWorkBranch); err != nil {
+			return result, err
+		}
+		freshBase, err := resolveTicketPRBase(repo, freshIssue, runner)
+		if err != nil {
+			return result, err
+		}
+		result.RecordedBaseSource = freshBase.BaseSource
+		applyPRBaseMismatch(&result, freshBase.BaseBranch, freshPR.Binding.BaseRef)
 		if result.BaseMismatch {
 			result.NextStep = correctPRBaseNextStep(repo, result.PRNumber, result.RecordedBase)
 			return result, fmt.Errorf("existing PR base %q does not match recorded ticket base %q", result.ActualBase, result.RecordedBase)
@@ -1111,6 +1242,12 @@ func OpenWorkPRWithOptions(repo RepoRef, issueNumber int, options WorkPROptions,
 		result.Blockers = appendUniqueStrings(result.Blockers, workPRTerminalBlocker(terminalErr))
 		return result, terminalErr
 	}
+	if err := validateBase(); err != nil {
+		return result, err
+	}
+	if err := validateWorkPRPushRemote(repo, runner); err != nil {
+		return result, err
+	}
 	if err := validateRemoteBranchExists("origin", base.BaseBranch, runner); err != nil {
 		return result, err
 	}
@@ -1121,15 +1258,11 @@ func OpenWorkPRWithOptions(repo RepoRef, issueNumber int, options WorkPROptions,
 		}
 	}
 	if dryRun {
-		push, err := prepareWorkPRBranchPush(issue, issueNumber, base.BaseBranch, dryRun, runner)
+		push, err := prepareWorkPRBranchPush(repo, issue, issueNumber, base.BaseBranch, dryRun, runner)
+		applyWorkPRBranchPushResult(&result, push)
 		if err != nil {
 			return result, err
 		}
-		result.Branch = push.Branch
-		result.BranchPush = push.Status
-		result.PushRemote = push.Remote
-		result.LocalGit = push.LocalGit
-		result.Warnings = appendUniqueStrings(result.Warnings, push.Warnings...)
 		if push.Status == "planned" {
 			result.Blockers = appendMissingWorkBlocker(result.Blockers, "branch_push_required")
 		}
@@ -1137,16 +1270,155 @@ func OpenWorkPRWithOptions(repo RepoRef, issueNumber int, options WorkPROptions,
 		return result, nil
 	}
 
-	push, err := prepareWorkPRBranchPush(issue, issueNumber, base.BaseBranch, dryRun, runner)
+	validateFreshIssueEligibility := func(freshIssue devStartIssue, pr DevPRStatusResult) error {
+		if _, terminalErr := classifyWorkPRProviderPair(freshIssue, pr); terminalErr != nil {
+			result.Blockers = appendUniqueStrings(result.Blockers, workPRTerminalBlocker(terminalErr))
+			return terminalErr
+		}
+		if gate.declared {
+			if _, err := gate.move(workPRTransitionName(draft), freshIssue.Labels); err != nil {
+				result.Blockers = appendUniqueStrings(result.Blockers, workflowBlockerCode(err))
+				return err
+			}
+		}
+		return nil
+	}
+	prePushIssue, err := fetchDevIssue(repo, issueNumber, runner)
 	if err != nil {
 		return result, err
 	}
-	result.Branch = push.Branch
-	result.BranchPush = push.Status
-	result.PushRemote = push.Remote
-	result.LocalGit = push.LocalGit
-	result.Warnings = appendUniqueStrings(result.Warnings, push.Warnings...)
+	prePushWorkBranch := recordedWorkBranchForPR(prePushIssue)
+	if prePushWorkBranch != initialWorkBranch {
+		return result, fmt.Errorf("recorded work branch changed from %q to %q before branch publication; review the ticket and retry", initialWorkBranch, prePushWorkBranch)
+	}
+	if err := validateFreshIssueEligibility(prePushIssue, prStatus); err != nil {
+		return result, err
+	}
+	prePushBase, err := resolveTicketPRBase(repo, prePushIssue, runner)
+	if err != nil {
+		return result, err
+	}
+	if prePushBase.BaseBranch != base.BaseBranch {
+		currentOut, err := runner.Run("git", "branch", "--show-current")
+		if err != nil {
+			return result, fmt.Errorf("read current branch before PR create: %w", err)
+		}
+		currentBranch := trimGitLineOutput(currentOut)
+		if currentBranch == "" {
+			return result, fmt.Errorf("cannot create PR from detached HEAD; checkout the ticket branch, then run `gira ticket pr --apply`")
+		}
+		if currentBranch == base.BaseBranch || currentBranch == prePushBase.BaseBranch {
+			return result, fmt.Errorf("refusing to create ticket PR from resolved base branch %s; choose a work branch before opening the PR", currentBranch)
+		}
+		if err := validateRemoteBranchExists("origin", prePushBase.BaseBranch, runner); err != nil {
+			return result, err
+		}
+	}
+	push, err := prepareWorkPRBranchPush(repo, prePushIssue, issueNumber, prePushBase.BaseBranch, dryRun, runner, base.BaseBranch)
+	applyWorkPRBranchPushResult(&result, push)
+	if err != nil {
+		return result, err
+	}
 
+	preCreateIssue, err := fetchDevIssue(repo, issueNumber, runner)
+	if err != nil {
+		return result, err
+	}
+	if err := validateFreshIssueEligibility(preCreateIssue, prStatus); err != nil {
+		return result, err
+	}
+	preCreateBase, err := resolveTicketPRBase(repo, preCreateIssue, runner)
+	if err != nil {
+		return result, err
+	}
+	if push.Branch == base.BaseBranch || push.Branch == preCreateBase.BaseBranch {
+		return result, fmt.Errorf("refusing to create ticket PR from resolved base branch %s; choose a work branch before opening the PR", push.Branch)
+	}
+	if preCreateBase.BaseBranch != prePushBase.BaseBranch {
+		if err := validateRemoteBranchExists("origin", preCreateBase.BaseBranch, runner); err != nil {
+			return result, err
+		}
+	}
+	freshBranchOut, err := runner.Run("git", "branch", "--show-current")
+	if err != nil {
+		return result, fmt.Errorf("read current branch before PR create: %w", err)
+	}
+	currentBranch := trimGitLineOutput(freshBranchOut)
+	if currentBranch == "" {
+		return result, fmt.Errorf("cannot create PR from detached HEAD; checkout the ticket branch, then run `gira ticket pr --apply`")
+	}
+	if currentBranch != push.Branch {
+		return result, fmt.Errorf("refusing to create ticket PR: current branch %q does not match validated branch %q", currentBranch, push.Branch)
+	}
+	preCreatePR, err := DevPRStatus(repo, issueNumber, runner)
+	if err != nil {
+		return result, err
+	}
+	if preCreatePR.LookupIncomplete {
+		result.Blockers = appendUniqueStrings(result.Blockers, "linked_pr_lookup_incomplete")
+		return result, fmt.Errorf("linked PR discovery for issue #%d was incomplete; refusing to create a possibly duplicate PR", issueNumber)
+	}
+	if preCreatePR.PRNumber != 0 {
+		result.PRNumber = preCreatePR.PRNumber
+		result.PRURL = preCreatePR.PRURL
+		result.Blockers = appendUniqueStrings(result.Blockers, "linked_pr_exists")
+		return result, fmt.Errorf("linked PR #%d already exists for issue #%d; refusing to create a duplicate PR", preCreatePR.PRNumber, issueNumber)
+	}
+	// Linked-PR discovery can take time. Revalidate ticket eligibility, the
+	// recorded base, and the checkout branch after discovery so a stale dry-run
+	// or a concurrent provider change cannot produce an incorrect PR.
+	finalIssue, err := fetchDevIssue(repo, issueNumber, runner)
+
+	if err != nil {
+		return result, err
+	}
+	finalWorkBranch := recordedWorkBranchForPR(finalIssue)
+	if finalWorkBranch != prePushWorkBranch {
+		return result, fmt.Errorf("recorded work branch changed from %q to %q during PR discovery; review the ticket and retry", prePushWorkBranch, finalWorkBranch)
+	}
+	if finalWorkBranch != "" && push.Branch != finalWorkBranch {
+		return result, fmt.Errorf("refusing to create ticket PR from branch %q; ticket records work branch %q", push.Branch, finalWorkBranch)
+	}
+	if err := validateFreshIssueEligibility(finalIssue, preCreatePR); err != nil {
+		return result, err
+	}
+	finalBase, err := resolveTicketPRBase(repo, finalIssue, runner)
+	if err != nil {
+		return result, err
+	}
+	if push.Branch == base.BaseBranch || push.Branch == finalBase.BaseBranch {
+		return result, fmt.Errorf("refusing to create ticket PR from resolved base branch %s; choose a work branch before opening the PR", push.Branch)
+	}
+	if finalBase.BaseBranch != preCreateBase.BaseBranch {
+		if err := validateRemoteBranchExists("origin", finalBase.BaseBranch, runner); err != nil {
+			return result, err
+		}
+	}
+	finalBranchOut, err := runner.Run("git", "branch", "--show-current")
+	if err != nil {
+		return result, fmt.Errorf("read current branch before PR create: %w", err)
+	}
+	finalBranch := trimGitLineOutput(finalBranchOut)
+	if finalBranch == "" {
+		return result, fmt.Errorf("cannot create PR from detached HEAD; checkout the ticket branch, then run `gira ticket pr --apply`")
+	}
+	if finalBranch != push.Branch {
+		return result, fmt.Errorf("refusing to create ticket PR: current branch %q does not match validated branch %q", finalBranch, push.Branch)
+	}
+	finalHead, err := localBranchHeadSHA(push.Branch, runner)
+	if err != nil {
+		return result, err
+	}
+	if finalHead != push.Commit {
+		return result, fmt.Errorf("refusing to create ticket PR: local head changed after branch publication; review commits and retry")
+	}
+	finalRemoteHead, err := liveRemoteBranchHeadSHA("origin", push.Branch, runner)
+	if err != nil {
+		return result, err
+	}
+	if finalRemoteHead == "" || finalRemoteHead != push.Commit {
+		return result, fmt.Errorf("refusing to create ticket PR: remote branch %s/%s no longer matches validated commit after discovery; retry", "origin", push.Branch)
+	}
 	createTitle, createBody := "", ""
 	if customTitle {
 		createTitle = prTitle
@@ -1154,7 +1426,10 @@ func OpenWorkPRWithOptions(repo RepoRef, issueNumber int, options WorkPROptions,
 	if customBody {
 		createBody = prBody
 	}
-	opened, err := OpenDevPRWithCreateOptions(repo, issueNumber, DevPRCreateOptions{Draft: draft, Base: base.BaseBranch, Title: createTitle, Body: createBody}, runner)
+	createdBase := finalBase
+	result.RecordedBase = createdBase.BaseBranch
+	result.RecordedBaseSource = createdBase.BaseSource
+	opened, err := openDevPRForIssue(repo, issueNumber, finalIssue, DevPRCreateOptions{Draft: draft, Base: createdBase.BaseBranch, Head: push.Branch, Title: createTitle, Body: createBody}, runner)
 	if err != nil {
 		return result, err
 	}
@@ -1177,6 +1452,16 @@ func OpenWorkPRWithOptions(repo RepoRef, issueNumber int, options WorkPROptions,
 		result.Blockers = appendUniqueStrings(result.Blockers, workPRTerminalBlocker(err))
 		return result, err
 	}
+	if freshPR.PRNumber != opened.PRNumber {
+		return result, fmt.Errorf("created PR #%d but provider revalidation returned PR #%d; refusing to update issue status", opened.PRNumber, freshPR.PRNumber)
+	}
+	if freshPR.Binding.HeadRef != push.Branch || strings.TrimSpace(freshPR.HeadSHA) != strings.TrimSpace(push.Commit) {
+		return result, fmt.Errorf("refusing to update issue status: PR #%d head %q@%q does not match published branch %q@%q", freshPR.PRNumber, freshPR.Binding.HeadRef, strings.TrimSpace(freshPR.HeadSHA), push.Branch, strings.TrimSpace(push.Commit))
+	}
+	freshWorkBranch := recordedWorkBranchForPR(freshIssue)
+	if freshWorkBranch != finalWorkBranch {
+		return result, fmt.Errorf("recorded work branch changed from %q to %q after PR creation; refusing to update issue status", finalWorkBranch, freshWorkBranch)
+	}
 	terminal, terminalErr := classifyWorkPRProviderPair(freshIssue, freshPR)
 	if terminalErr != nil {
 		result.Blockers = appendUniqueStrings(result.Blockers, workPRTerminalBlocker(terminalErr))
@@ -1196,7 +1481,12 @@ func OpenWorkPRWithOptions(repo RepoRef, issueNumber int, options WorkPROptions,
 		}
 		return result, nil
 	}
-	applyPRBaseMismatch(&result, base.BaseBranch, freshPR.Binding.BaseRef)
+	freshBase, err := resolveTicketPRBase(repo, freshIssue, runner)
+	if err != nil {
+		return result, err
+	}
+	result.RecordedBaseSource = freshBase.BaseSource
+	applyPRBaseMismatch(&result, freshBase.BaseBranch, freshPR.Binding.BaseRef)
 	if result.BaseMismatch {
 		result.NextStep = correctPRBaseNextStep(repo, result.PRNumber, result.RecordedBase)
 		return result, fmt.Errorf("created PR base %q does not match recorded ticket base %q", result.ActualBase, result.RecordedBase)
@@ -1290,6 +1580,9 @@ func revalidateWorkPRProviderState(repo RepoRef, issueNumber int, knownPRNumber 
 		return devStartIssue{}, DevPRStatusResult{}, fmt.Errorf("revalidate linked PR before issue status mutation: %w", err)
 	}
 	applyDevPRBindingPolicy(&pr, issueNumber, devPRBindingPolicyFromIssue(issue, runner, repo))
+	if pr.LookupIncomplete {
+		return issue, pr, &workPRTerminalError{Code: "terminal_state_ambiguous", Detail: fmt.Sprintf("linked PR discovery was incomplete during final provider revalidation for issue #%d", issueNumber)}
+	}
 	if pr.PRNumber == 0 && knownPRNumber > 0 {
 		// A newly-created PR can be absent from the closing-reference search
 		// briefly. Read the exact provider object before failing closed rather
@@ -1304,6 +1597,36 @@ func revalidateWorkPRProviderState(repo RepoRef, issueNumber int, knownPRNumber 
 		return issue, pr, &workPRTerminalError{Code: "terminal_state_ambiguous", Detail: fmt.Sprintf("linked PR #%d was not available during final provider revalidation", issueNumber)}
 	}
 	return issue, pr, nil
+}
+
+func recordedWorkBranchForPR(issue devStartIssue) string {
+	return ParseTicketLifecycleState(issue.Body).WorkBranch
+}
+
+func validateExistingWorkPRBranchIdentity(issue devStartIssue, pr DevPRStatusResult, expectedWorkBranch string) error {
+	freshWorkBranch := recordedWorkBranchForPR(issue)
+	if freshWorkBranch != expectedWorkBranch {
+		return fmt.Errorf("recorded work branch changed from %q to %q; refusing to update issue status", expectedWorkBranch, freshWorkBranch)
+	}
+	if expectedWorkBranch == "" {
+		return nil
+	}
+	headRef := pr.Binding.HeadRef
+	if headRef == "" {
+		return fmt.Errorf("linked PR branch is unavailable; refusing to update issue status without recorded work branch %q match", expectedWorkBranch)
+	}
+	if headRef != expectedWorkBranch {
+		return fmt.Errorf("linked PR branch %q does not match recorded work branch %q; refusing to update issue status", headRef, expectedWorkBranch)
+	}
+	return nil
+}
+
+func applyWorkPRBranchPushResult(result *WorkPRResult, push workPRBranchPush) {
+	result.Branch = push.Branch
+	result.BranchPush = push.Status
+	result.PushRemote = push.Remote
+	result.LocalGit = push.LocalGit
+	result.Warnings = appendUniqueStrings(result.Warnings, push.Warnings...)
 }
 
 func GetWorkStatus(repo RepoRef, issueNumber int, runner CommandRunner) (WorkStatusResult, error) {
@@ -1466,7 +1789,7 @@ func shouldRetryWorkStatusMissingPR(issue devStartIssue, prStatus DevPRStatusRes
 func ticketStatusBranch(issue devStartIssue, pr DevPRStatusResult) *TicketStatusBranch {
 	state := ParseTicketLifecycleState(issue.Body)
 	suggestion := formatDevBranch(DefaultDevBranchPattern, issue.Number, issue.Title)
-	expected := strings.TrimSpace(state.WorkBranch)
+	expected := state.WorkBranch
 	bindingState := "bound"
 	if expected == "" {
 		expected = suggestion
@@ -1486,14 +1809,14 @@ func ticketStatusBranch(issue devStartIssue, pr DevPRStatusResult) *TicketStatus
 func ticketStatusBranchPolicy(issue devStartIssue, pr DevPRStatusResult) *TicketStatusBranchPolicy {
 	state := ParseTicketLifecycleState(issue.Body)
 	report := &TicketStatusBranchPolicy{
-		RecordedBase:       strings.TrimSpace(state.BaseBranch),
-		RecordedBaseSource: strings.TrimSpace(state.BaseSource),
-		PolicyMode:         strings.TrimSpace(state.BranchPolicyMode),
-		StartMode:          strings.TrimSpace(state.StartMode),
-		BranchStrategy:     strings.TrimSpace(state.BranchStrategy),
-		WorkBranch:         strings.TrimSpace(state.WorkBranch),
-		WorkBranchSource:   strings.TrimSpace(state.WorkBranchSource),
-		ActualPRBase:       strings.TrimSpace(pr.Binding.BaseRef),
+		RecordedBase:       state.BaseBranch,
+		RecordedBaseSource: trimASCIIWhitespace(state.BaseSource),
+		PolicyMode:         trimASCIIWhitespace(state.BranchPolicyMode),
+		StartMode:          trimASCIIWhitespace(state.StartMode),
+		BranchStrategy:     trimASCIIWhitespace(state.BranchStrategy),
+		WorkBranch:         state.WorkBranch,
+		WorkBranchSource:   trimASCIIWhitespace(state.WorkBranchSource),
+		ActualPRBase:       pr.Binding.BaseRef,
 		Diagnostics:        []string{},
 	}
 	if report.RecordedBase == "" {
@@ -1849,12 +2172,17 @@ type workPRBranchPush struct {
 	Remote   string
 	Status   string
 	LocalGit string
+	Commit   string
 	Warnings []string
 }
 
-func prepareWorkPRBranchPush(issue devStartIssue, issueNumber int, resolvedBase string, dryRun bool, runner CommandRunner) (workPRBranchPush, error) {
+func prepareWorkPRBranchPush(repo RepoRef, issue devStartIssue, issueNumber int, resolvedBase string, dryRun bool, runner CommandRunner, forbiddenBases ...string) (workPRBranchPush, error) {
+	pushTarget, err := resolveWorkPRPushTarget(repo, runner)
+	if err != nil {
+		return workPRBranchPush{}, err
+	}
 	state := ParseTicketLifecycleState(issue.Body)
-	expectedBranch := strings.TrimSpace(state.WorkBranch)
+	expectedBranch := state.WorkBranch
 	if expectedBranch == "" {
 		expectedBranch = formatDevBranch(DefaultDevBranchPattern, issue.Number, issue.Title)
 	}
@@ -1862,12 +2190,17 @@ func prepareWorkPRBranchPush(issue devStartIssue, issueNumber int, resolvedBase 
 	if err != nil {
 		return workPRBranchPush{}, fmt.Errorf("read current branch before PR create: %w", err)
 	}
-	currentBranch := strings.TrimSpace(string(currentOut))
+	currentBranch := trimGitLineOutput(currentOut)
 	if currentBranch == "" {
 		return workPRBranchPush{}, fmt.Errorf("cannot create PR from detached HEAD; checkout the ticket branch, then run `gira ticket pr --apply`")
 	}
-	if currentBranch == strings.TrimSpace(resolvedBase) {
-		return workPRBranchPush{}, fmt.Errorf("refusing to create ticket PR from resolved base branch %s; choose a work branch before opening the PR", currentBranch)
+	for _, forbidden := range append([]string{resolvedBase}, forbiddenBases...) {
+		if currentBranch == forbidden {
+			return workPRBranchPush{}, fmt.Errorf("refusing to create ticket PR from resolved base branch %s; choose a work branch before opening the PR", currentBranch)
+		}
+	}
+	if recordedWorkBranch := state.WorkBranch; recordedWorkBranch != "" && currentBranch != recordedWorkBranch {
+		return workPRBranchPush{}, fmt.Errorf("current branch %q does not match recorded work branch %q", currentBranch, recordedWorkBranch)
 	}
 	const remote = "origin"
 	if err := validateGitPushTarget(remote, currentBranch); err != nil {
@@ -1877,20 +2210,611 @@ func prepareWorkPRBranchPush(issue devStartIssue, issueNumber int, resolvedBase 
 	if currentBranch != expectedBranch && !strings.HasPrefix(currentBranch, fmt.Sprintf("issue-%d-", issueNumber)) {
 		warnings = append(warnings, "branch_name_differs_from_suggestion")
 	}
-	localGit := fmt.Sprintf("git push -u %s <validated-ticket-branch>", remote)
+	localGit := fmt.Sprintf("git push --no-follow-tags %s <validated-commit>:refs/heads/<validated-ticket-branch>", remote)
+	verifyCurrentBranch := func() error {
+		out, err := runner.Run("git", "branch", "--show-current")
+		if err != nil {
+			return fmt.Errorf("read current branch before PR create: %w", err)
+		}
+		if branchNow := trimGitLineOutput(out); branchNow != currentBranch {
+			return fmt.Errorf("refusing to create ticket PR: current branch %q does not match validated branch %q", branchNow, currentBranch)
+		}
+		return nil
+	}
+	trackingRef, err := workPRRemoteTrackingRef(remote, currentBranch, runner)
+	if err != nil {
+		return workPRBranchPush{}, err
+	}
+	if symbolic, err := workPRTrackingRefIsSymbolic(trackingRef, runner); err != nil {
+		return workPRBranchPush{}, err
+	} else if symbolic {
+		return workPRBranchPush{}, fmt.Errorf("remote-tracking ref %s is symbolic; refusing to modify it", trackingRef)
+	}
+	expectedUpstream := strings.TrimPrefix(trackingRef, "refs/remotes/")
+	expectedTrackingOld := ""
+	trackingOldKnown := false
+	localHead := ""
 	if upstreamOut, err := runner.Run("git", "rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}"); err == nil {
-		upstream := strings.TrimSpace(string(upstreamOut))
-		if upstream == remote+"/"+currentBranch {
-			return workPRBranchPush{Branch: currentBranch, Remote: remote, Status: "skipped", LocalGit: localGit, Warnings: warnings}, nil
+		upstream := trimGitLineOutput(upstreamOut)
+		if upstream == expectedUpstream {
+			trackingSHA, trackingErr := localUpstreamTrackingSHA(runner)
+			if trackingErr != nil {
+				return workPRBranchPush{}, trackingErr
+			}
+			ahead, behind, divergenceErr := workBranchDivergenceFromUpstream(runner)
+			if divergenceErr != nil {
+				return workPRBranchPush{}, divergenceErr
+			}
+			liveSHA, liveErr := liveRemoteBranchHeadSHA(remote, currentBranch, runner)
+			if liveErr != nil {
+				return workPRBranchPush{}, liveErr
+			}
+			if liveSHA != "" {
+				var headErr error
+				localHead, headErr = localBranchHeadSHA(currentBranch, runner)
+				if headErr != nil {
+					return workPRBranchPush{}, headErr
+				}
+				if liveSHA == localHead {
+					skipped := workPRBranchPush{Branch: currentBranch, Remote: remote, Status: "skipped", LocalGit: localGit, Commit: localHead, Warnings: warnings}
+					if trackingSHA != liveSHA && !dryRun {
+						if err := reconcileWorkPRTrackingRef(trackingRef, localHead, trackingSHA, runner); err != nil {
+							return skipped, fmt.Errorf("reconcile remote-tracking ref after ticket branch publication: %w", err)
+						}
+					}
+					if err := verifyCurrentBranch(); err != nil {
+						return workPRBranchPush{}, err
+					}
+					return skipped, nil
+				}
+			}
+			if behind > 0 {
+				return workPRBranchPush{}, fmt.Errorf("local branch %s is behind upstream %s; update it before creating a PR", currentBranch, upstream)
+			}
+			if liveSHA != "" {
+				if liveSHA != trackingSHA {
+					return workPRBranchPush{}, fmt.Errorf("remote branch %s/%s does not match local tracking ref; fetch and reconcile before creating a PR", remote, currentBranch)
+				}
+				if ahead == 0 {
+					return workPRBranchPush{}, fmt.Errorf("local branch %s does not match live remote %s/%s; fetch and reconcile before creating a PR", currentBranch, remote, currentBranch)
+				}
+			}
+			expectedTrackingOld = trackingSHA
+			trackingOldKnown = true
 		}
 	}
+	if localHead == "" {
+		var headErr error
+		localHead, headErr = localBranchHeadSHA(currentBranch, runner)
+		if headErr != nil {
+			return workPRBranchPush{}, headErr
+		}
+	}
+	if !trackingOldKnown {
+		currentTracking, trackingExists, trackingErr := workPRTrackingRefSHA(trackingRef, runner)
+		if trackingErr != nil {
+			return workPRBranchPush{}, trackingErr
+		}
+		if trackingExists {
+			expectedTrackingOld = currentTracking
+		} else {
+			expectedTrackingOld = workPRZeroOID(localHead)
+		}
+	}
+	if err := verifyCurrentBranch(); err != nil {
+		return workPRBranchPush{}, err
+	}
 	if dryRun {
-		return workPRBranchPush{Branch: currentBranch, Remote: remote, Status: "planned", LocalGit: localGit, Warnings: warnings}, nil
+		return workPRBranchPush{Branch: currentBranch, Remote: remote, Status: "planned", LocalGit: localGit, Commit: localHead, Warnings: warnings}, nil
 	}
-	if _, err := runner.Run("git", "push", "-u", remote, currentBranch); err != nil {
-		return workPRBranchPush{Branch: currentBranch, Remote: remote, Status: "failed", LocalGit: localGit, Warnings: warnings}, fmt.Errorf("push ticket branch before PR create failed; inspect local git output and credentials outside Gira logs")
+	latestPushTarget, err := resolveWorkPRPushTarget(repo, runner)
+	if err != nil {
+		return workPRBranchPush{}, err
 	}
-	return workPRBranchPush{Branch: currentBranch, Remote: remote, Status: "applied", LocalGit: localGit, Warnings: warnings}, nil
+	if !sameWorkPRPushTarget(pushTarget, latestPushTarget) {
+		return workPRBranchPush{}, fmt.Errorf("local repository origin or push URL changed after validation; refusing to push ticket branch")
+	}
+	branchRef := "refs/heads/" + currentBranch
+	// Push the validated raw URLs directly rather than the named remote so a
+	// concurrent remote/pushurl configuration edit cannot redirect publication.
+	// Git therefore reports the destination URL, not "origin", as the remote
+	// argument to pre-push hooks; hooks keyed on the literal remote name need to
+	// accept the resolved URL as well.
+	pushedURLs := 0
+	for _, pushURL := range pushTarget.rawPushURLs {
+		if _, err := runner.Run("git", "push", "--no-follow-tags", pushURL, localHead+":"+branchRef); err != nil {
+			status := "failed"
+			if pushedURLs > 0 {
+				status = "applied"
+			}
+			return workPRBranchPush{Branch: currentBranch, Remote: remote, Status: status, LocalGit: localGit, Commit: localHead, Warnings: warnings}, fmt.Errorf("push ticket branch before PR create failed; inspect local git output and credentials outside Gira logs")
+		}
+		pushedURLs++
+	}
+	published := workPRBranchPush{Branch: currentBranch, Remote: remote, Status: "applied", LocalGit: localGit, Commit: localHead, Warnings: warnings}
+	pushedHead, err := localBranchHeadSHA(currentBranch, runner)
+	if err != nil {
+		return published, err
+	}
+	if pushedHead != localHead {
+		return published, fmt.Errorf("local branch %s changed during publication; inspect commits and retry", currentBranch)
+	}
+	if err := reconcileWorkPRTrackingRef(trackingRef, localHead, expectedTrackingOld, runner); err != nil {
+		return published, fmt.Errorf("reconcile remote-tracking ref after ticket branch publication: %w", err)
+	}
+	if _, err := runner.Run("git", "config", "--replace-all", "branch."+currentBranch+".remote", remote); err != nil {
+		return published, fmt.Errorf("configure upstream remote after ticket branch publication: %w", err)
+	}
+	if _, err := runner.Run("git", "config", "--replace-all", "branch."+currentBranch+".merge", branchRef); err != nil {
+		return published, fmt.Errorf("configure upstream merge after ticket branch publication: %w", err)
+	}
+	return published, nil
+}
+
+type workPRFetchRefspec struct {
+	source      string
+	destination string
+}
+
+func workPRRemoteTrackingRef(remote string, branch string, runner CommandRunner) (string, error) {
+	output, err := runner.Run("git", "config", "--get-all", "remote."+remote+".fetch")
+	if err != nil {
+		if code, ok := gitCommandExitStatus(err); ok && code == 1 {
+			return "", fmt.Errorf("origin fetch refspec is not configured; cannot map branch %s to a remote-tracking ref", branch)
+		}
+		return "", fmt.Errorf("inspect remote fetch configuration before PR create: %w", err)
+	}
+	branchRef := "refs/heads/" + branch
+	negative := []string{}
+	positive := []workPRFetchRefspec{}
+	for _, rawLine := range strings.Split(strings.ReplaceAll(string(output), "\r\n", "\n"), "\n") {
+		spec := trimASCIIWhitespace(rawLine)
+		if spec == "" {
+			continue
+		}
+		if strings.HasPrefix(spec, "^") {
+			if pattern := trimASCIIWhitespace(strings.TrimPrefix(spec, "^")); pattern != "" {
+				negative = append(negative, pattern)
+			}
+			continue
+		}
+		spec = strings.TrimPrefix(spec, "+")
+		sourceRef, destinationRef, ok := strings.Cut(spec, ":")
+		if !ok || sourceRef == "" || destinationRef == "" {
+			continue
+		}
+		positive = append(positive, workPRFetchRefspec{source: sourceRef, destination: destinationRef})
+	}
+	for _, pattern := range negative {
+		if _, _, matched := matchWorkPRRefspecPattern(pattern, branchRef); matched {
+			return "", fmt.Errorf("origin fetch refspec excludes branch %s; cannot map it to a remote-tracking ref", branch)
+		}
+	}
+	for _, spec := range positive {
+		captured, wildcard, matched := matchWorkPRRefspecPattern(spec.source, branchRef)
+		if !matched {
+			continue
+		}
+		destination, ok := expandWorkPRRefspecDestination(spec.destination, captured, wildcard)
+		if !ok || !workPRSupportedTrackingRef(destination, remote) {
+			return "", fmt.Errorf("origin fetch refspec maps branch %s to unsupported destination %q; expected refs/remotes/%s/...", branch, destination, remote)
+		}
+		return destination, nil
+	}
+	return "", fmt.Errorf("origin fetch refspec does not map branch %s to a remote-tracking ref", branch)
+}
+
+func matchWorkPRRefspecPattern(pattern string, ref string) (string, bool, bool) {
+	wildcard := strings.Index(pattern, "*")
+	if wildcard < 0 {
+		return "", false, pattern == ref
+	}
+	if strings.Contains(pattern[wildcard+1:], "*") {
+		return "", false, false
+	}
+	prefix := pattern[:wildcard]
+	suffix := pattern[wildcard+1:]
+	if !strings.HasPrefix(ref, prefix) || !strings.HasSuffix(ref, suffix) || len(ref) < len(prefix)+len(suffix) {
+		return "", false, false
+	}
+	return ref[len(prefix) : len(ref)-len(suffix)], true, true
+}
+
+func expandWorkPRRefspecDestination(destination string, captured string, wildcard bool) (string, bool) {
+	if !wildcard {
+		if strings.Contains(destination, "*") {
+			return "", false
+		}
+		return destination, true
+	}
+	if strings.Count(destination, "*") != 1 {
+		return "", false
+	}
+	return strings.Replace(destination, "*", captured, 1), true
+}
+
+func workPRSupportedTrackingRef(ref string, remote string) bool {
+	prefix := "refs/remotes/" + remote + "/"
+	if !strings.HasPrefix(ref, prefix) || len(ref) == len(prefix) {
+		return false
+	}
+	tail := strings.TrimPrefix(ref, prefix)
+	if tail == "" || strings.HasPrefix(tail, "/") || strings.HasSuffix(tail, "/") || strings.HasSuffix(tail, ".") || strings.Contains(tail, "..") || strings.Contains(tail, "//") || strings.Contains(tail, "@{") || strings.ContainsAny(tail, " ~^:?*[\\") {
+		return false
+	}
+	return true
+}
+
+func workPRTrackingRefIsSymbolic(ref string, runner CommandRunner) (bool, error) {
+	_, err := runner.Run("git", "symbolic-ref", "--quiet", ref)
+	if err == nil {
+		return true, nil
+	}
+	if code, ok := gitCommandExitStatus(err); ok && code == 1 {
+		return false, nil
+	}
+	return false, fmt.Errorf("inspect remote-tracking ref %s: %w", ref, err)
+}
+
+func workPRTrackingRefSHA(ref string, runner CommandRunner) (string, bool, error) {
+	symbolic, err := workPRTrackingRefIsSymbolic(ref, runner)
+	if err != nil {
+		return "", false, err
+	}
+	if symbolic {
+		return "", false, fmt.Errorf("remote-tracking ref %s is symbolic; refusing to modify it", ref)
+	}
+	output, err := runner.Run("git", "rev-parse", "--verify", "--quiet", ref)
+	if err != nil {
+		if code, ok := gitCommandExitStatus(err); ok && code == 1 {
+			return "", false, nil
+		}
+		return "", false, fmt.Errorf("inspect remote-tracking ref %s: %w", ref, err)
+	}
+	sha := strings.TrimSpace(string(output))
+	if sha == "" {
+		return "", false, nil
+	}
+	return sha, true, nil
+}
+
+func workPRZeroOID(reference string) string {
+	length := 40
+	if len(strings.TrimSpace(reference)) == 64 {
+		length = 64
+	}
+	return strings.Repeat("0", length)
+}
+
+func reconcileWorkPRTrackingRef(ref string, newSHA string, expectedOld string, runner CommandRunner) error {
+	symbolic, err := workPRTrackingRefIsSymbolic(ref, runner)
+	if err != nil {
+		return err
+	}
+	if symbolic {
+		return fmt.Errorf("remote-tracking ref %s is symbolic; refusing to update through a symbolic ref", ref)
+	}
+	if _, err := runner.Run("git", "update-ref", "--no-deref", ref, newSHA, expectedOld); err != nil {
+		current, exists, readErr := workPRTrackingRefSHA(ref, runner)
+		if readErr == nil && exists && current == newSHA {
+			return nil
+		}
+		return err
+	}
+	return nil
+}
+
+func workBranchDivergenceFromUpstream(runner CommandRunner) (int, int, error) {
+	out, err := runner.Run("git", "rev-list", "--left-right", "--count", "HEAD...@{u}")
+	if err != nil {
+		return 0, 0, fmt.Errorf("verify local branch publication before PR create: %w", err)
+	}
+	fields := strings.Fields(string(out))
+	if len(fields) != 2 {
+		return 0, 0, fmt.Errorf("verify local branch publication before PR create: unexpected git rev-list output")
+	}
+	ahead, aheadErr := strconv.Atoi(fields[0])
+	behind, behindErr := strconv.Atoi(fields[1])
+	if aheadErr != nil || behindErr != nil || ahead < 0 || behind < 0 {
+		return 0, 0, fmt.Errorf("verify local branch publication before PR create: unexpected git rev-list output")
+	}
+	return ahead, behind, nil
+}
+
+func exactRemoteBranchHeadFromLSRemote(output []byte, branch string) (string, bool) {
+	wantRef := "refs/heads/" + branch
+	for _, rawLine := range strings.Split(string(output), "\n") {
+		line := strings.TrimSuffix(rawLine, "\r")
+		sha, ref, ok := strings.Cut(line, "\t")
+		if !ok || sha == "" || ref != wantRef {
+			continue
+		}
+		return sha, true
+	}
+	return "", false
+}
+
+func liveRemoteBranchHeadSHA(remote string, branch string, runner CommandRunner) (string, error) {
+	if err := validateGitBranchPushName(branch); err != nil {
+		return "", fmt.Errorf("verify live remote branch before PR create: %w", err)
+	}
+	out, err := runner.Run("git", "ls-remote", "--exit-code", "--heads", remote, "refs/heads/"+branch)
+	if err != nil {
+		if isGitRemoteBranchAbsentError(err) {
+			return "", nil
+		}
+		return "", fmt.Errorf("verify live remote branch before PR create: %w", err)
+	}
+	if sha, ok := exactRemoteBranchHeadFromLSRemote(out, branch); ok {
+		return sha, nil
+	}
+	if strings.TrimSpace(string(out)) == "" {
+		return "", nil
+	}
+	return "", fmt.Errorf("verify live remote branch before PR create: remote lookup did not return exact ref refs/heads/%s", branch)
+}
+
+func gitCommandExitStatus(err error) (int, bool) {
+	if err == nil {
+		return 0, false
+	}
+	var exitErr *exec.ExitError
+	if errors.As(err, &exitErr) {
+		return exitErr.ExitCode(), true
+	}
+	text := strings.TrimSpace(err.Error())
+	const prefix = "exit status "
+	if !strings.HasPrefix(text, prefix) {
+		return 0, false
+	}
+	code, convErr := strconv.Atoi(strings.TrimSpace(strings.TrimPrefix(text, prefix)))
+	if convErr != nil {
+		return 0, false
+	}
+	return code, true
+}
+
+func isGitRemoteBranchAbsentError(err error) bool {
+	code, ok := gitCommandExitStatus(err)
+	return ok && code == 2
+}
+
+func localBranchHeadSHA(branch string, runner CommandRunner) (string, error) {
+	if err := validateGitBranchPushName(branch); err != nil {
+		return "", fmt.Errorf("verify local branch head before PR create: %w", err)
+	}
+	out, err := runner.Run("git", "rev-parse", "--verify", "refs/heads/"+branch)
+	if err != nil {
+		return "", fmt.Errorf("verify local branch head before PR create: %w", err)
+	}
+	sha := strings.TrimSpace(string(out))
+	if sha == "" {
+		return "", fmt.Errorf("verify local branch head before PR create: empty head commit")
+	}
+	return sha, nil
+}
+
+func localUpstreamTrackingSHA(runner CommandRunner) (string, error) {
+	out, err := runner.Run("git", "rev-parse", "@{u}")
+	if err != nil {
+		return "", fmt.Errorf("verify local upstream tracking ref before PR create: %w", err)
+	}
+	sha := strings.TrimSpace(string(out))
+	if sha == "" {
+		return "", fmt.Errorf("verify local upstream tracking ref before PR create: empty tracking commit")
+	}
+	return sha, nil
+}
+
+type workPRPushTarget struct {
+	fetchURL           string
+	rawPushURLs        []string
+	pushURLs           []string
+	positionalPushURLs []string
+}
+
+const workPRURLRewriteRulesQuery = `^url\..*\.(insteadof|pushinsteadof)$`
+
+type workPRURLRewriteRule struct {
+	base   string
+	prefix string
+}
+
+func validateWorkPRPushRemote(repo RepoRef, runner CommandRunner) error {
+	_, err := resolveWorkPRPushTarget(repo, runner)
+	return err
+}
+
+func resolveWorkPRPushTarget(repo RepoRef, runner CommandRunner) (workPRPushTarget, error) {
+	output, err := runner.Run("git", "remote", "get-url", "origin")
+	if err != nil {
+		return workPRPushTarget{}, fmt.Errorf("verify local repository origin before pushing ticket branch: %w", err)
+	}
+	fetchURL := strings.TrimSpace(string(output))
+	origin, err := ParseGitHubRemoteRepo(fetchURL)
+	if err != nil {
+		return workPRPushTarget{}, fmt.Errorf("verify local repository origin before pushing ticket branch: origin must be a GitHub repository URL")
+	}
+	if !sameRepoRef(origin, repo) {
+		return workPRPushTarget{}, fmt.Errorf("cannot push ticket branch from local origin %q to target repo %q", origin.FullName(), repo.FullName())
+	}
+	pushOutput, err := runner.Run("git", "remote", "get-url", "--push", "--all", "origin")
+	if err != nil {
+		return workPRPushTarget{}, fmt.Errorf("verify local repository push URL before pushing ticket branch: %w", err)
+	}
+	pushURLs := parseRemoteURLList(pushOutput)
+	if len(pushURLs) == 0 {
+		return workPRPushTarget{}, fmt.Errorf("verify local repository push URL before pushing ticket branch: origin has no push URL")
+	}
+	for _, pushURL := range pushURLs {
+		pushRepo, err := ParseGitHubRemoteRepo(pushURL)
+		if err != nil {
+			return workPRPushTarget{}, fmt.Errorf("verify local repository push URL before pushing ticket branch: origin push URL must be a GitHub repository URL")
+		}
+		if !sameRepoRef(pushRepo, repo) {
+			return workPRPushTarget{}, fmt.Errorf("cannot push ticket branch from local origin push URL %q to target repo %q", pushRepo.FullName(), repo.FullName())
+		}
+	}
+	rawPushURLs, err := rawWorkPRPushURLs(runner)
+	if err != nil {
+		return workPRPushTarget{}, err
+	}
+	if len(rawPushURLs) != len(pushURLs) {
+		return workPRPushTarget{}, fmt.Errorf("verify local repository push URL before pushing ticket branch: configured push URL count does not match resolved push URLs")
+	}
+	remoteNames, err := configuredWorkPRRemoteNames(runner)
+	if err != nil {
+		return workPRPushTarget{}, err
+	}
+	for _, rawPushURL := range rawPushURLs {
+		if strings.HasPrefix(rawPushURL, "-") {
+			return workPRPushTarget{}, fmt.Errorf("verify local repository push URL before pushing ticket branch: push destination must not start with '-'")
+		}
+		for _, remoteName := range remoteNames {
+			if rawPushURL == remoteName {
+				return workPRPushTarget{}, fmt.Errorf("verify local repository push URL before pushing ticket branch: push destination %q matches configured remote name; refusing ambiguous positional push", rawPushURL)
+			}
+		}
+	}
+	pushRules, otherRules, err := loadWorkPRURLRewriteRules(runner)
+	if err != nil {
+		return workPRPushTarget{}, err
+	}
+	positionalPushURLs := make([]string, 0, len(rawPushURLs))
+	for _, rawPushURL := range rawPushURLs {
+		effectiveURL := resolveWorkPRPositionalPushURL(rawPushURL, pushRules, otherRules)
+		effectiveRepo, err := ParseGitHubRemoteRepo(effectiveURL)
+		if err != nil {
+			return workPRPushTarget{}, fmt.Errorf("verify local repository push URL before pushing ticket branch: effective push destination must be a GitHub repository URL")
+		}
+		if !sameRepoRef(effectiveRepo, repo) {
+			return workPRPushTarget{}, fmt.Errorf("cannot push ticket branch from effective push URL %q to target repo %q", effectiveRepo.FullName(), repo.FullName())
+		}
+		positionalPushURLs = append(positionalPushURLs, effectiveURL)
+	}
+	return workPRPushTarget{fetchURL: fetchURL, rawPushURLs: rawPushURLs, pushURLs: pushURLs, positionalPushURLs: positionalPushURLs}, nil
+}
+
+func configuredWorkPRRemoteNames(runner CommandRunner) ([]string, error) {
+	output, err := runner.Run("git", "remote")
+	if err != nil {
+		return nil, fmt.Errorf("verify local repository push URL before pushing ticket branch: list configured remotes: %w", err)
+	}
+	names := []string{}
+	for _, line := range strings.Split(strings.ReplaceAll(string(output), "\r\n", "\n"), "\n") {
+		if name := strings.TrimSpace(line); name != "" {
+			names = append(names, name)
+		}
+	}
+	return names, nil
+}
+
+func rawWorkPRPushURLs(runner CommandRunner) ([]string, error) {
+	pushOutput, err := runner.Run("git", "config", "--get-all", "remote.origin.pushurl")
+	if err == nil {
+		if rawURLs := parseRemoteURLList(pushOutput); len(rawURLs) > 0 {
+			return rawURLs, nil
+		}
+	} else if code, ok := gitCommandExitStatus(err); !ok || code != 1 {
+		return nil, fmt.Errorf("verify local repository push URL before pushing ticket branch: %w", err)
+	}
+	urlOutput, err := runner.Run("git", "config", "--get-all", "remote.origin.url")
+	if err != nil {
+		return nil, fmt.Errorf("verify local repository origin before pushing ticket branch: %w", err)
+	}
+	rawURLs := parseRemoteURLList(urlOutput)
+	if len(rawURLs) == 0 {
+		return nil, fmt.Errorf("verify local repository origin before pushing ticket branch: origin has no configured URL")
+	}
+	return rawURLs, nil
+}
+
+func loadWorkPRURLRewriteRules(runner CommandRunner) ([]workPRURLRewriteRule, []workPRURLRewriteRule, error) {
+	output, err := runner.Run("git", "config", "--get-regexp", workPRURLRewriteRulesQuery)
+	if err != nil {
+		if code, ok := gitCommandExitStatus(err); ok && code == 1 {
+			return nil, nil, nil
+		}
+		return nil, nil, fmt.Errorf("verify local repository push URL before pushing ticket branch: inspect Git URL rewrite configuration: %w", err)
+	}
+	pushRules := []workPRURLRewriteRule{}
+	otherRules := []workPRURLRewriteRule{}
+	for _, rawLine := range strings.Split(strings.ReplaceAll(string(output), "\r\n", "\n"), "\n") {
+		line := strings.TrimRight(rawLine, "\r")
+		if strings.TrimSpace(line) == "" {
+			continue
+		}
+		separator := strings.IndexAny(line, " \t")
+		if separator < 0 {
+			continue
+		}
+		key := line[:separator]
+		value := strings.TrimLeft(line[separator+1:], " \t")
+		if !strings.HasPrefix(key, "url.") || value == "" {
+			continue
+		}
+		rest := key[len("url."):]
+		switch {
+		case strings.HasSuffix(rest, ".pushinsteadof"):
+			base := rest[:len(rest)-len(".pushinsteadof")]
+			if base != "" {
+				pushRules = append(pushRules, workPRURLRewriteRule{base: base, prefix: value})
+			}
+		case strings.HasSuffix(rest, ".insteadof"):
+			base := rest[:len(rest)-len(".insteadof")]
+			if base != "" {
+				otherRules = append(otherRules, workPRURLRewriteRule{base: base, prefix: value})
+			}
+		}
+	}
+	return pushRules, otherRules, nil
+}
+
+func resolveWorkPRPositionalPushURL(rawURL string, pushRules []workPRURLRewriteRule, otherRules []workPRURLRewriteRule) string {
+	if base, prefix, ok := longestWorkPRURLRewriteRule(rawURL, pushRules); ok {
+		return base + strings.TrimPrefix(rawURL, prefix)
+	}
+	if base, prefix, ok := longestWorkPRURLRewriteRule(rawURL, otherRules); ok {
+		return base + strings.TrimPrefix(rawURL, prefix)
+	}
+	return rawURL
+}
+
+func longestWorkPRURLRewriteRule(rawURL string, rules []workPRURLRewriteRule) (string, string, bool) {
+	bestBase := ""
+	bestPrefix := ""
+	for _, rule := range rules {
+		if rule.prefix == "" || !strings.HasPrefix(rawURL, rule.prefix) {
+			continue
+		}
+		if len(rule.prefix) > len(bestPrefix) {
+			bestBase = rule.base
+			bestPrefix = rule.prefix
+		}
+	}
+	return bestBase, bestPrefix, bestPrefix != ""
+}
+
+func sameWorkPRPushTarget(a workPRPushTarget, b workPRPushTarget) bool {
+	if a.fetchURL != b.fetchURL || len(a.pushURLs) != len(b.pushURLs) || len(a.rawPushURLs) != len(b.rawPushURLs) || len(a.positionalPushURLs) != len(b.positionalPushURLs) {
+		return false
+	}
+	for i := range a.pushURLs {
+		if a.pushURLs[i] != b.pushURLs[i] || a.rawPushURLs[i] != b.rawPushURLs[i] || a.positionalPushURLs[i] != b.positionalPushURLs[i] {
+			return false
+		}
+	}
+	return true
+}
+
+func parseRemoteURLList(output []byte) []string {
+	var urls []string
+	for _, line := range strings.Split(strings.ReplaceAll(string(output), "\r\n", "\n"), "\n") {
+		if value := strings.TrimSpace(line); value != "" {
+			urls = append(urls, value)
+		}
+	}
+	return urls
 }
 
 func validateGitPushTarget(remote string, branch string) error {
@@ -1919,7 +2843,7 @@ func validateGitRemoteName(remote string) error {
 }
 
 func validateGitBranchPushName(branch string) error {
-	if strings.TrimSpace(branch) != branch || branch == "" {
+	if branch == "" {
 		return fmt.Errorf("invalid git push branch: expected a local ticket branch")
 	}
 	if strings.HasPrefix(branch, "-") {
@@ -1932,11 +2856,11 @@ func validateGitBranchPushName(branch string) error {
 		strings.Contains(branch, "//") ||
 		strings.HasPrefix(branch, "/") ||
 		strings.HasSuffix(branch, "/") ||
-		strings.HasSuffix(branch, ".lock") {
+		strings.HasSuffix(branch, ".") {
 		return fmt.Errorf("invalid git push branch: expected a plain local branch name")
 	}
 	for _, part := range strings.Split(branch, "/") {
-		if part == "" || part == "." || strings.HasSuffix(part, ".") {
+		if part == "" || strings.HasPrefix(part, ".") || strings.HasSuffix(part, ".lock") {
 			return fmt.Errorf("invalid git push branch: expected a plain local branch name")
 		}
 	}

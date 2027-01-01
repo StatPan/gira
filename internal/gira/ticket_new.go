@@ -113,7 +113,7 @@ func BuildTicketNewReport(input TicketNewInput, runner CommandRunner) (TicketNew
 		Title:           input.Title,
 		DryRun:          input.DryRun,
 		Start:           input.Start,
-		Branch:          strings.TrimSpace(input.Branch),
+		Branch:          trimASCIIWhitespace(input.Branch),
 		Type:            ticketType,
 		Priority:        priority,
 		Parent:          input.Parent,
@@ -149,7 +149,7 @@ func BuildTicketNewReport(input TicketNewInput, runner CommandRunner) (TicketNew
 		policy = resolved
 	}
 	if input.Start {
-		if policy.StartMode == BranchStartModeExplicit && strings.TrimSpace(input.Branch) == "" {
+		if policy.StartMode == BranchStartModeExplicit && trimASCIIWhitespace(input.Branch) == "" {
 			report.NextStep = "create the ticket with `gira ticket new --apply`, then preview `gira ticket start <ticket> --branch auto --dry-run` (or choose new, current, or NAME)"
 			if !input.DryRun {
 				return report, fmt.Errorf("--start is not available when branch_policy.start_mode is explicit; create the ticket first, then choose a ticket start branch strategy")
@@ -218,8 +218,8 @@ func preflightTicketNewStartWorktree(runner CommandRunner) error {
 }
 
 func ticketNewStartNextStep(issue int, startMode string, branch string) string {
-	if strings.TrimSpace(branch) != "" {
-		return fmt.Sprintf("gira ticket start %d --branch %s --dry-run", issue, QuoteShellArg(strings.TrimSpace(branch)))
+	if trimASCIIWhitespace(branch) != "" {
+		return fmt.Sprintf("gira ticket start %d --branch %s --dry-run", issue, QuoteShellArg(trimASCIIWhitespace(branch)))
 	}
 	if startMode == BranchStartModeExplicit {
 		return fmt.Sprintf("gira ticket start %d --branch auto --dry-run", issue)

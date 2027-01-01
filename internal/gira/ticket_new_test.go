@@ -335,8 +335,8 @@ func TestTicketNewApplyStartRunsStartWork(t *testing.T) {
 	outputs["gh api repos/StatPan/gira/issues/224/labels/status:ready -X DELETE"] = nil
 	outputs["gh api repos/StatPan/gira/issues/224/labels -X POST -f labels[]=status:in-progress"] = nil
 	runner := &ticketNewRunner{outputs: outputs, errs: map[string]error{
-		"git show-ref --verify --quiet refs/heads/issue-224-add-retry": fmt.Errorf("exit status 1"),
-		"git ls-remote --exit-code --heads origin issue-224-add-retry": fmt.Errorf("exit status 2"),
+		"git show-ref --verify --quiet refs/heads/issue-224-add-retry":            fmt.Errorf("exit status 1"),
+		"git ls-remote --exit-code --heads origin refs/heads/issue-224-add-retry": fmt.Errorf("exit status 2"),
 	}}
 
 	report, err := BuildTicketNewReport(TicketNewInput{Repo: repo, Title: "Add retry", Type: "task", Start: true}, runner)

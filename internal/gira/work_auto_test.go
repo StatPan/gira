@@ -14,8 +14,8 @@ func autoStartRunner(issue int, title string, current string, apply bool) *workR
 		"git branch --show-current":                               []byte(current + "\n"),
 	}
 	errs := map[string]error{
-		"git show-ref --verify --quiet refs/heads/issue-956-automatic-branch": fmt.Errorf("exit status 1"),
-		"git ls-remote --exit-code --heads origin issue-956-automatic-branch": fmt.Errorf("exit status 2"),
+		"git show-ref --verify --quiet refs/heads/issue-956-automatic-branch":            fmt.Errorf("exit status 1"),
+		"git ls-remote --exit-code --heads origin refs/heads/issue-956-automatic-branch": fmt.Errorf("exit status 2"),
 	}
 	if apply {
 		outputs[fmt.Sprintf("gh api repos/StatPan/gira/issues/%d/labels/status:ready -X DELETE", issue)] = nil
@@ -164,7 +164,7 @@ func TestStartWorkExplicitPolicyStillRequiresSelectionWithBaseOverride(t *testin
 	if err := os.MkdirAll(filepath.Join(root, ".gira"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	config := "repo: StatPan/gira\nprofiles:\n  default:\n    labels: []\n    milestones: []\n    issue_templates: []\nbranch_policy:\n  mode: github-flow\n  start_mode: explicit\n"
+	config := "repo: StatPan/gira\nprofiles:\n  default:\n    labels: []\n    milestones: []\n    issue_templates: []\nbranch_policy:\n  mode: github-flow\n  start_mode: explicit\n  release_branch_pattern: release/*\n"
 	if err := os.WriteFile(filepath.Join(root, ".gira", "config.yaml"), []byte(config), 0o644); err != nil {
 		t.Fatal(err)
 	}

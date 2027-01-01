@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
 
@@ -134,7 +135,18 @@ func BuildWorkspaceInitReport(input WorkspaceInitInput) (WorkspaceInitReport, er
 	configPath := DefaultInitConfigPath(input.Path)
 	configRoot := ""
 	workspaceBlock := renderWorkspaceInitWorkspaceBlock(name, owner, inbox.FullName(), normalizedRepos, project)
-	content := renderWorkspaceInitConfig(name, owner, inbox.FullName(), normalizedRepos, project)
+	content := ""
+	if !input.Merge {
+		if scope == "global" {
+			content = renderWorkspaceGlobalConfig(name, owner, inbox.FullName(), normalizedRepos, project)
+		} else {
+			checkoutRepo, err := workspaceInitCheckoutRepo(input.ConfigRoot, input.Path, inbox.FullName(), normalizedRepos, configPath)
+			if err != nil {
+				return WorkspaceInitReport{}, err
+			}
+			content = renderWorkspaceInitConfig(name, owner, inbox.FullName(), checkoutRepo, normalizedRepos, project)
+		}
+	}
 	if scope == "global" {
 		root, err := globalConfigRoot(input.ConfigRoot)
 		if err != nil {
@@ -145,7 +157,11 @@ func BuildWorkspaceInitReport(input WorkspaceInitInput) (WorkspaceInitReport, er
 		if err != nil {
 			return WorkspaceInitReport{}, err
 		}
-		content = renderWorkspaceGlobalConfig(name, owner, inbox.FullName(), normalizedRepos, project)
+	}
+	if scope == "repo" {
+		if err := workspaceInitValidateDestinationOwner(configPath, input.Path); err != nil {
+			return WorkspaceInitReport{}, err
+		}
 	}
 	report := WorkspaceInitReport{
 		Command:    "workspace init",
@@ -175,6 +191,14 @@ func BuildWorkspaceInitReport(input WorkspaceInitInput) (WorkspaceInitReport, er
 			return report, fmt.Errorf("merge workspace config %q: %w", configPath, err)
 		}
 		report.Content = merged
+		if scope == "repo" {
+			if err := validateRepoLocalConfigRepo(configPath); err != nil {
+				return report, fmt.Errorf("validate existing repo-local config before merge: %w", err)
+			}
+			if _, err := workspaceInitCheckoutRepo(input.ConfigRoot, input.Path, inbox.FullName(), normalizedRepos); err != nil {
+				return report, err
+			}
+		}
 		if input.DryRun {
 			return report, nil
 		}
@@ -243,9 +267,255 @@ func normalizeWorkspaceInitScope(value string) (string, error) {
 	}
 }
 
-func renderWorkspaceInitConfig(name string, owner string, inboxRepo string, repos []string, project ProjectConfig) string {
+func workspaceInitValidateDestinationOwner(configPath string, inputPath string) error {
+	canonicalInput := canonicalWorkspaceIdentityPath(inputPath)
+	canonicalDestination := canonicalWorkspaceIdentityPath(configPath)
+	inputProbe, err := nearestExistingCheckoutPath(canonicalInput)
+	if err != nil {
+		return err
+	}
+	inputRoot, hasInputRoot, err := workspaceInitGitTopLevel(inputProbe)
+	if err != nil {
+		return fmt.Errorf("workspace init could not determine configured path checkout root: %w", err)
+	}
+	destinationParent, err := nearestExistingWorkspaceDirectory(filepath.Dir(canonicalDestination))
+	if err != nil {
+		return err
+	}
+	destinationRoot, hasDestinationRoot, err := workspaceInitGitTopLevel(destinationParent)
+	if err != nil {
+		return fmt.Errorf("workspace init could not determine destination checkout root: %w", err)
+	}
+	if hasInputRoot {
+		if !hasDestinationRoot || destinationRoot != inputRoot {
+			actualRoot := destinationRoot
+			if actualRoot == "" {
+				actualRoot = "no checkout"
+			}
+			return fmt.Errorf("workspace init destination %q resolves to %q (checkout %q) outside checkout %q; refusing to write another checkout's config", configPath, canonicalDestination, actualRoot, inputRoot)
+		}
+		if !workspaceInitPathWithinRoot(canonicalDestination, inputRoot) {
+			return fmt.Errorf("workspace init destination %q resolves to %q outside checkout %q; refusing to write another checkout's config", configPath, canonicalDestination, inputRoot)
+		}
+		return nil
+	}
+	if hasDestinationRoot {
+		return fmt.Errorf("workspace init destination %q resolves to %q inside checkout %q outside configured path %q; refusing to write another checkout's config", configPath, canonicalDestination, destinationRoot, canonicalInput)
+	}
+	if !workspaceInitPathWithinRoot(canonicalDestination, canonicalInput) {
+		return fmt.Errorf("workspace init destination %q resolves outside configured path %q; refusing to follow a cross-checkout symlink", configPath, canonicalInput)
+	}
+	return nil
+}
+
+func workspaceInitGitTopLevel(probe string) (string, bool, error) {
+	if strings.TrimSpace(probe) == "" {
+		return "", false, nil
+	}
+	out, err := (ExecCommandRunner{}).Run("git", "-C", probe, "rev-parse", "--show-toplevel")
+	if err != nil {
+		if isGitOriginAbsentError(err, probe) {
+			return "", false, nil
+		}
+		return "", false, err
+	}
+	top := strings.TrimRight(string(out), "\r\n")
+	if strings.TrimSpace(top) == "" {
+		return "", false, nil
+	}
+	return canonicalWorkspaceIdentityPath(top), true, nil
+}
+
+func nearestExistingWorkspaceDirectory(path string) (string, error) {
+	current := filepath.Clean(path)
+	for {
+		info, err := os.Stat(current)
+		if err == nil {
+			if !info.IsDir() {
+				return "", fmt.Errorf("workspace init destination parent %q is not a directory", current)
+			}
+			return current, nil
+		}
+		if !os.IsNotExist(err) {
+			return "", fmt.Errorf("workspace init could not inspect destination parent %q: %w", current, err)
+		}
+		parent := filepath.Dir(current)
+		if parent == current {
+			return "", nil
+		}
+		current = parent
+	}
+}
+
+func workspaceInitPathWithinRoot(path string, root string) bool {
+	rel, err := filepath.Rel(filepath.Clean(root), filepath.Clean(path))
+	if err != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return false
+	}
+	return true
+}
+
+func workspaceInitCheckoutRepo(configRoot string, path string, inboxRepo string, repos []string, excludeConfigPaths ...string) (string, error) {
+	return workspaceInitCheckoutRepoWithRunner(configRoot, path, inboxRepo, repos, ExecCommandRunner{}, excludeConfigPaths...)
+}
+
+func workspaceInitCheckoutRepoWithRunner(configRoot string, path string, inboxRepo string, repos []string, runner CommandRunner, excludeConfigPaths ...string) (string, error) {
+	if runner == nil {
+		runner = ExecCommandRunner{}
+	}
+	probe, err := nearestExistingCheckoutPath(path)
+	if err != nil {
+		return "", err
+	}
+	excluded := map[string]struct{}{}
+	addExcluded := func(candidate string) {
+		if strings.TrimSpace(candidate) == "" {
+			return
+		}
+		if abs, err := filepath.Abs(candidate); err == nil {
+			clean := filepath.Clean(abs)
+			excluded[clean] = struct{}{}
+			excluded[canonicalWorkspaceIdentityPath(clean)] = struct{}{}
+		}
+	}
+	for _, excludePath := range excludeConfigPaths {
+		addExcluded(excludePath)
+	}
+	matched := map[string]RepoRef{}
+	record := func(repo RepoRef) {
+		matched[strings.ToLower(repo.FullName())] = repo
+	}
+	if probe != "" {
+		origin, ok, err := repoContextFromGitOrigin(probe, runner)
+		if err != nil {
+			return "", fmt.Errorf("workspace init could not determine checkout repository: %w", err)
+		}
+		if ok {
+			record(origin)
+		}
+	}
+	bases := []string{}
+	baseSeen := map[string]struct{}{}
+	addBase := func(candidate string) {
+		if strings.TrimSpace(candidate) == "" {
+			return
+		}
+		for _, variant := range []string{filepath.Clean(candidate), canonicalWorkspaceIdentityPath(candidate)} {
+			if strings.TrimSpace(variant) == "" {
+				continue
+			}
+			clean := filepath.Clean(variant)
+			if _, ok := baseSeen[clean]; ok {
+				continue
+			}
+			baseSeen[clean] = struct{}{}
+			bases = append(bases, clean)
+		}
+	}
+	addBase(path)
+	addBase(probe)
+	if probe != "" {
+		if out, err := runner.Run("git", "-C", probe, "rev-parse", "--show-toplevel"); err == nil {
+			if top := strings.TrimRight(string(out), "\r\n"); top != "" {
+				addBase(top)
+			}
+		} else if !isGitOriginAbsentError(err, probe) {
+			return "", fmt.Errorf("workspace init could not determine checkout root: %w", err)
+		}
+	}
+	for _, base := range bases {
+		for _, configPath := range []string{filepath.Join(base, ".gira", "config.toml"), filepath.Join(base, ".gira", "config.yaml")} {
+			if len(excluded) > 0 {
+				if abs, err := filepath.Abs(configPath); err == nil {
+					clean := filepath.Clean(abs)
+					_, skipRaw := excluded[clean]
+					_, skipCanonical := excluded[canonicalWorkspaceIdentityPath(clean)]
+					if skipRaw || skipCanonical {
+						continue
+					}
+				}
+			}
+			repo, ok, err := repoContextFromConfig(configPath)
+			if err != nil {
+				return "", fmt.Errorf("workspace init could not read existing checkout repository: %w", err)
+			}
+			if ok {
+				record(repo)
+			}
+		}
+	}
+	if root, err := globalConfigRoot(configRoot); err == nil {
+		probePaths := []string{}
+		probeSeen := map[string]struct{}{}
+		for _, probePath := range []string{path, probe, canonicalWorkspaceIdentityPath(path), canonicalWorkspaceIdentityPath(probe)} {
+			if strings.TrimSpace(probePath) == "" {
+				continue
+			}
+			clean := filepath.Clean(probePath)
+			if _, ok := probeSeen[clean]; ok {
+				continue
+			}
+			probeSeen[clean] = struct{}{}
+			probePaths = append(probePaths, clean)
+		}
+		for _, probePath := range probePaths {
+			ctx, ok, err := repoContextFromGlobalPath(root, probePath)
+			if err != nil {
+				return "", fmt.Errorf("workspace init could not determine registered checkout repository: %w", err)
+			}
+			if ok {
+				record(ctx.Repo)
+			}
+		}
+	}
+	if len(matched) > 1 {
+		names := make([]string, 0, len(matched))
+		for _, repo := range matched {
+			names = append(names, repo.FullName())
+		}
+		sort.Strings(names)
+		return "", fmt.Errorf("workspace init could not determine checkout repository: conflicting identities %s", strings.Join(names, ", "))
+	}
+	for _, repo := range matched {
+		return repo.FullName(), nil
+	}
+	if strings.TrimSpace(inboxRepo) != "" {
+		return inboxRepo, nil
+	}
+	if len(repos) > 0 {
+		return repos[0], nil
+	}
+	return "", fmt.Errorf("workspace init requires at least one repository")
+}
+
+func nearestExistingCheckoutPath(path string) (string, error) {
+	current := path
+	if strings.TrimSpace(current) == "" {
+		current = "."
+	}
+	current = filepath.Clean(current)
+	for {
+		info, err := os.Stat(current)
+		if err == nil {
+			if !info.IsDir() {
+				return "", fmt.Errorf("workspace init path %q must be a directory", current)
+			}
+			return current, nil
+		}
+		if !os.IsNotExist(err) {
+			return "", fmt.Errorf("workspace init could not inspect checkout path %q: %w", current, err)
+		}
+		parent := filepath.Dir(current)
+		if parent == current {
+			return "", nil
+		}
+		current = parent
+	}
+}
+
+func renderWorkspaceInitConfig(name string, owner string, inboxRepo string, checkoutRepo string, repos []string, project ProjectConfig) string {
 	var b strings.Builder
-	fmt.Fprintf(&b, "repo: %s\n", inboxRepo)
+	fmt.Fprintf(&b, "repo: %s\n", checkoutRepo)
 	b.WriteString("finish_review_policy: required\n\n")
 	b.WriteString(renderWorkspaceInitWorkspaceBlock(name, owner, inboxRepo, repos, project))
 	b.WriteString("\nprofiles:\n")

@@ -192,9 +192,9 @@ func TestStartWorkAdvisoryAllowsOpenIssueWithoutReadyLabel(t *testing.T) {
 	runner := autoStartRunner(956, "Advisory start", "main", false)
 	runner.outputs["gh api repos/StatPan/gira/issues/956"] = []byte(`{"number":956,"title":"Advisory start","state":"open","labels":[{"name":"type:task"}]}`)
 	runner.errs["git show-ref --verify --quiet refs/heads/issue-956-advisory-start"] = fmt.Errorf("exit status 1")
-	runner.errs["git ls-remote --exit-code --heads origin issue-956-advisory-start"] = fmt.Errorf("exit status 2")
+	runner.errs["git ls-remote --exit-code --heads origin refs/heads/issue-956-advisory-start"] = fmt.Errorf("exit status 2")
 	runner.errs["git show-ref --verify --quiet refs/heads/issue/956-advisory-start"] = fmt.Errorf("exit status 1")
-	runner.errs["git ls-remote --exit-code --heads origin issue/956-advisory-start"] = fmt.Errorf("exit status 2")
+	runner.errs["git ls-remote --exit-code --heads origin refs/heads/issue/956-advisory-start"] = fmt.Errorf("exit status 2")
 	result, err := StartWorkWithOptions(RepoRef{Owner: "StatPan", Name: "gira"}, 956, WorkStartOptions{DryRun: true, Branch: "auto"}, runner)
 	if err != nil {
 		t.Fatalf("advisory start should be previewable: %v", err)

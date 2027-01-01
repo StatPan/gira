@@ -994,6 +994,81 @@ func TestRunStartVerifyLocalPublishFailureStopsExecutor(t *testing.T) {
 	}
 }
 
+func TestRunStartVerifyLocalPublishFailureRemovesFastTransferredOutput(t *testing.T) {
+	if !gira.VerifiedExecutorSupported() {
+		t.Skip("verified executor requires /proc fd path support")
+	}
+	installRunStartPreviewStubs(t, previewBinding())
+	stub := startRunProcess
+	startRunProcess = startRunProcessImpl
+	t.Cleanup(func() { startRunProcess = stub })
+
+	fakeBin := t.TempDir()
+	script := `#!/bin/sh
+out=""
+prev=""
+for arg in "$@"; do
+  if [ "$prev" = "-o" ]; then out="$arg"; fi
+  prev="$arg"
+done
+printf 'fast transferred result\n' > "$out"
+exit 0
+`
+	if err := os.WriteFile(filepath.Join(fakeBin, "codex"), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", fakeBin+string(os.PathListSeparator)+os.Getenv("PATH"))
+
+	workDir, stateRoot := newVerifyLocalRepo(t)
+	previewPath, preview := previewVerifyLocal(t, stateRoot, workDir)
+	physicalRoot, err := runbinding.ResolveTargetPath(stateRoot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	runDir := filepath.Join(physicalRoot, "runs", preview.Manifest.RunID)
+
+	oldWrite := writeRunningRunManifest
+	t.Cleanup(func() { writeRunningRunManifest = oldWrite })
+	writeRunningRunManifest = func(manifest gira.RunManifest) error {
+		deadline := time.Now().Add(4 * time.Second)
+		for {
+			data, readErr := os.ReadFile(filepath.Join(runDir, "result.md"))
+			if readErr == nil && string(data) == "fast transferred result\n" {
+				break
+			}
+			if time.Now().After(deadline) {
+				return fmt.Errorf("fast executor output was not transferred: data=%q err=%v", data, readErr)
+			}
+			time.Sleep(20 * time.Millisecond)
+		}
+		return fmt.Errorf("simulated manifest publication failure")
+	}
+
+	code, stdout, stderr := applyVerifyLocal(t, stateRoot, workDir, previewPath, "--verify-local")
+	if code == 0 {
+		t.Fatalf("publication failure succeeded: stdout=%s", stdout)
+	}
+	if !strings.Contains(stderr, "publish running run manifest") {
+		t.Fatalf("stderr missing publication failure: %s", stderr)
+	}
+	for _, name := range []string{"result.md", runResultSealNameForTest, ".gira-result-transfer", ".gira-result-transferred"} {
+		if _, err := os.Stat(filepath.Join(runDir, name)); !os.IsNotExist(err) {
+			t.Fatalf("failed publication left %s: %v", name, err)
+		}
+	}
+	entries, err := os.ReadDir(filepath.Dir(runDir))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, entry := range entries {
+		if strings.HasPrefix(entry.Name(), ".gira-executor-") {
+			t.Fatalf("failed publication left private executor output directory: %s", entry.Name())
+		}
+	}
+}
+
+const runResultSealNameForTest = ".gira-result-seal.json"
+
 func TestRunStartVerifyLocalWorkdirSymlinkRetargetBeforeCaptureRefuses(t *testing.T) {
 	if !gira.VerifiedExecutorSupported() {
 		t.Skip("verified executor requires /proc fd path support")

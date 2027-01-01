@@ -223,9 +223,23 @@ fails, the supervisor logs the failure, abandons the reserved result entry by
 removing an identity-matching reservation or truncating the held inode so
 partial ordinary output cannot be finalized as completed, and returns a
 nonzero status; the error log and exit status distinguish transfer failure
-from a genuine no-output exit. The launcher retains the private directory
-handle and removes a leftover private output directory when startup or
-publication aborts, even if the supervisor was killed before its own cleanup.
+from a genuine no-output exit. The launcher retains the private directory and output-file handles and passes
+their identities to the supervisor, so replacing the private directory or file
+before supervisor startup is rejected and the replacement contents are
+preserved; startup, publication, or post-start verification abort removes a
+matching launcher-owned private output directory and any supervisor-transferred
+result even if the supervisor was killed before its own cleanup. Before copying
+into the reserved result, the supervisor creates a hidden pending-transfer
+marker in the run directory; a successful transfer verifies the byte count,
+re-reads and rehashes the source entry to reject truncation or background
+changes during transfer, records the reserved result identity in a hidden
+completion marker, and removes the pending marker. Failed or interrupted
+transfers leave the pending marker, so result inspection treats the run as
+non-completed, terminal refresh or manual completion removes only an
+identity-matching partial reservation, its seal, and transfer markers, and the
+run is recorded as exited without promoting partial bytes to completed; a
+fallback truncates the held inode when quarantine removal restores a partial
+reservation and it cannot be inspected.
 A launcher that does not forward extra descriptors still writes output, and
 replacing the run directory or result pathname with a symlink cannot redirect
 or replace the result write. The verified workdir is similarly opened through a
@@ -364,9 +378,10 @@ path treats the run as live while either the executor or its supervisor process
 probe reports live, including a recorded supervisor PID whose process identity
 could not be captured, so manual status, receipt, and external completion
 cannot mistake verified supervisor seal finalization for a missing seal. While
-the supervisor is live, a seal published during an unfinalized result read
-keeps the run in the running state rather than failing manual refresh; strict
-seal equality and finalization checks apply once the supervisor has exited. Renaming the physical run directory and installing a replacement cannot
+the supervisor is live, a seal published or an empty verified reservation
+removed during an unfinalized result read keeps the run in the running state
+rather than failing manual refresh; strict seal equality, entry identity, and
+finalization checks apply once the supervisor has exited. Renaming the physical run directory and installing a replacement cannot
 redirect result writes; empty reservations are removed by the supervisor under
 the run-directory transition lock, or after an abrupt termination by the
 watcher or manual locked status refresh only when the entry still matches the

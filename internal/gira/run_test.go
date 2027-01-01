@@ -870,6 +870,124 @@ func TestRefreshRunManifestChecksLivenessBeforeReadingResult(t *testing.T) {
 	}
 }
 
+func TestManualRefreshReconcilesInterruptedResultTransfer(t *testing.T) {
+	stateRoot := t.TempDir()
+	start, err := BuildRunStartReport(RunStartInput{
+		Repo:      RepoRef{Owner: "StatPan", Name: "gira"},
+		Ticket:    1082,
+		RunID:     "manual-interrupted-transfer",
+		StateRoot: stateRoot,
+		WorkDir:   t.TempDir(),
+		Apply:     true,
+		Exec:      true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	manifest := start.Manifest
+	manifest.PID = 999999
+	manifest.PIDIdentity = "test-identity"
+	if err := os.WriteFile(manifest.ResultPath, []byte("partial result\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	resultFile, err := os.Open(manifest.ResultPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	info, err := resultFile.Stat()
+	if err != nil {
+		_ = resultFile.Close()
+		t.Fatal(err)
+	}
+	manifest.ResultIdentity = fileSystemIdentity(resultFile, info)
+	_ = resultFile.Close()
+	if err := os.WriteFile(filepath.Join(filepath.Dir(manifest.ManifestPath), runResultTransferMarkerName), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	encoded, err := json.MarshalIndent(manifest, "", "  ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(manifest.ManifestPath, append(encoded, '\n'), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	oldRunning := runProcessRunning
+	t.Cleanup(func() { runProcessRunning = oldRunning })
+	runProcessRunning = func(int, string) bool { return false }
+	selected, _, err := selectRunManifest(RunSelectInput{RunID: manifest.RunID, StateRoot: stateRoot})
+	if err != nil || selected == nil {
+		t.Fatalf("selectRunManifest: %v %+v", err, selected)
+	}
+	defer selected.CloseSelectedRun()
+	refreshed, err := refreshAndPersistSelectedRunManifest(*selected, time.Now().UTC())
+	if err != nil {
+		t.Fatalf("refreshAndPersistSelectedRunManifest: %v", err)
+	}
+	if refreshed.Status != "exited" || refreshed.ResultSHA256 != "" {
+		t.Fatalf("manual refresh = %+v, want exited without completed evidence", refreshed)
+	}
+	if _, err := os.Stat(manifest.ResultPath); !os.IsNotExist(err) {
+		t.Fatalf("partial result reservation was not removed: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(filepath.Dir(manifest.ManifestPath), runResultTransferMarkerName)); !os.IsNotExist(err) {
+		t.Fatalf("transfer marker was not removed: %v", err)
+	}
+}
+
+func TestRefreshRunningRunToleratesVerifiedEmptyReservationCleanup(t *testing.T) {
+	stateRoot := t.TempDir()
+	start, err := BuildRunStartReport(RunStartInput{
+		Repo:      RepoRef{Owner: "StatPan", Name: "gira"},
+		Ticket:    1082,
+		RunID:     "running-verified-empty-cleanup",
+		StateRoot: stateRoot,
+		WorkDir:   t.TempDir(),
+		Apply:     true,
+		Exec:      true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	manifest := start.Manifest
+	manifest.PID = 999999
+	manifest.PIDIdentity = "test-identity"
+	manifest.ResultSealRequired = true
+	if err := os.WriteFile(manifest.ResultPath, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	resultFile, err := os.Open(manifest.ResultPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	info, err := resultFile.Stat()
+	if err != nil {
+		_ = resultFile.Close()
+		t.Fatal(err)
+	}
+	manifest.ResultIdentity = fileSystemIdentity(resultFile, info)
+	_ = resultFile.Close()
+	oldRunning := runProcessRunning
+	oldStat := afterRunResultFileStat
+	t.Cleanup(func() {
+		runProcessRunning = oldRunning
+		afterRunResultFileStat = oldStat
+	})
+	runProcessRunning = func(int, string) bool { return true }
+	afterRunResultFileStat = func() {
+		afterRunResultFileStat = oldStat
+		if err := os.Remove(manifest.ResultPath); err != nil {
+			t.Errorf("remove empty verified reservation: %v", err)
+		}
+	}
+	refreshed, _, err := RefreshRunManifest(manifest, time.Now().UTC())
+	if err != nil {
+		t.Fatalf("RefreshRunManifest returned error during live empty reservation cleanup: %v", err)
+	}
+	if refreshed.Status != "running" {
+		t.Fatalf("refresh status = %q, want running", refreshed.Status)
+	}
+}
+
 func TestRunSelectionUsesPinnedRunsHandleWhenPathReplaced(t *testing.T) {
 	stateRoot := t.TempDir()
 	start, err := BuildRunStartReport(RunStartInput{

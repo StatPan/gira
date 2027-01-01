@@ -502,6 +502,65 @@ func TestRunManifestProcessAliveKeepsSupervisorLiveWithoutIdentity(t *testing.T)
 	}
 }
 
+func TestRunExitWatcherReconcilesInterruptedResultTransfer(t *testing.T) {
+	stateRoot := t.TempDir()
+	start, err := BuildRunStartReport(RunStartInput{
+		Repo:      RepoRef{Owner: "StatPan", Name: "gira"},
+		Ticket:    1082,
+		RunID:     "watch-interrupted-transfer",
+		StateRoot: stateRoot,
+		WorkDir:   t.TempDir(),
+		Apply:     true,
+		Exec:      true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	manifest := start.Manifest
+	manifest.PID = 999999
+	manifest.PIDIdentity = "test-identity"
+	writeRunTestFile(t, manifest.ResultPath, "partial result\n")
+	resultFile, err := os.Open(manifest.ResultPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resultInfo, err := resultFile.Stat()
+	if err != nil {
+		_ = resultFile.Close()
+		t.Fatal(err)
+	}
+	manifest.ResultIdentity = fileSystemIdentity(resultFile, resultInfo)
+	_ = resultFile.Close()
+	writeRunTestFile(t, filepath.Join(filepath.Dir(manifest.ManifestPath), runResultTransferMarkerName), "")
+	encoded, err := json.MarshalIndent(manifest, "", "  ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(manifest.ManifestPath, append(encoded, '\n'), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := waitForRunExit(exitWatchInput(t, manifest, manifest.PID, manifest.PIDIdentity, 10*time.Millisecond)); err != nil {
+		t.Fatalf("waitForRunExit returned error: %v", err)
+	}
+	data, err := os.ReadFile(manifest.ManifestPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var persisted RunManifest
+	if err := json.Unmarshal(data, &persisted); err != nil {
+		t.Fatal(err)
+	}
+	if persisted.Status != "exited" || persisted.ResultSHA256 != "" {
+		t.Fatalf("interrupted transfer refresh = %+v, want exited without completed evidence", persisted)
+	}
+	if _, err := os.Stat(manifest.ResultPath); !os.IsNotExist(err) {
+		t.Fatalf("partial result reservation was not removed: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(filepath.Dir(manifest.ManifestPath), runResultTransferMarkerName)); !os.IsNotExist(err) {
+		t.Fatalf("transfer marker was not removed: %v", err)
+	}
+}
+
 func TestRunExitWatcherRejectsChangedTaskBinding(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
@@ -827,6 +886,9 @@ func TestRunExitWatcherRejectsResultChangeBeforeTerminalManifestWrite(t *testing
 			var hookErr error
 			afterRunResultInspect = func() {
 				afterRunResultInspect = originalHook
+				if runtime.GOOS == "windows" {
+					_ = guard.Close()
+				}
 				hookErr = tc.mutate(t, manifest.ResultPath)
 			}
 			err = waitForRunExit(input)
@@ -1050,6 +1112,9 @@ func TestRunExitWatcherRejectsResultChangeDuringTerminalRevalidation(t *testing.
 				statCalls++
 				if statCalls == 2 {
 					afterRunResultFileStat = originalHook
+					if runtime.GOOS == "windows" {
+						_ = guard.Close()
+					}
 					hookErr = tc.mutate(t, manifest.ResultPath)
 				}
 			}
@@ -1491,6 +1556,9 @@ func TestRunExitWatcherRejectsWhitespaceResultChangeBeforeTerminalWrite(t *testi
 			var hookErr error
 			afterRunResultInspect = func() {
 				afterRunResultInspect = originalHook
+				if runtime.GOOS == "windows" {
+					_ = guard.Close()
+				}
 				hookErr = tc.mutate(manifest.ResultPath)
 			}
 			err = waitForRunExit(input)

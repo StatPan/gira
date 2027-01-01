@@ -35,7 +35,11 @@ func markSupervisorFDsCloseOnExec() {}
 
 func procInitialDirPath(dir *anchoredDir) string { return "" }
 
-type executorOutputAlias struct{ dirName string }
+type executorOutputAlias struct {
+	dirName      string
+	dirIdentity  string
+	fileIdentity string
+}
 
 func prepareExecutorOutputAlias(*anchoredDir) (*executorOutputAlias, error) {
 	return nil, fmt.Errorf("executor result aliases are not supported on this platform")
@@ -49,8 +53,24 @@ func (a *executorOutputAlias) closeParent() {}
 
 type supervisorResultAlias struct{ filePath string }
 
-func openSupervisorResultAlias(*os.File, string) (*supervisorResultAlias, error) {
+func openSupervisorResultAlias(*os.File, string, string, string) (*supervisorResultAlias, error) {
 	return nil, fmt.Errorf("executor result aliases are not supported on this platform")
+}
+
+func markResultTransferPending(*os.File) error {
+	return fmt.Errorf("result transfer markers are not supported on this platform")
+}
+
+func clearResultTransferMarker(*os.File) error {
+	return fmt.Errorf("result transfer markers are not supported on this platform")
+}
+
+func writeResultTransferCompleteMarker(*os.File, string) error {
+	return fmt.Errorf("result transfer markers are not supported on this platform")
+}
+
+func clearResultTransferCompleteMarker(*os.File) error {
+	return fmt.Errorf("result transfer markers are not supported on this platform")
 }
 
 func (a *supervisorResultAlias) copyToResult(*os.File) error {

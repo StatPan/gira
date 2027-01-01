@@ -16,13 +16,19 @@ import (
 	"time"
 )
 
+func physicalTempDir(t *testing.T) string {
+	t.Helper()
+	raw := t.TempDir()
+	resolved, err := filepath.EvalSymlinks(raw)
+	if err != nil {
+		t.Fatalf("resolve temporary directory: %v", err)
+	}
+	return resolved
+}
+
 func newAnchoredTestRun(t *testing.T) (base, stateRoot, runsDir, runsRoot, movedRuns, runID, anchorPath string, runDir *anchoredDir) {
 	t.Helper()
-	rawBase := t.TempDir()
-	base, err := filepath.EvalSymlinks(rawBase)
-	if err != nil {
-		t.Fatalf("resolve temporary fixture root: %v", err)
-	}
+	base = physicalTempDir(t)
 	stateRoot = filepath.Join(base, "state")
 	runsDir = filepath.Join(stateRoot, "runs")
 	if err := os.MkdirAll(runsDir, 0o700); err != nil {
@@ -43,7 +49,7 @@ func newAnchoredTestRun(t *testing.T) (base, stateRoot, runsDir, runsRoot, moved
 	if err := os.Rename(runsDir, movedRuns); err != nil {
 		t.Fatal(err)
 	}
-	foreignDir := t.TempDir()
+	foreignDir := physicalTempDir(t)
 	if err := os.Symlink(foreignDir, runsDir); err != nil {
 		t.Skipf("symlink unavailable: %v", err)
 	}
@@ -167,7 +173,7 @@ func TestPrepareRunExecutorAbortRemovesPrivateOutputDirectory(t *testing.T) {
 }
 
 func TestAbandonSupervisorResultRemovesPartialReservation(t *testing.T) {
-	runPath := t.TempDir()
+	runPath := physicalTempDir(t)
 	runDir, err := openVerifiedExistingDirPath(runPath)
 	if err != nil {
 		t.Fatal(err)
@@ -192,11 +198,114 @@ func TestAbandonSupervisorResultRemovesPartialReservation(t *testing.T) {
 	}
 }
 
+func TestOpenSupervisorResultAliasRejectsReplacedPrivateOutput(t *testing.T) {
+	if !VerifiedExecutorSupported() {
+		t.Skip("verified executor requires /proc fd path support")
+	}
+	for _, tc := range []struct {
+		name    string
+		replace func(t *testing.T, aliasDirPath string)
+	}{
+		{
+			name: "file replaced",
+			replace: func(t *testing.T, aliasDirPath string) {
+				if err := os.Remove(filepath.Join(aliasDirPath, "result.md")); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(filepath.Join(aliasDirPath, "result.md"), []byte("replacement\n"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			},
+		},
+		{
+			name: "directory replaced",
+			replace: func(t *testing.T, aliasDirPath string) {
+				if err := os.Rename(aliasDirPath, aliasDirPath+"-moved"); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Mkdir(aliasDirPath, 0o700); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(filepath.Join(aliasDirPath, "result.md"), []byte("replacement\n"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, _, _, _, movedRuns, _, _, runDir := newAnchoredTestRun(t)
+			defer runDir.close()
+			alias, err := prepareExecutorOutputAlias(runDir)
+			if err != nil {
+				t.Fatalf("prepareExecutorOutputAlias: %v", err)
+			}
+			defer alias.closeParent()
+			aliasDirPath := filepath.Join(movedRuns, alias.dirName)
+			tc.replace(t, aliasDirPath)
+			parentCopy, err := os.Open(movedRuns)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := openSupervisorResultAlias(parentCopy, alias.dirName, alias.dirIdentity, alias.fileIdentity); err == nil {
+				t.Fatal("supervisor trusted a replaced private output path")
+			}
+			if cleanupErr := alias.cleanup(); cleanupErr == nil {
+				t.Fatal("parent cleanup trusted a replaced private output path")
+			}
+			data, err := os.ReadFile(filepath.Join(aliasDirPath, "result.md"))
+			if err != nil {
+				t.Fatalf("replacement file was removed: %v", err)
+			}
+			if string(data) != "replacement\n" {
+				t.Fatalf("replacement content = %q", data)
+			}
+		})
+	}
+}
+
+func TestAbandonSupervisorResultTruncatesWhenQuarantineInspectionFails(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root can read mode-zero quarantine entries")
+	}
+	runPath := physicalTempDir(t)
+	runDir, err := openVerifiedExistingDirPath(runPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer runDir.close()
+	resultPath := filepath.Join(runPath, "result.md")
+	resultFile, err := runDir.createExclusive("result.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := resultFile.WriteString("partial verdict"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(resultPath, 0o000); err != nil {
+		t.Fatal(err)
+	}
+	dirClone, err := runDir.cloneHandle()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := abandonSupervisorResult(resultFile, dirClone, true); err != nil {
+		t.Fatalf("abandonSupervisorResult: %v", err)
+	}
+	info, err := os.Stat(resultPath)
+	if err != nil {
+		t.Fatalf("restored reservation was not preserved for truncation: %v", err)
+	}
+	if info.Size() != 0 {
+		t.Fatalf("restored reservation size = %d, want 0 after truncation fallback", info.Size())
+	}
+	_ = os.Chmod(resultPath, 0o600)
+}
+
 func TestSupervisorResultAliasRejectsFifoOutputWithoutBlocking(t *testing.T) {
 	if !VerifiedExecutorSupported() {
 		t.Skip("verified executor requires /proc fd path support")
 	}
-	parentPath := t.TempDir()
+	parentPath := physicalTempDir(t)
 	parentFile, err := os.Open(parentPath)
 	if err != nil {
 		t.Fatal(err)
@@ -211,7 +320,33 @@ func TestSupervisorResultAliasRejectsFifoOutputWithoutBlocking(t *testing.T) {
 		_ = parentFile.Close()
 		t.Fatal(err)
 	}
-	alias, err := openSupervisorResultAlias(parentFile, dirName)
+	dirHandle, err := os.Open(filepath.Join(parentPath, dirName))
+	if err != nil {
+		_ = parentFile.Close()
+		t.Fatal(err)
+	}
+	dirInfo, err := dirHandle.Stat()
+	if err != nil {
+		_ = dirHandle.Close()
+		_ = parentFile.Close()
+		t.Fatal(err)
+	}
+	dirIdentity := fileSystemIdentity(dirHandle, dirInfo)
+	_ = dirHandle.Close()
+	outFile, err := os.Open(outPath)
+	if err != nil {
+		_ = parentFile.Close()
+		t.Fatal(err)
+	}
+	outInfo, err := outFile.Stat()
+	if err != nil {
+		_ = outFile.Close()
+		_ = parentFile.Close()
+		t.Fatal(err)
+	}
+	fileIdentity := fileSystemIdentity(outFile, outInfo)
+	_ = outFile.Close()
+	alias, err := openSupervisorResultAlias(parentFile, dirName, dirIdentity, fileIdentity)
 	if err != nil {
 		t.Fatalf("openSupervisorResultAlias: %v", err)
 	}
@@ -222,7 +357,7 @@ func TestSupervisorResultAliasRejectsFifoOutputWithoutBlocking(t *testing.T) {
 	if err := syscall.Mkfifo(outPath, 0o600); err != nil {
 		t.Fatalf("mkfifo: %v", err)
 	}
-	resultFile, err := os.OpenFile(filepath.Join(t.TempDir(), "result.md"), os.O_CREATE|os.O_RDWR, 0o600)
+	resultFile, err := os.OpenFile(filepath.Join(physicalTempDir(t), "result.md"), os.O_CREATE|os.O_RDWR, 0o600)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -287,7 +422,7 @@ func TestPrepareRunExecutorBindsResultInodeAgainstSymlink(t *testing.T) {
 	if err != nil {
 		t.Fatalf("PrepareRunExecutor: %v", err)
 	}
-	foreignFile := filepath.Join(t.TempDir(), "foreign.md")
+	foreignFile := filepath.Join(physicalTempDir(t), "foreign.md")
 	if err := os.WriteFile(foreignFile, []byte("foreign\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -424,7 +559,7 @@ func TestPrepareRunExecutorCleanupPreservesReplacementResult(t *testing.T) {
 	defer runDir.close()
 	anchor := &runStorageAnchor{dir: runDir, path: anchorPath}
 	resultPath := filepath.Join(anchorPath, "result.md")
-	marker := filepath.Join(t.TempDir(), "release")
+	marker := filepath.Join(physicalTempDir(t), "release")
 	manifest := RunManifest{ResultPath: resultPath, storage: anchor}
 	command := []string{"sh", "-c", `while [ ! -f "$2" ]; do sleep 0.01; done; exit 7`, "sh", resultPath, marker}
 	cmd, _ := startPrepared(t, manifest, command)
@@ -476,7 +611,7 @@ func TestPrepareRunExecutorReportsActualLaunchFailure(t *testing.T) {
 	anchor := &runStorageAnchor{dir: runDir, path: anchorPath}
 	resultPath := filepath.Join(anchorPath, "result.md")
 	manifest := RunManifest{ResultPath: resultPath, storage: anchor}
-	script := filepath.Join(t.TempDir(), "missing-interpreter")
+	script := filepath.Join(physicalTempDir(t), "missing-interpreter")
 	if err := os.WriteFile(script, []byte("#!/nonexistent/gira-interpreter\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -511,7 +646,7 @@ func TestPrepareRunExecutorUsesVerifiedWorkDir(t *testing.T) {
 	if _, err := exec.LookPath("sh"); err != nil {
 		t.Skipf("sh unavailable: %v", err)
 	}
-	workDir := filepath.Join(t.TempDir(), "work")
+	workDir := filepath.Join(physicalTempDir(t), "work")
 	if err := os.MkdirAll(workDir, 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -547,7 +682,7 @@ func TestPrepareRunExecutorRejectsWorkDirSwapBeforeLaunch(t *testing.T) {
 	if !VerifiedExecutorSupported() {
 		t.Skip("verified executor requires /proc fd path support")
 	}
-	base := t.TempDir()
+	base := physicalTempDir(t)
 	workDir := filepath.Join(base, "work")
 	if err := os.MkdirAll(workDir, 0o700); err != nil {
 		t.Fatal(err)
@@ -570,7 +705,7 @@ func TestPrepareRunExecutorRejectsWorkDirSwapBeforeLaunch(t *testing.T) {
 	if err != nil {
 		t.Fatalf("PrepareRunExecutor: %v", err)
 	}
-	replacement := t.TempDir()
+	replacement := physicalTempDir(t)
 	movedWorkDir := filepath.Join(base, "moved-work")
 	if err := os.Rename(workDir, movedWorkDir); err != nil {
 		t.Fatal(err)
@@ -657,7 +792,7 @@ func TestOpenRunEventLogFileExclusiveRejectsPlantedHardlink(t *testing.T) {
 	_, _, _, _, movedRuns, runID, anchorPath, runDir := newAnchoredTestRun(t)
 	defer runDir.close()
 	anchor := &runStorageAnchor{dir: runDir, path: anchorPath}
-	foreign := filepath.Join(t.TempDir(), "foreign.log")
+	foreign := filepath.Join(physicalTempDir(t), "foreign.log")
 	if err := os.WriteFile(foreign, []byte("foreign\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -679,7 +814,7 @@ func TestOpenRunEventLogFileExclusiveRejectsPlantedHardlink(t *testing.T) {
 }
 
 func TestOpenReadRejectsFIFOWithoutBlocking(t *testing.T) {
-	base := t.TempDir()
+	base := physicalTempDir(t)
 	stateRoot := filepath.Join(base, "state")
 	runsDir := filepath.Join(stateRoot, "runs")
 	if err := os.MkdirAll(runsDir, 0o700); err != nil {
@@ -712,7 +847,7 @@ func TestOpenVerifiedStorageDirsUsesSearchOnlyParentPermission(t *testing.T) {
 	if runtime.GOOS != "linux" {
 		t.Skip("search-only directory handles require Linux O_PATH")
 	}
-	base := t.TempDir()
+	base := physicalTempDir(t)
 	shared := filepath.Join(base, "shared")
 	stateRoot := filepath.Join(shared, "state")
 	if err := os.MkdirAll(stateRoot, 0o700); err != nil {
@@ -754,7 +889,7 @@ func TestVerifiedExecutorEnvironmentStripsGitOverrides(t *testing.T) {
 }
 
 func TestRunCompleteRejectsFIFOWithoutBlocking(t *testing.T) {
-	stateRoot := t.TempDir()
+	stateRoot := physicalTempDir(t)
 	repo := RepoRef{Owner: "StatPan", Name: "gira"}
 	cases := []struct {
 		name  string
@@ -839,7 +974,7 @@ func TestVerifiedRunResultIdentityRejectsReplacementRegularFile(t *testing.T) {
 	if _, err := exec.LookPath("sh"); err != nil {
 		t.Skipf("sh unavailable: %v", err)
 	}
-	stateRoot := t.TempDir()
+	stateRoot := physicalTempDir(t)
 	runsDir := filepath.Join(stateRoot, "runs")
 	runID := "identity-run"
 	runDirPath := filepath.Join(runsDir, runID)
@@ -902,8 +1037,8 @@ func TestSelectRunManifestKeepsOnlyBestHandleUnderFDLimit(t *testing.T) {
 	if limit.Cur < 64 {
 		t.Skipf("soft fd limit too low for selection stress: %d", limit.Cur)
 	}
-	stateRoot := t.TempDir()
-	workDir := t.TempDir()
+	stateRoot := physicalTempDir(t)
+	workDir := physicalTempDir(t)
 	repo := RepoRef{Owner: "StatPan", Name: "gira"}
 	const runCount = 80
 	base := time.Date(2026, 12, 25, 3, 4, 5, 0, time.UTC)
@@ -952,7 +1087,7 @@ func TestVerifiedSupervisorSealsResultAgainstPostExitRewrite(t *testing.T) {
 	if _, err := exec.LookPath("sh"); err != nil {
 		t.Skipf("sh unavailable: %v", err)
 	}
-	stateRoot := t.TempDir()
+	stateRoot := physicalTempDir(t)
 	runsDir := filepath.Join(stateRoot, "runs")
 	runID := "sealed-result-run"
 	runDirPath := filepath.Join(runsDir, runID)
@@ -1006,7 +1141,7 @@ func TestVerifiedSupervisorFailedExecutorDoesNotComplete(t *testing.T) {
 	if _, err := exec.LookPath("sh"); err != nil {
 		t.Skipf("sh unavailable: %v", err)
 	}
-	stateRoot := t.TempDir()
+	stateRoot := physicalTempDir(t)
 	runsDir := filepath.Join(stateRoot, "runs")
 	runID := "failed-supervisor-result-run"
 	runDirPath := filepath.Join(runsDir, runID)
@@ -1065,13 +1200,13 @@ func TestVerifiedSupervisorFailedExecutorDoesNotComplete(t *testing.T) {
 }
 
 func TestRefreshRunManifestRecordsIdentityAndRejectsSameBytesReplacement(t *testing.T) {
-	stateRoot := t.TempDir()
+	stateRoot := physicalTempDir(t)
 	start, err := BuildRunStartReport(RunStartInput{
 		Repo:      RepoRef{Owner: "StatPan", Name: "gira"},
 		Ticket:    1071,
 		RunID:     "identity-refresh-run",
 		StateRoot: stateRoot,
-		WorkDir:   t.TempDir(),
+		WorkDir:   physicalTempDir(t),
 		Apply:     true,
 		Exec:      true,
 		PID:       999999,
@@ -1094,7 +1229,7 @@ func TestRefreshRunManifestRecordsIdentityAndRejectsSameBytesReplacement(t *test
 		t.Fatal(err)
 	}
 	defer oldFile.Close()
-	replacement := filepath.Join(t.TempDir(), "replacement.md")
+	replacement := filepath.Join(physicalTempDir(t), "replacement.md")
 	if err := os.WriteFile(replacement, []byte("same verdict\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}

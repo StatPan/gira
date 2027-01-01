@@ -216,6 +216,11 @@ func BuildRunCompleteReport(input RunCompleteInput) (RunCompleteReport, error) {
 		return RunCompleteReport{}, err
 	}
 	manifest = refreshed
+	if strings.EqualFold(strings.TrimSpace(manifest.Status), "exited") {
+		if err := reconcileIncompleteResultTransferLocked(runDirHandle, manifest); err != nil {
+			return RunCompleteReport{}, fmt.Errorf("reconcile interrupted result transfer: %w", err)
+		}
+	}
 	statusBefore := strings.ToLower(strings.TrimSpace(manifest.Status))
 	switch statusBefore {
 	case "completed":

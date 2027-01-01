@@ -640,9 +640,14 @@ func refreshAndPersistSelectedRunManifest(manifest RunManifest, now time.Time) (
 		if err != nil {
 			return err
 		}
-		if strings.EqualFold(strings.TrimSpace(updated.Status), "exited") && !updated.ResultSealRequired {
-			if err := reconcileEmptyOrdinaryReservation(runDir, updated); err != nil {
+		if strings.EqualFold(strings.TrimSpace(updated.Status), "exited") {
+			if err := reconcileIncompleteResultTransferLocked(runDir, updated); err != nil {
 				return err
+			}
+			if !updated.ResultSealRequired {
+				if err := reconcileEmptyOrdinaryReservation(runDir, updated); err != nil {
+					return err
+				}
 			}
 		}
 		refreshed = updated
@@ -1066,6 +1071,13 @@ func verifyResultEntryMatches(runDir *anchoredDir, expected os.FileInfo, checkSi
 }
 
 func inspectRunResultInDir(manifest RunManifest, runDir *anchoredDir, requireSeal bool, finalized bool) (bool, bool, string, string, int, error) {
+	pending, pendingErr := runResultTransferPending(runDir)
+	if pendingErr != nil {
+		return false, false, "", "", 0, fmt.Errorf("inspect run result transfer marker: %w", pendingErr)
+	}
+	if pending {
+		return false, false, "", "", 0, nil
+	}
 	seal, sealErr := readRunResultSeal(runDir)
 	if sealErr != nil {
 		return false, false, "", "", 0, fmt.Errorf("read run result seal: %w", sealErr)
@@ -1109,7 +1121,20 @@ func inspectRunResultInDir(manifest RunManifest, runDir *anchoredDir, requireSea
 	if seal != nil {
 		exitCode = seal.ExitCode
 	}
+	pendingAfter, pendingAfterErr := runResultTransferPending(runDir)
+	if pendingAfterErr != nil {
+		return false, false, "", "", 0, fmt.Errorf("inspect run result transfer marker after read: %w", pendingAfterErr)
+	}
+	if pendingAfter {
+		return false, false, "", "", 0, nil
+	}
 	if entryErr := verifyResultEntryMatches(runDir, info, finalized); entryErr != nil {
+		if !finalized {
+			// A live supervisor may remove or finalize the transient reservation
+			// while an unfinalized result is being inspected. Keep the run live
+			// and enforce strict identity checks after process exit.
+			return false, false, "", "", 0, nil
+		}
 		return false, false, "", "", 0, entryErr
 	}
 	sealAfter, sealAfterErr := readRunResultSeal(runDir)

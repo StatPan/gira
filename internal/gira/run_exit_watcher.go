@@ -542,6 +542,81 @@ func reconcileEmptyOrdinaryReservation(runDir *anchoredDir, manifest RunManifest
 	return fmt.Errorf("run result entry changed during empty reservation cleanup (size %d)", remainingInfo.Size())
 }
 
+// reconcileIncompleteResultTransferLocked removes a partial reservation left
+// behind when a supervisor was killed after creating the pending-transfer
+// marker but before the full result and its markers were committed. Callers
+// hold the run-directory transition lock.
+func reconcileIncompleteResultTransferLocked(runDir *anchoredDir, manifest RunManifest) error {
+	pending, err := runResultTransferPending(runDir)
+	if err != nil {
+		return fmt.Errorf("inspect result transfer marker: %w", err)
+	}
+	if !pending {
+		return nil
+	}
+	if runManifestProcessAlive(manifest) {
+		return fmt.Errorf("run result transfer is still in progress while supervisor is live")
+	}
+	resultFile, openErr := runDir.openRead("result.md")
+	if openErr == nil {
+		info, statErr := resultFile.Stat()
+		identity := fileSystemIdentity(resultFile, info)
+		closeErr := resultFile.Close()
+		if statErr != nil {
+			return fmt.Errorf("inspect interrupted result: %w", statErr)
+		}
+		if closeErr != nil {
+			return fmt.Errorf("close interrupted result: %w", closeErr)
+		}
+		if manifest.ResultIdentity == "" || identity != manifest.ResultIdentity {
+			return fmt.Errorf("run result identity changed before interrupted transfer cleanup")
+		}
+		if err := runDir.removeIfMatchesChecked("result.md", info, false); err != nil {
+			return fmt.Errorf("remove interrupted result: %w", err)
+		}
+		if exists, _, stateErr := runDir.resultEntryState("result.md"); stateErr != nil {
+			return fmt.Errorf("verify interrupted result cleanup: %w", stateErr)
+		} else if exists {
+			return fmt.Errorf("interrupted result remained after cleanup")
+		}
+	} else if !errors.Is(openErr, fs.ErrNotExist) && !os.IsNotExist(openErr) {
+		return fmt.Errorf("inspect interrupted result: %w", openErr)
+	}
+	seal, sealErr := readRunResultSeal(runDir)
+	if sealErr != nil {
+		return fmt.Errorf("inspect seal for interrupted result: %w", sealErr)
+	}
+	if seal != nil {
+		if manifest.ResultIdentity == "" || seal.Identity != manifest.ResultIdentity {
+			return fmt.Errorf("run result seal does not match interrupted transfer")
+		}
+		sealFile, openSealErr := runDir.openRead(runResultSealName)
+		if openSealErr != nil {
+			return fmt.Errorf("open seal for interrupted result cleanup: %w", openSealErr)
+		}
+		sealInfo, statSealErr := sealFile.Stat()
+		closeSealErr := sealFile.Close()
+		if statSealErr != nil {
+			return fmt.Errorf("inspect seal for interrupted result cleanup: %w", statSealErr)
+		}
+		if closeSealErr != nil {
+			return fmt.Errorf("close seal for interrupted result cleanup: %w", closeSealErr)
+		}
+		if err := runDir.removeIfMatchesChecked(runResultSealName, sealInfo, false); err != nil {
+			return fmt.Errorf("remove seal for interrupted result: %w", err)
+		}
+		if exists, _, stateErr := runDir.resultEntryState(runResultSealName); stateErr != nil {
+			return fmt.Errorf("verify interrupted seal cleanup: %w", stateErr)
+		} else if exists {
+			return fmt.Errorf("interrupted result seal remained after cleanup")
+		}
+	}
+	if err := clearRunResultTransferMarkers(runDir); err != nil {
+		return fmt.Errorf("clear interrupted result transfer markers: %w", err)
+	}
+	return nil
+}
+
 // refreshExitedRunAtManifestPath refreshes the exact physical manifest bound
 // at launch. It only writes when the directory identity and freshly reloaded
 // run binding still match the launch-time binding and the run is still running
@@ -616,10 +691,16 @@ func refreshExitedRunAtManifestPath(manifestPath, dirIdentity, runID, repo strin
 		updated.runDir = nil
 		return updated, true, nil
 	}
-	if strings.EqualFold(strings.TrimSpace(updated.Status), "exited") && !updated.ResultSealRequired {
-		if err := reconcileEmptyOrdinaryReservation(runDir, updated); err != nil {
+	if strings.EqualFold(strings.TrimSpace(updated.Status), "exited") {
+		if err := reconcileIncompleteResultTransferLocked(runDir, updated); err != nil {
 			updated.runDir = nil
 			return RunManifest{}, false, err
+		}
+		if !updated.ResultSealRequired {
+			if err := reconcileEmptyOrdinaryReservation(runDir, updated); err != nil {
+				updated.runDir = nil
+				return RunManifest{}, false, err
+			}
 		}
 	}
 	terminal := !strings.EqualFold(strings.TrimSpace(updated.Status), "running")

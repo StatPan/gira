@@ -215,15 +215,25 @@ Fixed:
   hard links accept the output path; the supervisor reports the actual executor
   PID and process identity so direct termination targets the executor. The
   launcher removes the private output directory on abort, startup, or
-  publication failure even if the supervisor is killed; the supervisor verifies
-  a single-link regular output without blocking on FIFO or other nonregular
-  replacements, rejects atomic rename publication over the supplied path, and
-  abandons a partially transferred reservation so incomplete ordinary output
-  cannot be finalized as completed. The manifest persists the supervisor PID
+  publication failure even if the supervisor is killed, and keeps the private
+  directory and output-file identities pinned so replacement before supervisor
+  startup is rejected while replacement contents are preserved; abort after a
+  fast transfer also removes the transferred result, its seal, and transfer
+  markers. The supervisor verifies a single-link regular output without
+  blocking on FIFO or other nonregular replacements, rejects atomic rename
+  publication over the supplied path, verifies copied byte count and re-reads
+  and rehashes the source after transfer to reject truncation or background
+  changes, marks pending transfer in the run directory, and abandons a
+  partially transferred reservation—including a truncate fallback when
+  quarantine restoration leaves the partial entry behind—so incomplete
+  ordinary output cannot be finalized as completed. Interrupted transfers are
+  reconciled as exited with the partial reservation, seal, and markers removed
+  rather than accepted as completed. The manifest persists the supervisor PID
   and identity so every refresh path keeps the run live while either executor
   or supervisor probe reports live, including a recorded supervisor PID without
-  a captured identity, and a live supervisor publishing a seal during an
-  unfinalized read keeps status running rather than failing refresh; it records
+  a captured identity, and a live supervisor publishing a seal or
+  removing an empty verified reservation during an unfinalized read keeps
+  status running rather than failing refresh; it records
   the reserved result identity, removes empty reservations under the run-directory
   lock after no-output exits (or the watcher or manual locked status refresh
   removes an identity-matching zero-byte reservation after abrupt termination,

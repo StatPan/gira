@@ -17,9 +17,91 @@ import (
 )
 
 const (
-	runResultSealName          = ".gira-result-seal.json"
-	runResultSealSchemaVersion = "gira-run-result-seal/v2"
+	runResultSealName              = ".gira-result-seal.json"
+	runResultSealSchemaVersion     = "gira-run-result-seal/v2"
+	runResultTransferMarkerName    = ".gira-result-transfer"
+	runResultTransferredMarkerName = ".gira-result-transferred"
 )
+
+func runResultTransferPending(runDir *anchoredDir) (bool, error) {
+	if runDir == nil {
+		return false, fmt.Errorf("run directory handle is missing")
+	}
+	file, err := runDir.openRead(runResultTransferMarkerName)
+	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) || os.IsNotExist(err) {
+			return false, nil
+		}
+		return false, err
+	}
+	info, statErr := file.Stat()
+	closeErr := file.Close()
+	if statErr != nil {
+		return false, statErr
+	}
+	if closeErr != nil {
+		return false, closeErr
+	}
+	if !info.Mode().IsRegular() {
+		return false, fmt.Errorf("run result transfer marker is not a regular file")
+	}
+	return true, nil
+}
+
+func readResultTransferCompleteMarker(runDir *anchoredDir) (string, error) {
+	if runDir == nil {
+		return "", fmt.Errorf("run directory handle is missing")
+	}
+	file, err := runDir.openRead(runResultTransferredMarkerName)
+	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) || os.IsNotExist(err) {
+			return "", nil
+		}
+		return "", err
+	}
+	data, readErr := io.ReadAll(file)
+	closeErr := file.Close()
+	if readErr != nil {
+		return "", readErr
+	}
+	if closeErr != nil {
+		return "", closeErr
+	}
+	return strings.TrimSpace(string(data)), nil
+}
+
+func clearRunResultTransferMarkers(runDir *anchoredDir) error {
+	if runDir == nil {
+		return fmt.Errorf("run directory handle is missing")
+	}
+	var errs []error
+	for _, name := range []string{runResultTransferMarkerName, runResultTransferredMarkerName} {
+		file, err := runDir.openRead(name)
+		if err != nil {
+			if errors.Is(err, fs.ErrNotExist) || os.IsNotExist(err) {
+				continue
+			}
+			errs = append(errs, fmt.Errorf("open result transfer marker %q: %w", name, err))
+			continue
+		}
+		info, statErr := file.Stat()
+		_ = file.Close()
+		if statErr != nil {
+			errs = append(errs, fmt.Errorf("inspect result transfer marker %q: %w", name, statErr))
+			continue
+		}
+		if err := runDir.removeIfMatchesChecked(name, info, false); err != nil {
+			errs = append(errs, fmt.Errorf("remove result transfer marker %q: %w", name, err))
+			continue
+		}
+		if _, statErr := runDir.openRead(name); statErr == nil {
+			errs = append(errs, fmt.Errorf("result transfer marker %q remained after cleanup", name))
+		} else if !errors.Is(statErr, fs.ErrNotExist) && !os.IsNotExist(statErr) {
+			errs = append(errs, fmt.Errorf("verify result transfer marker %q cleanup: %w", name, statErr))
+		}
+	}
+	return errors.Join(errs...)
+}
 
 type runResultSeal struct {
 	SchemaVersion string `json:"schema_version"`
@@ -229,6 +311,7 @@ type PreparedExecutor struct {
 	dir              *anchoredDir
 	keepResult       *os.File
 	outputAlias      *executorOutputAlias
+	resultIdentity   string
 	executorPID      int
 	executorIdentity string
 }
@@ -464,7 +547,11 @@ func PrepareRunExecutor(manifest RunManifest, command []string) (*PreparedExecut
 	if hasWorkDir {
 		supervisorArgs = append(supervisorArgs, "--workdir-fd=7", "--workdir-check="+manifest.WorkDir)
 	}
-	supervisorArgs = append(supervisorArgs, "--result-alias-name="+outputAlias.dirName)
+	supervisorArgs = append(supervisorArgs,
+		"--result-alias-name="+outputAlias.dirName,
+		"--result-alias-dir-identity="+outputAlias.dirIdentity,
+		"--result-alias-file-identity="+outputAlias.fileIdentity,
+	)
 	supervisorArgs = append(supervisorArgs, resolvedCommand...)
 	aliasParent := outputAlias.parentDescriptor()
 	extraFiles := []*os.File{resultFile, ackWrite, dirClone, aliasParent}
@@ -474,16 +561,17 @@ func PrepareRunExecutor(manifest RunManifest, command []string) (*PreparedExecut
 		parentFiles = append(parentFiles, workDirClone)
 	}
 	return &PreparedExecutor{
-		Executable:  supervisorExecutable,
-		Args:        supervisorArgs,
-		InitialDir:  initialDir,
-		ExtraFiles:  extraFiles,
-		ackRead:     ackRead,
-		parentFiles: parentFiles,
-		resultInfo:  resultInfo,
-		dir:         dir,
-		keepResult:  resultFile,
-		outputAlias: outputAlias,
+		Executable:     supervisorExecutable,
+		Args:           supervisorArgs,
+		InitialDir:     initialDir,
+		ExtraFiles:     extraFiles,
+		ackRead:        ackRead,
+		parentFiles:    parentFiles,
+		resultInfo:     resultInfo,
+		dir:            dir,
+		keepResult:     resultFile,
+		outputAlias:    outputAlias,
+		resultIdentity: resultIdentity,
 	}, nil
 }
 
@@ -541,11 +629,54 @@ func (p *PreparedExecutor) Abort() error {
 		aliasErr = p.outputAlias.cleanup()
 	}
 	var removeErr error
+	var markerErr error
 	if p.dir != nil && p.resultInfo != nil {
-		removeErr = p.dir.removeIfMatches("result.md", p.resultInfo)
+		pending, pendingErr := runResultTransferPending(p.dir)
+		completeIdentity, completeErr := readResultTransferCompleteMarker(p.dir)
+		transferred := completeIdentity != "" && completeIdentity == p.resultIdentity
+		if pendingErr != nil || completeErr != nil {
+			markerErr = errors.Join(pendingErr, completeErr)
+			removeErr = p.dir.removeIfMatches("result.md", p.resultInfo)
+		} else if pending || transferred {
+			dirClone, cloneErr := p.dir.cloneHandle()
+			if cloneErr != nil {
+				removeErr = cloneErr
+			} else {
+				removeErr = abandonSupervisorResult(p.keepResult, dirClone, false)
+				p.keepResult = nil
+			}
+			if removeErr == nil {
+				seal, sealErr := readRunResultSeal(p.dir)
+				if sealErr != nil {
+					removeErr = fmt.Errorf("read run result seal during abort: %w", sealErr)
+				} else if seal != nil {
+					if seal.Identity != p.resultIdentity {
+						removeErr = fmt.Errorf("run result seal identity changed during abort")
+					} else {
+						sealFile, openErr := p.dir.openRead(runResultSealName)
+						if openErr != nil && !errors.Is(openErr, fs.ErrNotExist) && !os.IsNotExist(openErr) {
+							removeErr = fmt.Errorf("open run result seal during abort: %w", openErr)
+						} else if openErr == nil {
+							sealInfo, statErr := sealFile.Stat()
+							_ = sealFile.Close()
+							if statErr != nil {
+								removeErr = fmt.Errorf("inspect run result seal during abort: %w", statErr)
+							} else {
+								removeErr = p.dir.removeIfMatchesChecked(runResultSealName, sealInfo, false)
+							}
+						}
+					}
+				}
+			}
+			if removeErr == nil {
+				removeErr = clearRunResultTransferMarkers(p.dir)
+			}
+		} else {
+			removeErr = p.dir.removeIfMatches("result.md", p.resultInfo)
+		}
 	}
 	p.ReleaseResult()
-	return errors.Join(aliasErr, removeErr)
+	return errors.Join(aliasErr, markerErr, removeErr)
 }
 
 // WaitStarted waits for the supervisor to confirm that the resolved executor
@@ -622,9 +753,22 @@ func RunVerifiedExecutorSupervisor(args []string) int {
 		args = args[2:]
 	}
 	resultAliasName := ""
-	if len(args) > 0 && strings.HasPrefix(args[0], "--result-alias-name=") {
-		resultAliasName = strings.TrimPrefix(args[0], "--result-alias-name=")
+	resultAliasDirIdentity := ""
+	resultAliasFileIdentity := ""
+	for _, prefix := range []string{"--result-alias-name=", "--result-alias-dir-identity=", "--result-alias-file-identity="} {
+		if len(args) == 0 || !strings.HasPrefix(args[0], prefix) {
+			return reportFailure(fmt.Errorf("missing %s argument", strings.TrimSuffix(prefix, "=")))
+		}
+		value := strings.TrimPrefix(args[0], prefix)
 		args = args[1:]
+		switch prefix {
+		case "--result-alias-name=":
+			resultAliasName = value
+		case "--result-alias-dir-identity=":
+			resultAliasDirIdentity = value
+		case "--result-alias-file-identity=":
+			resultAliasFileIdentity = value
+		}
 	}
 	if len(args) == 0 {
 		return reportFailure(fmt.Errorf("missing executor command"))
@@ -638,7 +782,7 @@ func RunVerifiedExecutorSupervisor(args []string) int {
 		_ = dirFile.Close()
 		return reportFailure(fmt.Errorf("executor output parent descriptor is unavailable"))
 	}
-	alias, aliasErr := openSupervisorResultAlias(aliasParent, resultAliasName)
+	alias, aliasErr := openSupervisorResultAlias(aliasParent, resultAliasName, resultAliasDirIdentity, resultAliasFileIdentity)
 	if aliasErr != nil {
 		_ = dirFile.Close()
 		return reportFailure(fmt.Errorf("prepare executor output alias: %w", aliasErr))
@@ -711,20 +855,37 @@ func RunVerifiedExecutorSupervisor(args []string) int {
 		if exitCode == 0 {
 			exitCode = 1
 		}
-	} else if copyErr := alias.copyToResult(resultFile); copyErr != nil {
-		_, _ = fmt.Fprintf(os.Stderr, "gira executor output copy: %v\n", copyErr)
-		if abandonErr := abandonSupervisorResult(resultFile, dirFile, holdResultOnly); abandonErr != nil {
-			_, _ = fmt.Fprintf(os.Stderr, "gira executor output abandon: %v\n", abandonErr)
+	} else {
+		copyErr := markResultTransferPending(dirFile)
+		if copyErr == nil {
+			copyErr = alias.copyToResult(resultFile)
 		}
-		if exitCode == 0 {
-			exitCode = 1
+		if copyErr == nil && holdResultOnly {
+			if info, statErr := resultFile.Stat(); statErr != nil {
+				copyErr = fmt.Errorf("inspect transferred ordinary result: %w", statErr)
+			} else {
+				copyErr = writeResultTransferCompleteMarker(dirFile, fileSystemIdentity(resultFile, info))
+			}
+			if copyErr == nil {
+				copyErr = clearResultTransferMarker(dirFile)
+			}
 		}
-	} else if holdResultOnly {
-		if err := cleanupHeldResultDescriptor(resultFile, dirFile); err != nil {
-			_, _ = fmt.Fprintf(os.Stderr, "gira held result cleanup: %v\n", err)
+		if copyErr != nil {
+			_, _ = fmt.Fprintf(os.Stderr, "gira executor output copy: %v\n", copyErr)
+			abandonErr := abandonSupervisorResult(resultFile, dirFile, holdResultOnly)
+			if abandonErr != nil {
+				_, _ = fmt.Fprintf(os.Stderr, "gira executor output abandon: %v\n", abandonErr)
+			}
+			if exitCode == 0 {
+				exitCode = 1
+			}
+		} else if holdResultOnly {
+			if err := cleanupHeldResultDescriptor(resultFile, dirFile); err != nil {
+				_, _ = fmt.Fprintf(os.Stderr, "gira held result cleanup: %v\n", err)
+			}
+		} else if err := cleanupVerifiedResultDescriptors(resultFile, dirFile, exitCode); err != nil {
+			_, _ = fmt.Fprintf(os.Stderr, "gira verified result cleanup: %v\n", err)
 		}
-	} else if err := cleanupVerifiedResultDescriptors(resultFile, dirFile, exitCode); err != nil {
-		_, _ = fmt.Fprintf(os.Stderr, "gira verified result cleanup: %v\n", err)
 	}
 	if exitCode == 0 {
 		return 0

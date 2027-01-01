@@ -259,26 +259,48 @@ func normalizeWorkspaceInitScope(value string) (string, error) {
 }
 
 func workspaceInitCheckoutRepo(path string, repos []string) (string, error) {
-	if _, err := os.Stat(path); err != nil {
-		if os.IsNotExist(err) {
-			if len(repos) > 0 {
-				return repos[0], nil
-			}
-			return "", fmt.Errorf("workspace init requires at least one repository")
-		}
-		return "", fmt.Errorf("workspace init could not inspect checkout path %q: %w", path, err)
-	}
-	origin, ok, err := repoContextFromGitOrigin(path, ExecCommandRunner{})
+	probe, err := nearestExistingCheckoutPath(path)
 	if err != nil {
-		return "", fmt.Errorf("workspace init could not determine checkout repository: %w", err)
+		return "", err
 	}
-	if ok {
-		return origin.FullName(), nil
+	if probe != "" {
+		origin, ok, err := repoContextFromGitOrigin(probe, ExecCommandRunner{})
+		if err != nil {
+			return "", fmt.Errorf("workspace init could not determine checkout repository: %w", err)
+		}
+		if ok {
+			return origin.FullName(), nil
+		}
 	}
 	if len(repos) > 0 {
 		return repos[0], nil
 	}
 	return "", fmt.Errorf("workspace init requires at least one repository")
+}
+
+func nearestExistingCheckoutPath(path string) (string, error) {
+	current := strings.TrimSpace(path)
+	if current == "" {
+		current = "."
+	}
+	current = filepath.Clean(current)
+	for {
+		info, err := os.Stat(current)
+		if err == nil {
+			if !info.IsDir() {
+				return "", fmt.Errorf("workspace init path %q must be a directory", current)
+			}
+			return current, nil
+		}
+		if !os.IsNotExist(err) {
+			return "", fmt.Errorf("workspace init could not inspect checkout path %q: %w", current, err)
+		}
+		parent := filepath.Dir(current)
+		if parent == current {
+			return "", nil
+		}
+		current = parent
+	}
 }
 
 func renderWorkspaceInitConfig(name string, owner string, inboxRepo string, checkoutRepo string, repos []string, project ProjectConfig) string {

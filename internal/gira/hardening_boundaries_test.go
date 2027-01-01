@@ -259,3 +259,24 @@ func TestLocalBranchPolicyMatchesRepoNameCaseInsensitively(t *testing.T) {
 		t.Fatalf("local policy was discarded for case-only repo difference: %+v", policy)
 	}
 }
+
+func TestPrepareWorkPRBranchPushAcceptsSupportedSSHTransportAliases(t *testing.T) {
+	repo := ParseRepoRefMust("StatPan/gira")
+	for _, origin := range []string{
+		"git+ssh://git@github.com/StatPan/gira.git",
+		"ssh+git://git@github.com/StatPan/gira.git",
+	} {
+		runner := &workRunner{outputs: map[string][]byte{
+			"git branch --show-current":                 []byte("issue-126-work-command\n"),
+			"git remote get-url origin":                 []byte(origin + "\n"),
+			"git remote get-url --push --all origin":    []byte(origin + "\n"),
+			"git push -u origin issue-126-work-command": nil,
+		}, errs: map[string]error{
+			"git rev-parse --abbrev-ref --symbolic-full-name @{u}": errors.New("fatal: no upstream configured"),
+		}}
+		push, err := prepareWorkPRBranchPush(repo, devStartIssue{Number: 126, Title: "Work command"}, 126, "main", false, runner)
+		if err != nil || push.Status != "applied" {
+			t.Fatalf("SSH alias %q should be accepted: push=%+v err=%v", origin, push, err)
+		}
+	}
+}

@@ -485,7 +485,7 @@ func ParseGitHubRemoteRepo(remoteURL string) (RepoRef, error) {
 		return RepoRef{}, fmt.Errorf("parse remote URL: %w", err)
 	}
 	switch strings.ToLower(parsed.Scheme) {
-	case "https", "http", "ssh", "git":
+	case "https", "http", "ssh", "git", "git+ssh", "ssh+git":
 	default:
 		return RepoRef{}, fmt.Errorf("remote URL scheme is not supported for GitHub remotes")
 	}

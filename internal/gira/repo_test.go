@@ -20,6 +20,8 @@ func TestParseGitHubRemoteRepo(t *testing.T) {
 		{name: "git", remote: "git://github.com/StatPan/gira.git", want: "StatPan/gira"},
 		{name: "ssh scp", remote: "git@github.com:StatPan/gira.git", want: "StatPan/gira"},
 		{name: "ssh url", remote: "ssh://git@github.com/StatPan/gira.git", want: "StatPan/gira"},
+		{name: "git+ssh url", remote: "git+ssh://git@github.com/StatPan/gira.git", want: "StatPan/gira"},
+		{name: "ssh+git url", remote: "ssh+git://git@github.com/StatPan/gira.git", want: "StatPan/gira"},
 	}
 
 	for _, tc := range cases {

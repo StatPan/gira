@@ -262,3 +262,31 @@ func TestWorkspaceInitCreatesConfigInNewDirectory(t *testing.T) {
 		t.Fatalf("unexpected new directory config:\n%s", content)
 	}
 }
+
+func TestWorkspaceInitNewDirectoryInsideCheckoutUsesCheckoutOrigin(t *testing.T) {
+	defaultGlobalConfigRootForTest(t)
+	checkout := chdirTemp(t)
+	initCheckoutWithOrigin(t, checkout, "https://github.com/StatPan/checkout.git")
+	dest := filepath.Join(checkout, "new", "nested")
+	report, err := BuildWorkspaceInitReport(WorkspaceInitInput{
+		InboxRepo: "StatPan/backlog",
+		Repos:     []string{"StatPan/other"},
+		Path:      dest,
+		Apply:     true,
+	})
+	if err != nil {
+		t.Fatalf("workspace init under new nested checkout directory failed: %v", err)
+	}
+	content := readText(t, report.ConfigPath)
+	if !strings.Contains(content, "repo: StatPan/checkout\n") {
+		t.Fatalf("new directory config should use ancestor checkout origin:\n%s", content)
+	}
+	t.Chdir(dest)
+	resolved, err := ResolveWorkspaceConfig("")
+	if err != nil {
+		t.Fatalf("implicit workspace resolution rejected new nested config: %v", err)
+	}
+	if resolved.Source != "repo_local_contract" || resolved.InboxRepo.FullName() != "StatPan/backlog" {
+		t.Fatalf("unexpected resolved workspace: %+v", resolved)
+	}
+}

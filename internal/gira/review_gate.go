@@ -370,8 +370,11 @@ func BuildMergeQueue(client ReviewGateClient, now time.Time, apply bool) (MergeQ
 				// instead of the review gate's native-approval blocker.
 				suppressReviewGateApprovalBlocker(&item)
 			}
-			applyFreshMergeQueueCheckStatus(&item, decision.CheckStatus)
+			freshHeadMatches := !canPinHead || (isFullCommitSHA(decision.HeadSHA) && isFullCommitSHA(item.PR.HeadSHA) && strings.EqualFold(strings.TrimSpace(item.PR.HeadSHA), strings.TrimSpace(decision.HeadSHA)))
 			if decision.Blocker != "" {
+				if freshHeadMatches {
+					applyFreshMergeQueueCheckStatus(&item, decision.CheckStatus)
+				}
 				appendFinishBlocker(&item, decision.Blocker, decision.Remediation, nil)
 				blocked = append(blocked, item)
 				continue
@@ -382,12 +385,13 @@ func BuildMergeQueue(client ReviewGateClient, now time.Time, apply bool) (MergeQ
 					blocked = append(blocked, item)
 					continue
 				}
-				if !isFullCommitSHA(item.PR.HeadSHA) || !strings.EqualFold(strings.TrimSpace(item.PR.HeadSHA), strings.TrimSpace(decision.HeadSHA)) {
+				if !freshHeadMatches {
 					appendFinishBlocker(&item, "merge_queue_head_changed", "PR head changed after the queue listing; rerun gira merge queue so CI and policy are evaluated for the current head.", nil)
 					blocked = append(blocked, item)
 					continue
 				}
 			}
+			applyFreshMergeQueueCheckStatus(&item, decision.CheckStatus)
 		}
 		if len(item.Blockers) > 0 {
 			blocked = append(blocked, item)

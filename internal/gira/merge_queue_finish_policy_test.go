@@ -1127,3 +1127,109 @@ func TestMergeQueueFreshPendingChecksReplaceStaleFailingBlocker(t *testing.T) {
 		}
 	}
 }
+
+func TestMergeQueueHeadDriftDoesNotApplyFreshCheckStatusToListedItem(t *testing.T) {
+	t.Chdir(t.TempDir())
+	const (
+		prNumber   = 127
+		listedHead = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+		freshHead  = "dddddddddddddddddddddddddddddddddddddddd"
+		baseSHA    = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+	)
+	now := time.Date(2026, 5, 1, 0, 0, 0, 0, time.UTC)
+	status := DevPRStatusResult{
+		PRNumber:       prNumber,
+		HeadSHA:        freshHead,
+		BaseSHA:        baseSHA,
+		ReviewDecision: "REVIEW_REQUIRED",
+		Binding:        DevPRBinding{Trusted: true, BaseRef: "main"},
+	}
+	receipt := qaIndependentReceipt(status, "qa-recorder")
+	reviews := []finishReview{qaReceiptReview(t, 813, "qa-recorder", receipt)}
+	runner := recordedOnlyMergeQueueRunner(t, prNumber, freshHead, baseSHA, reviews)
+	runner.outputs[fmt.Sprintf("gh pr view %d --repo StatPan/gira --json number,state,isDraft,reviewDecision,headRefOid,headRefName,isCrossRepository,baseRefOid,baseRefName,url,author,statusCheckRollup", prNumber)] = mustJSON(t, map[string]any{
+		"number":         prNumber,
+		"state":          "OPEN",
+		"isDraft":        false,
+		"reviewDecision": "APPROVED",
+		"headRefOid":     freshHead,
+		"baseRefOid":     baseSHA,
+		"baseRefName":    "main",
+		"url":            "https://github.com/StatPan/gira/pull/127",
+		"author":         map[string]string{"login": "pr-author-fixture"},
+		"statusCheckRollup": []map[string]any{
+			{"__typename": "CheckRun", "status": "COMPLETED", "conclusion": "SUCCESS"},
+		},
+	})
+	client := recordedOnlyMergeQueueClient(t, runner, prNumber, freshHead)
+	client.prs[0].HeadSHA = listedHead
+	client.prs[0].ReviewDecision = "REVIEW_REQUIRED"
+	client.prs[0].CheckStatus = "failing"
+
+	report, err := BuildMergeQueue(client, now, false)
+	if err != nil {
+		t.Fatalf("BuildMergeQueue err=%v", err)
+	}
+	if len(report.Candidates) != 0 || len(report.Blocked) != 1 {
+		t.Fatalf("head drift must stay blocked: report=%+v", report)
+	}
+	item := report.Blocked[0]
+	if item.PR.CheckStatus != "failing" || !contains(item.Blockers, "merge_queue_head_changed") || !contains(item.Blockers, BlockerFailingChecks) || contains(item.Blockers, BlockerChecksPending) {
+		t.Fatalf("head drift attributed fresh passing checks to listed failing head: %+v", item)
+	}
+}
+
+func TestApplyFreshMergeQueueCheckStatusTransitions(t *testing.T) {
+	tests := []struct {
+		name         string
+		fresh        string
+		wantStatus   string
+		wantBlocker  string
+		dropBlocker  string
+		addedMessage string
+	}{
+		{name: "pending to passing", fresh: "passing", wantStatus: "passing", dropBlocker: BlockerChecksPending},
+		{name: "failing to passing", fresh: "passing", wantStatus: "passing", dropBlocker: BlockerFailingChecks},
+		{name: "pending to failing", fresh: "failing", wantStatus: "failing", wantBlocker: BlockerFailingChecks, dropBlocker: BlockerChecksPending, addedMessage: "pull request checks are failing"},
+		{name: "failing to pending", fresh: "pending", wantStatus: "pending", wantBlocker: BlockerChecksPending, dropBlocker: BlockerFailingChecks, addedMessage: "pull request checks are still pending"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			oldBlocker := tc.dropBlocker
+			item := ReviewQueueItem{
+				PR:       ReviewPR{Number: 130, CheckStatus: oldBlocker},
+				Blockers: []string{oldBlocker, "other_blocker"},
+				Findings: []ReviewGateFinding{{Code: oldBlocker, Message: "stale"}},
+			}
+			applyFreshMergeQueueCheckStatus(&item, tc.fresh)
+			if item.PR.CheckStatus != tc.wantStatus {
+				t.Fatalf("check status = %q, want %q", item.PR.CheckStatus, tc.wantStatus)
+			}
+			if contains(item.Blockers, oldBlocker) {
+				t.Fatalf("stale blocker %q was retained: %v", oldBlocker, item.Blockers)
+			}
+			if !contains(item.Blockers, "other_blocker") {
+				t.Fatalf("unrelated blocker was removed: %v", item.Blockers)
+			}
+			for _, finding := range item.Findings {
+				if finding.Code == oldBlocker {
+					t.Fatalf("stale finding %q was retained: %+v", oldBlocker, item.Findings)
+				}
+			}
+			if tc.wantBlocker != "" && !contains(item.Blockers, tc.wantBlocker) {
+				t.Fatalf("missing fresh blocker %q: %v", tc.wantBlocker, item.Blockers)
+			}
+			if tc.addedMessage != "" {
+				found := false
+				for _, finding := range item.Findings {
+					if finding.Code == tc.wantBlocker && finding.Message == tc.addedMessage {
+						found = true
+					}
+				}
+				if !found {
+					t.Fatalf("missing fresh finding %q: %+v", tc.wantBlocker, item.Findings)
+				}
+			}
+		})
+	}
+}

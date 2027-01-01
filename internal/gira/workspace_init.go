@@ -270,30 +270,81 @@ func normalizeWorkspaceInitScope(value string) (string, error) {
 func workspaceInitValidateDestinationOwner(configPath string, inputPath string) error {
 	canonicalInput := canonicalWorkspaceIdentityPath(inputPath)
 	canonicalDestination := canonicalWorkspaceIdentityPath(configPath)
-	probe, err := nearestExistingCheckoutPath(canonicalInput)
+	inputProbe, err := nearestExistingCheckoutPath(canonicalInput)
 	if err != nil {
 		return err
 	}
-	checkoutRoot := ""
-	if strings.TrimSpace(probe) != "" {
-		if out, err := (ExecCommandRunner{}).Run("git", "-C", probe, "rev-parse", "--show-toplevel"); err == nil {
-			if top := strings.TrimRight(string(out), "\r\n"); top != "" {
-				checkoutRoot = canonicalWorkspaceIdentityPath(top)
-			}
-		} else if !isGitOriginAbsentError(err, probe) {
-			return fmt.Errorf("workspace init could not determine destination checkout root: %w", err)
-		}
+	inputRoot, hasInputRoot, err := workspaceInitGitTopLevel(inputProbe)
+	if err != nil {
+		return fmt.Errorf("workspace init could not determine configured path checkout root: %w", err)
 	}
-	if checkoutRoot != "" {
-		if !workspaceInitPathWithinRoot(canonicalDestination, checkoutRoot) {
-			return fmt.Errorf("workspace init destination %q resolves to %q outside checkout %q; refusing to write another checkout's config", configPath, canonicalDestination, checkoutRoot)
+	destinationParent, err := nearestExistingWorkspaceDirectory(filepath.Dir(canonicalDestination))
+	if err != nil {
+		return err
+	}
+	destinationRoot, hasDestinationRoot, err := workspaceInitGitTopLevel(destinationParent)
+	if err != nil {
+		return fmt.Errorf("workspace init could not determine destination checkout root: %w", err)
+	}
+	if hasInputRoot {
+		if !hasDestinationRoot || destinationRoot != inputRoot {
+			actualRoot := destinationRoot
+			if actualRoot == "" {
+				actualRoot = "no checkout"
+			}
+			return fmt.Errorf("workspace init destination %q resolves to %q (checkout %q) outside checkout %q; refusing to write another checkout's config", configPath, canonicalDestination, actualRoot, inputRoot)
+		}
+		if !workspaceInitPathWithinRoot(canonicalDestination, inputRoot) {
+			return fmt.Errorf("workspace init destination %q resolves to %q outside checkout %q; refusing to write another checkout's config", configPath, canonicalDestination, inputRoot)
 		}
 		return nil
+	}
+	if hasDestinationRoot {
+		return fmt.Errorf("workspace init destination %q resolves to %q inside checkout %q outside configured path %q; refusing to write another checkout's config", configPath, canonicalDestination, destinationRoot, canonicalInput)
 	}
 	if !workspaceInitPathWithinRoot(canonicalDestination, canonicalInput) {
 		return fmt.Errorf("workspace init destination %q resolves outside configured path %q; refusing to follow a cross-checkout symlink", configPath, canonicalInput)
 	}
 	return nil
+}
+
+func workspaceInitGitTopLevel(probe string) (string, bool, error) {
+	if strings.TrimSpace(probe) == "" {
+		return "", false, nil
+	}
+	out, err := (ExecCommandRunner{}).Run("git", "-C", probe, "rev-parse", "--show-toplevel")
+	if err != nil {
+		if isGitOriginAbsentError(err, probe) {
+			return "", false, nil
+		}
+		return "", false, err
+	}
+	top := strings.TrimRight(string(out), "\r\n")
+	if strings.TrimSpace(top) == "" {
+		return "", false, nil
+	}
+	return canonicalWorkspaceIdentityPath(top), true, nil
+}
+
+func nearestExistingWorkspaceDirectory(path string) (string, error) {
+	current := filepath.Clean(path)
+	for {
+		info, err := os.Stat(current)
+		if err == nil {
+			if !info.IsDir() {
+				return "", fmt.Errorf("workspace init destination parent %q is not a directory", current)
+			}
+			return current, nil
+		}
+		if !os.IsNotExist(err) {
+			return "", fmt.Errorf("workspace init could not inspect destination parent %q: %w", current, err)
+		}
+		parent := filepath.Dir(current)
+		if parent == current {
+			return "", nil
+		}
+		current = parent
+	}
 }
 
 func workspaceInitPathWithinRoot(path string, root string) bool {

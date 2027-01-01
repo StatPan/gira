@@ -57,6 +57,24 @@ func (r *workRunner) Run(name string, args ...string) ([]byte, error) {
 	if strings.HasPrefix(key, "git update-ref refs/remotes/origin/") {
 		return nil, nil
 	}
+	if key == "git config --get-all remote.origin.pushurl" {
+		return nil, fmt.Errorf("exit status 1")
+	}
+	if key == "git config --get-all remote.origin.url" {
+		if out, ok := r.outputs["git remote get-url --push --all origin"]; ok && len(out) > 0 {
+			return out, nil
+		}
+		if out, ok := r.outputs["git remote get-url origin"]; ok && len(out) > 0 {
+			return out, nil
+		}
+		return []byte("https://github.com/StatPan/gira.git\n"), nil
+	}
+	if key == "git config --get-all remote.origin.fetch" {
+		return []byte("+refs/heads/*:refs/remotes/origin/*\n"), nil
+	}
+	if strings.HasPrefix(key, "git rev-parse --verify --quiet refs/remotes/origin/") {
+		return nil, fmt.Errorf("exit status 1")
+	}
 	if out, err, handled := finishReviewPolicyFixtureResponse(key); handled {
 		return out, err
 	}

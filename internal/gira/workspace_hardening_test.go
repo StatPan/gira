@@ -1273,3 +1273,88 @@ func TestWorkspaceInitRegisteredPathSymlinkAliasRetainsDuplicateDetection(t *tes
 		t.Fatalf("duplicate canonical registered paths were not detected: %v", err)
 	}
 }
+
+func TestWorkspaceInitRejectsOverwriteIntoNestedCheckoutBeforeWrite(t *testing.T) {
+	for _, dryRun := range []bool{true, false} {
+		t.Run(fmt.Sprintf("dryRun=%t", dryRun), func(t *testing.T) {
+			defaultGlobalConfigRootForTest(t)
+			outer := t.TempDir()
+			initCheckoutWithOrigin(t, outer, "https://github.com/StatPan/outer.git")
+			nested := filepath.Join(outer, "nested")
+			if err := os.MkdirAll(nested, 0o755); err != nil {
+				t.Fatalf("mkdir nested checkout: %v", err)
+			}
+			initCheckoutWithOrigin(t, nested, "https://github.com/StatPan/nested.git")
+			nestedConfig := filepath.Join(nested, ".gira", "config.yaml")
+			original := "repo: StatPan/nested\nprofiles:\n  default:\n    labels: []\n"
+			writeTestFile(t, nestedConfig, original)
+			destination := filepath.Join(outer, ".gira", "config.yaml")
+			writeTestFile(t, filepath.Join(outer, ".gira", "placeholder"), "x\n")
+			if err := os.Remove(destination); err != nil && !os.IsNotExist(err) {
+				t.Fatalf("remove placeholder config: %v", err)
+			}
+			if err := os.Symlink(nestedConfig, destination); err != nil {
+				t.Fatalf("symlink nested destination: %v", err)
+			}
+			_, err := BuildWorkspaceInitReport(WorkspaceInitInput{
+				InboxRepo: "StatPan/backlog",
+				Repos:     []string{"StatPan/outer"},
+				Path:      outer,
+				Overwrite: true,
+				DryRun:    dryRun,
+				Apply:     !dryRun,
+			})
+			if err == nil || !strings.Contains(err.Error(), "another checkout") {
+				t.Fatalf("nested checkout destination was accepted: %v", err)
+			}
+			if got := readText(t, nestedConfig); got != original {
+				t.Fatalf("nested checkout destination bytes changed:\n%s", got)
+			}
+		})
+	}
+}
+
+func TestWorkspaceInitRejectsDanglingSymlinkIntoOtherCheckoutBeforeCreate(t *testing.T) {
+	for _, dryRun := range []bool{true, false} {
+		t.Run(fmt.Sprintf("dryRun=%t", dryRun), func(t *testing.T) {
+			defaultGlobalConfigRootForTest(t)
+			dirA := t.TempDir()
+			dirB := t.TempDir()
+			initCheckoutWithOrigin(t, dirA, "https://github.com/StatPan/a.git")
+			initCheckoutWithOrigin(t, dirB, "https://github.com/StatPan/b.git")
+			if err := os.MkdirAll(filepath.Join(dirB, ".gira"), 0o755); err != nil {
+				t.Fatalf("mkdir target .gira: %v", err)
+			}
+			targetB := filepath.Join(dirB, ".gira", "config.yaml")
+			destinationA := filepath.Join(dirA, ".gira", "config.yaml")
+			if err := os.MkdirAll(filepath.Dir(destinationA), 0o755); err != nil {
+				t.Fatalf("mkdir source .gira: %v", err)
+			}
+			if err := os.Symlink(targetB, destinationA); err != nil {
+				t.Fatalf("symlink dangling destination: %v", err)
+			}
+			canonical := canonicalWorkspaceIdentityPath(destinationA)
+			wantCanonical := canonicalWorkspaceIdentityPath(targetB)
+			if canonical != wantCanonical {
+				t.Fatalf("canonical dangling destination = %q, want %q", canonical, wantCanonical)
+			}
+			_, err := BuildWorkspaceInitReport(WorkspaceInitInput{
+				InboxRepo: "StatPan/backlog",
+				Repos:     []string{"StatPan/a"},
+				Path:      dirA,
+				Overwrite: true,
+				DryRun:    dryRun,
+				Apply:     !dryRun,
+			})
+			if err == nil || !strings.Contains(err.Error(), "another checkout") {
+				t.Fatalf("dangling cross-checkout destination was accepted: %v", err)
+			}
+			if _, statErr := os.Stat(targetB); !os.IsNotExist(statErr) {
+				t.Fatalf("dangling destination target was created, stat err=%v", statErr)
+			}
+			if target, readErr := os.Readlink(destinationA); readErr != nil || target != targetB {
+				t.Fatalf("source symlink changed: target=%q err=%v", target, readErr)
+			}
+		})
+	}
+}

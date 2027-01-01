@@ -1160,6 +1160,9 @@ func OpenWorkPRWithOptions(repo RepoRef, issueNumber int, options WorkPROptions,
 				result.NextStatus = "Done"
 				result.Blockers = []string{}
 			} else {
+				if err := validateExistingWorkPRBranchIdentity(issue, prStatus, initialWorkBranch); err != nil {
+					return result, err
+				}
 				if err := validateBase(); err != nil {
 					return result, err
 				}
@@ -1209,6 +1212,9 @@ func OpenWorkPRWithOptions(repo RepoRef, issueNumber int, options WorkPROptions,
 			}
 			return result, nil
 		}
+		if err := validateExistingWorkPRBranchIdentity(freshIssue, freshPR, initialWorkBranch); err != nil {
+			return result, err
+		}
 		freshBase, err := resolveTicketPRBase(repo, freshIssue, runner)
 		if err != nil {
 			return result, err
@@ -1254,14 +1260,10 @@ func OpenWorkPRWithOptions(repo RepoRef, issueNumber int, options WorkPROptions,
 	}
 	if dryRun {
 		push, err := prepareWorkPRBranchPush(repo, issue, issueNumber, base.BaseBranch, dryRun, runner)
+		applyWorkPRBranchPushResult(&result, push)
 		if err != nil {
 			return result, err
 		}
-		result.Branch = push.Branch
-		result.BranchPush = push.Status
-		result.PushRemote = push.Remote
-		result.LocalGit = push.LocalGit
-		result.Warnings = appendUniqueStrings(result.Warnings, push.Warnings...)
 		if push.Status == "planned" {
 			result.Blockers = appendMissingWorkBlocker(result.Blockers, "branch_push_required")
 		}
@@ -1314,14 +1316,10 @@ func OpenWorkPRWithOptions(repo RepoRef, issueNumber int, options WorkPROptions,
 		}
 	}
 	push, err := prepareWorkPRBranchPush(repo, prePushIssue, issueNumber, prePushBase.BaseBranch, dryRun, runner, base.BaseBranch)
+	applyWorkPRBranchPushResult(&result, push)
 	if err != nil {
 		return result, err
 	}
-	result.Branch = push.Branch
-	result.BranchPush = push.Status
-	result.PushRemote = push.Remote
-	result.LocalGit = push.LocalGit
-	result.Warnings = appendUniqueStrings(result.Warnings, push.Warnings...)
 
 	preCreateIssue, err := fetchDevIssue(repo, issueNumber, runner)
 	if err != nil {
@@ -1604,6 +1602,32 @@ func revalidateWorkPRProviderState(repo RepoRef, issueNumber int, knownPRNumber 
 
 func recordedWorkBranchForPR(issue devStartIssue) string {
 	return strings.TrimSpace(ParseTicketLifecycleState(issue.Body).WorkBranch)
+}
+
+func validateExistingWorkPRBranchIdentity(issue devStartIssue, pr DevPRStatusResult, expectedWorkBranch string) error {
+	freshWorkBranch := recordedWorkBranchForPR(issue)
+	if freshWorkBranch != expectedWorkBranch {
+		return fmt.Errorf("recorded work branch changed from %q to %q; refusing to update issue status", expectedWorkBranch, freshWorkBranch)
+	}
+	if expectedWorkBranch == "" {
+		return nil
+	}
+	headRef := strings.TrimSpace(pr.Binding.HeadRef)
+	if headRef == "" {
+		return fmt.Errorf("linked PR branch is unavailable; refusing to update issue status without recorded work branch %q match", expectedWorkBranch)
+	}
+	if headRef != expectedWorkBranch {
+		return fmt.Errorf("linked PR branch %q does not match recorded work branch %q; refusing to update issue status", headRef, expectedWorkBranch)
+	}
+	return nil
+}
+
+func applyWorkPRBranchPushResult(result *WorkPRResult, push workPRBranchPush) {
+	result.Branch = push.Branch
+	result.BranchPush = push.Status
+	result.PushRemote = push.Remote
+	result.LocalGit = push.LocalGit
+	result.Warnings = appendUniqueStrings(result.Warnings, push.Warnings...)
 }
 
 func GetWorkStatus(repo RepoRef, issueNumber int, runner CommandRunner) (WorkStatusResult, error) {
@@ -2198,10 +2222,17 @@ func prepareWorkPRBranchPush(repo RepoRef, issue devStartIssue, issueNumber int,
 		}
 		return nil
 	}
+	trackingRef, err := workPRRemoteTrackingRef(remote, currentBranch, runner)
+	if err != nil {
+		return workPRBranchPush{}, err
+	}
+	expectedUpstream := strings.TrimPrefix(trackingRef, "refs/remotes/")
+	expectedTrackingOld := ""
+	trackingOldKnown := false
 	localHead := ""
 	if upstreamOut, err := runner.Run("git", "rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}"); err == nil {
 		upstream := strings.TrimSpace(string(upstreamOut))
-		if upstream == remote+"/"+currentBranch {
+		if upstream == expectedUpstream {
 			trackingSHA, trackingErr := localUpstreamTrackingSHA(runner)
 			if trackingErr != nil {
 				return workPRBranchPush{}, trackingErr
@@ -2218,30 +2249,31 @@ func prepareWorkPRBranchPush(repo RepoRef, issue devStartIssue, issueNumber int,
 				return workPRBranchPush{}, liveErr
 			}
 			if liveSHA != "" {
-				if liveSHA != trackingSHA {
-					return workPRBranchPush{}, fmt.Errorf("remote branch %s/%s does not match local tracking ref; fetch and reconcile before creating a PR", remote, currentBranch)
-				}
 				var headErr error
 				localHead, headErr = localBranchHeadSHA(currentBranch, runner)
 				if headErr != nil {
 					return workPRBranchPush{}, headErr
 				}
-				if ahead == 0 {
-					if localHead != liveSHA {
-						return workPRBranchPush{}, fmt.Errorf("local branch %s does not match live remote %s/%s; fetch and reconcile before creating a PR", currentBranch, remote, currentBranch)
+				if liveSHA == localHead {
+					if trackingSHA != liveSHA && !dryRun {
+						if err := reconcileWorkPRTrackingRef(trackingRef, localHead, trackingSHA, runner); err != nil {
+							return workPRBranchPush{Branch: currentBranch, Remote: remote, Status: "applied", LocalGit: localGit, Commit: localHead, Warnings: warnings}, fmt.Errorf("reconcile remote-tracking ref after ticket branch publication: %w", err)
+						}
 					}
 					if err := verifyCurrentBranch(); err != nil {
 						return workPRBranchPush{}, err
 					}
 					return workPRBranchPush{Branch: currentBranch, Remote: remote, Status: "skipped", LocalGit: localGit, Commit: localHead, Warnings: warnings}, nil
 				}
-				if localHead == liveSHA {
-					if err := verifyCurrentBranch(); err != nil {
-						return workPRBranchPush{}, err
-					}
-					return workPRBranchPush{Branch: currentBranch, Remote: remote, Status: "skipped", LocalGit: localGit, Commit: localHead, Warnings: warnings}, nil
+				if liveSHA != trackingSHA {
+					return workPRBranchPush{}, fmt.Errorf("remote branch %s/%s does not match local tracking ref; fetch and reconcile before creating a PR", remote, currentBranch)
+				}
+				if ahead == 0 {
+					return workPRBranchPush{}, fmt.Errorf("local branch %s does not match live remote %s/%s; fetch and reconcile before creating a PR", currentBranch, remote, currentBranch)
 				}
 			}
+			expectedTrackingOld = trackingSHA
+			trackingOldKnown = true
 		}
 	}
 	if err := verifyCurrentBranch(); err != nil {
@@ -2257,6 +2289,17 @@ func prepareWorkPRBranchPush(repo RepoRef, issue devStartIssue, issueNumber int,
 			return workPRBranchPush{}, headErr
 		}
 	}
+	if !trackingOldKnown {
+		currentTracking, trackingExists, trackingErr := workPRTrackingRefSHA(trackingRef, runner)
+		if trackingErr != nil {
+			return workPRBranchPush{}, trackingErr
+		}
+		if trackingExists {
+			expectedTrackingOld = currentTracking
+		} else {
+			expectedTrackingOld = workPRZeroOID(localHead)
+		}
+	}
 	latestPushTarget, err := resolveWorkPRPushTarget(repo, runner)
 	if err != nil {
 		return workPRBranchPush{}, err
@@ -2265,7 +2308,7 @@ func prepareWorkPRBranchPush(repo RepoRef, issue devStartIssue, issueNumber int,
 		return workPRBranchPush{}, fmt.Errorf("local repository origin or push URL changed after validation; refusing to push ticket branch")
 	}
 	branchRef := "refs/heads/" + currentBranch
-	for _, pushURL := range pushTarget.pushURLs {
+	for _, pushURL := range pushTarget.rawPushURLs {
 		if _, err := runner.Run("git", "push", "--no-follow-tags", pushURL, localHead+":"+branchRef); err != nil {
 			return workPRBranchPush{Branch: currentBranch, Remote: remote, Status: "failed", LocalGit: localGit, Commit: localHead, Warnings: warnings}, fmt.Errorf("push ticket branch before PR create failed; inspect local git output and credentials outside Gira logs")
 		}
@@ -2278,7 +2321,7 @@ func prepareWorkPRBranchPush(repo RepoRef, issue devStartIssue, issueNumber int,
 	if pushedHead != localHead {
 		return published, fmt.Errorf("local branch %s changed during publication; inspect commits and retry", currentBranch)
 	}
-	if _, err := runner.Run("git", "update-ref", "refs/remotes/"+remote+"/"+currentBranch, localHead); err != nil {
+	if err := reconcileWorkPRTrackingRef(trackingRef, localHead, expectedTrackingOld, runner); err != nil {
 		return published, fmt.Errorf("reconcile remote-tracking ref after ticket branch publication: %w", err)
 	}
 	if _, err := runner.Run("git", "config", "branch."+currentBranch+".remote", remote); err != nil {
@@ -2288,6 +2331,74 @@ func prepareWorkPRBranchPush(repo RepoRef, issue devStartIssue, issueNumber int,
 		return published, fmt.Errorf("configure upstream merge after ticket branch publication: %w", err)
 	}
 	return published, nil
+}
+
+func workPRRemoteTrackingRef(remote string, branch string, runner CommandRunner) (string, error) {
+	defaultRef := "refs/remotes/" + remote + "/" + branch
+	output, err := runner.Run("git", "config", "--get-all", "remote."+remote+".fetch")
+	if err != nil {
+		if code, ok := gitCommandExitStatus(err); ok && code == 1 {
+			return defaultRef, nil
+		}
+		return "", fmt.Errorf("inspect remote fetch configuration before PR create: %w", err)
+	}
+	branchRef := "refs/heads/" + branch
+	for _, rawLine := range strings.Split(strings.ReplaceAll(string(output), "\r\n", "\n"), "\n") {
+		spec := strings.TrimSpace(rawLine)
+		if spec == "" || strings.HasPrefix(spec, "^") {
+			continue
+		}
+		spec = strings.TrimPrefix(spec, "+")
+		sourceRef, destinationRef, ok := strings.Cut(spec, ":")
+		if !ok || sourceRef == "" || destinationRef == "" {
+			continue
+		}
+		if sourceRef == branchRef {
+			return destinationRef, nil
+		}
+		if strings.HasSuffix(sourceRef, "/*") && strings.HasSuffix(destinationRef, "/*") {
+			prefix := strings.TrimSuffix(sourceRef, "/*") + "/"
+			if strings.HasPrefix(branchRef, prefix) {
+				suffix := strings.TrimPrefix(branchRef, prefix)
+				return strings.TrimSuffix(destinationRef, "/*") + "/" + suffix, nil
+			}
+		}
+	}
+	return defaultRef, nil
+}
+
+func workPRTrackingRefSHA(ref string, runner CommandRunner) (string, bool, error) {
+	output, err := runner.Run("git", "rev-parse", "--verify", "--quiet", ref)
+	if err != nil {
+		if code, ok := gitCommandExitStatus(err); ok && code == 1 {
+			return "", false, nil
+		}
+		return "", false, fmt.Errorf("inspect remote-tracking ref %s: %w", ref, err)
+	}
+	sha := strings.TrimSpace(string(output))
+	if sha == "" {
+		return "", false, nil
+	}
+	return sha, true, nil
+}
+
+func workPRZeroOID(reference string) string {
+	length := 40
+	if len(strings.TrimSpace(reference)) == 64 {
+		length = 64
+	}
+	return strings.Repeat("0", length)
+}
+
+func reconcileWorkPRTrackingRef(ref string, newSHA string, expectedOld string, runner CommandRunner) error {
+	if _, err := runner.Run("git", "update-ref", ref, newSHA, expectedOld); err != nil {
+		current, exists, readErr := workPRTrackingRefSHA(ref, runner)
+		if readErr == nil && exists && current == newSHA {
+			return nil
+		}
+		return err
+	}
+	return nil
 }
 
 func workBranchDivergenceFromUpstream(runner CommandRunner) (int, int, error) {
@@ -2391,8 +2502,9 @@ func localUpstreamTrackingSHA(runner CommandRunner) (string, error) {
 }
 
 type workPRPushTarget struct {
-	fetchURL string
-	pushURLs []string
+	fetchURL    string
+	rawPushURLs []string
+	pushURLs    []string
 }
 
 func validateWorkPRPushRemote(repo RepoRef, runner CommandRunner) error {
@@ -2430,15 +2542,42 @@ func resolveWorkPRPushTarget(repo RepoRef, runner CommandRunner) (workPRPushTarg
 			return workPRPushTarget{}, fmt.Errorf("cannot push ticket branch from local origin push URL %q to target repo %q", pushRepo.FullName(), repo.FullName())
 		}
 	}
-	return workPRPushTarget{fetchURL: fetchURL, pushURLs: pushURLs}, nil
+	rawPushURLs, err := rawWorkPRPushURLs(runner)
+	if err != nil {
+		return workPRPushTarget{}, err
+	}
+	if len(rawPushURLs) != len(pushURLs) {
+		return workPRPushTarget{}, fmt.Errorf("verify local repository push URL before pushing ticket branch: configured push URL count does not match resolved push URLs")
+	}
+	return workPRPushTarget{fetchURL: fetchURL, rawPushURLs: rawPushURLs, pushURLs: pushURLs}, nil
+}
+
+func rawWorkPRPushURLs(runner CommandRunner) ([]string, error) {
+	pushOutput, err := runner.Run("git", "config", "--get-all", "remote.origin.pushurl")
+	if err == nil {
+		if rawURLs := parseRemoteURLList(pushOutput); len(rawURLs) > 0 {
+			return rawURLs, nil
+		}
+	} else if code, ok := gitCommandExitStatus(err); !ok || code != 1 {
+		return nil, fmt.Errorf("verify local repository push URL before pushing ticket branch: %w", err)
+	}
+	urlOutput, err := runner.Run("git", "config", "--get-all", "remote.origin.url")
+	if err != nil {
+		return nil, fmt.Errorf("verify local repository origin before pushing ticket branch: %w", err)
+	}
+	rawURLs := parseRemoteURLList(urlOutput)
+	if len(rawURLs) == 0 {
+		return nil, fmt.Errorf("verify local repository origin before pushing ticket branch: origin has no configured URL")
+	}
+	return rawURLs, nil
 }
 
 func sameWorkPRPushTarget(a workPRPushTarget, b workPRPushTarget) bool {
-	if a.fetchURL != b.fetchURL || len(a.pushURLs) != len(b.pushURLs) {
+	if a.fetchURL != b.fetchURL || len(a.pushURLs) != len(b.pushURLs) || len(a.rawPushURLs) != len(b.rawPushURLs) {
 		return false
 	}
 	for i := range a.pushURLs {
-		if a.pushURLs[i] != b.pushURLs[i] {
+		if a.pushURLs[i] != b.pushURLs[i] || a.rawPushURLs[i] != b.rawPushURLs[i] {
 			return false
 		}
 	}

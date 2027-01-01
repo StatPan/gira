@@ -359,22 +359,62 @@ func canonicalWorkspaceIdentityPath(path string) string {
 		return filepath.Clean(path)
 	}
 	clean := filepath.Clean(abs)
-	missing := []string{}
-	current := clean
-	for {
-		if evaluated, err := filepath.EvalSymlinks(current); err == nil {
-			for i := len(missing) - 1; i >= 0; i-- {
-				evaluated = filepath.Join(evaluated, missing[i])
-			}
-			return filepath.Clean(evaluated)
-		}
-		parent := filepath.Dir(current)
-		if parent == current {
-			return clean
-		}
-		missing = append(missing, filepath.Base(current))
-		current = parent
+	if resolved, ok := resolveWorkspaceIdentityPathSymlinks(clean, 0); ok {
+		return filepath.Clean(resolved)
 	}
+	return clean
+}
+
+func resolveWorkspaceIdentityPathSymlinks(path string, depth int) (string, bool) {
+	const maxSymlinkDepth = 40
+	if depth > maxSymlinkDepth {
+		return path, false
+	}
+	clean := filepath.Clean(path)
+	volume := filepath.VolumeName(clean)
+	remainder := strings.TrimPrefix(clean, volume)
+	remainder = strings.TrimLeft(remainder, string(filepath.Separator))
+	parts := []string{}
+	if remainder != "" {
+		parts = strings.Split(remainder, string(filepath.Separator))
+	}
+	current := volume + string(filepath.Separator)
+	for i, part := range parts {
+		if part == "" || part == "." {
+			continue
+		}
+		candidate := filepath.Join(current, part)
+		info, err := os.Lstat(candidate)
+		if err != nil {
+			if os.IsNotExist(err) {
+				for _, rest := range parts[i+1:] {
+					if rest != "" && rest != "." {
+						candidate = filepath.Join(candidate, rest)
+					}
+				}
+				return candidate, true
+			}
+			return clean, false
+		}
+		if info.Mode()&os.ModeSymlink != 0 {
+			target, err := os.Readlink(candidate)
+			if err != nil {
+				return clean, false
+			}
+			if !filepath.IsAbs(target) {
+				target = filepath.Join(current, target)
+			}
+			target = filepath.Clean(target)
+			for _, rest := range parts[i+1:] {
+				if rest != "" && rest != "." {
+					target = filepath.Join(target, rest)
+				}
+			}
+			return resolveWorkspaceIdentityPathSymlinks(target, depth+1)
+		}
+		current = candidate
+	}
+	return filepath.Clean(current), true
 }
 
 func resolveWorkspaceConfigFile(path string, source string) (WorkspaceConfigResolved, error) {

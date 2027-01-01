@@ -2129,8 +2129,8 @@ func TestPrepareWorkPRBranchPushPreservesAppliedDetailsWhenTrackingRefUpdateFail
 			"git push --no-follow-tags https://github.com/StatPan/gira.git abc123:refs/heads/issue-126-work-command": nil,
 		},
 		errs: map[string]error{
-			"git rev-parse --abbrev-ref --symbolic-full-name @{u}":             errors.New("fatal: no upstream configured"),
-			"git update-ref refs/remotes/origin/issue-126-work-command abc123": errors.New("update-ref failed"),
+			"git rev-parse --abbrev-ref --symbolic-full-name @{u}":                                                      errors.New("fatal: no upstream configured"),
+			"git update-ref refs/remotes/origin/issue-126-work-command abc123 0000000000000000000000000000000000000000": errors.New("update-ref failed"),
 		},
 	}
 	push, err := prepareWorkPRBranchPush(repo, devStartIssue{Number: 126, Title: "Work command"}, 126, "main", false, runner)
@@ -2190,5 +2190,358 @@ func TestPrepareWorkPRBranchPushReconcilesTrackingRefForRetryAfterPublication(t 
 				t.Fatalf("retry after publication was not recognized as current: push=%+v err=%v", second, err)
 			}
 		})
+	}
+}
+
+func TestOpenWorkPRApplyPreservesAppliedPushDetailsOnTrackingRefFailure(t *testing.T) {
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	t.Chdir(t.TempDir())
+	repo := ParseRepoRefMust("StatPan/gira")
+	prListCall := "gh pr list --repo StatPan/gira --state all --search repo:StatPan/gira is:pr 126 --json number,title,body,state,url,author,reviewDecision,isDraft,mergeStateStatus,statusCheckRollup,headRefName,baseRefName,headRefOid,baseRefOid --limit 20"
+	runner := &workRunner{
+		outputs: map[string][]byte{
+			"gh api repos/StatPan/gira/issues/126":                     []byte(`{"number":126,"title":"Work command","state":"open","labels":[{"name":"status:in-progress"}]}`),
+			"gh api repos/StatPan/gira/issues/126/timeline --paginate": workTimelineEmpty(),
+			prListCall:                  []byte(`[]`),
+			"git branch --show-current": []byte("issue-126-work-command\n"),
+			"git rev-parse --verify refs/heads/issue-126-work-command":                                               []byte("abc123\n"),
+			"git push --no-follow-tags https://github.com/StatPan/gira.git abc123:refs/heads/issue-126-work-command": nil,
+		},
+		errs: map[string]error{
+			"git rev-parse --abbrev-ref --symbolic-full-name @{u}":                                                      fmt.Errorf("fatal: no upstream configured: exit status 128"),
+			"git update-ref refs/remotes/origin/issue-126-work-command abc123 0000000000000000000000000000000000000000": errors.New("update-ref failed"),
+		},
+	}
+	result, err := OpenWorkPRWithOptions(repo, 126, WorkPROptions{}, runner)
+	if err == nil || !strings.Contains(err.Error(), "reconcile remote-tracking ref") {
+		t.Fatalf("expected tracking ref reconciliation error, got %v", err)
+	}
+	if result.Branch != "issue-126-work-command" || result.BranchPush != "applied" || result.PushRemote != "origin" || result.LocalGit == "" {
+		t.Fatalf("OpenWorkPRWithOptions lost applied push details: %+v", result)
+	}
+}
+
+func TestOpenWorkPRApplyExistingPRRejectsRecordedWorkBranchMismatch(t *testing.T) {
+	for _, dryRun := range []bool{true, false} {
+		t.Run(fmt.Sprintf("dryRun=%t", dryRun), func(t *testing.T) {
+			t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+			t.Chdir(t.TempDir())
+			repo := ParseRepoRefMust("StatPan/gira")
+			body := RenderTicketLifecycleBlock(TicketLifecycleState{WorkBranch: "other-branch"})
+			issueJSON := []byte(`{"number":126,"title":"Work command","state":"open","body":` + strconv.Quote(body) + `,"labels":[{"name":"status:in-progress"}]}`)
+			prListCall := "gh pr list --repo StatPan/gira --state all --search repo:StatPan/gira is:pr 126 --json number,title,body,state,url,author,reviewDecision,isDraft,mergeStateStatus,statusCheckRollup,headRefName,baseRefName,headRefOid,baseRefOid --limit 20"
+			prJSON := []byte(`[{"number":202,"title":"feat: Work command","body":"Closes #126","state":"OPEN","url":"https://github.com/StatPan/gira/pull/202","reviewDecision":"","isDraft":false,"mergeStateStatus":"CLEAN","headRefName":"issue-126-work-command","baseRefName":"main","headRefOid":"head220","statusCheckRollup":[]}]`)
+			runner := &workRunner{outputs: map[string][]byte{
+				"gh api repos/StatPan/gira/issues/126":                     issueJSON,
+				"gh api repos/StatPan/gira/issues/126/timeline --paginate": workTimelinePR(202),
+				"gh api repos/StatPan/gira/pulls/202":                      workRESTPullFixture(202, "open", false, "issue-126-work-command", "main"),
+				prListCall:                                                 prJSON,
+			}}
+			result, err := OpenWorkPRWithOptions(repo, 126, WorkPROptions{DryRun: dryRun}, runner)
+			if err == nil || !strings.Contains(err.Error(), `linked PR branch "issue-126-work-command" does not match recorded work branch "other-branch"`) {
+				t.Fatalf("recorded work branch mismatch was not rejected: result=%+v err=%v", result, err)
+			}
+			for _, call := range runner.calls {
+				if strings.Contains(call, "/labels") || strings.HasPrefix(call, "gh pr create ") || strings.HasPrefix(call, "git push ") {
+					t.Fatalf("work branch mismatch must prevent status mutation: %v", runner.calls)
+				}
+			}
+		})
+	}
+}
+
+func TestOpenWorkPRApplyExistingPRRejectsFreshRecordedWorkBranchChange(t *testing.T) {
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	t.Chdir(t.TempDir())
+	repo := ParseRepoRefMust("StatPan/gira")
+	initialBody := RenderTicketLifecycleBlock(TicketLifecycleState{WorkBranch: "issue-126-work-command"})
+	freshBody := RenderTicketLifecycleBlock(TicketLifecycleState{WorkBranch: "other-branch"})
+	openIssue := []byte(`{"number":126,"title":"Work command","state":"open","body":` + strconv.Quote(initialBody) + `,"labels":[{"name":"status:in-progress"}]}`)
+	freshIssue := []byte(`{"number":126,"title":"Work command","state":"open","body":` + strconv.Quote(freshBody) + `,"labels":[{"name":"status:in-progress"}]}`)
+	issueCall := "gh api repos/StatPan/gira/issues/126"
+	prListCall := "gh pr list --repo StatPan/gira --state all --search repo:StatPan/gira is:pr 126 --json number,title,body,state,url,author,reviewDecision,isDraft,mergeStateStatus,statusCheckRollup,headRefName,baseRefName,headRefOid,baseRefOid --limit 20"
+	prJSON := []byte(`[{"number":202,"title":"feat: Work command","body":"Closes #126","state":"OPEN","url":"https://github.com/StatPan/gira/pull/202","reviewDecision":"","isDraft":false,"mergeStateStatus":"CLEAN","headRefName":"issue-126-work-command","baseRefName":"main","headRefOid":"head220","statusCheckRollup":[]}]`)
+	runner := &workRunner{
+		outputs: map[string][]byte{
+			"gh api repos/StatPan/gira/issues/126/timeline --paginate": workTimelinePR(202),
+			"gh api repos/StatPan/gira/pulls/202":                      workRESTPullFixture(202, "open", false, "issue-126-work-command", "main"),
+			prListCall:                                                 prJSON,
+		},
+		queues: map[string][][]byte{
+			issueCall: {openIssue, freshIssue},
+		},
+	}
+	result, err := OpenWorkPRWithOptions(repo, 126, WorkPROptions{}, runner)
+	if err == nil || !strings.Contains(err.Error(), `recorded work branch changed from "issue-126-work-command" to "other-branch"`) {
+		t.Fatalf("fresh recorded work branch change was not rejected: result=%+v err=%v", result, err)
+	}
+	for _, call := range runner.calls {
+		if strings.Contains(call, "/labels") || strings.HasPrefix(call, "gh pr create ") || strings.HasPrefix(call, "git push ") {
+			t.Fatalf("fresh work branch change must prevent status mutation: %v", runner.calls)
+		}
+	}
+}
+
+type spoofGitHubRemoteRunner struct {
+	CommandRunner
+	origin string
+}
+
+func (r spoofGitHubRemoteRunner) Run(name string, args ...string) ([]byte, error) {
+	key := name + " " + strings.Join(args, " ")
+	if key == "git remote get-url origin" || key == "git remote get-url --push --all origin" {
+		return []byte(strings.TrimSpace(r.origin) + "\n"), nil
+	}
+	return r.CommandRunner.Run(name, args...)
+}
+
+func setupLocalTicketBranchForRealPush(t *testing.T) (string, string) {
+	t.Helper()
+	local := t.TempDir()
+	if err := runGitCommand(local, "init"); err != nil {
+		t.Fatalf("git init local: %v", err)
+	}
+	for key, value := range map[string]string{"user.name": "Gira Test", "user.email": "gira-test@example.invalid"} {
+		if err := runGitCommand(local, "config", key, value); err != nil {
+			t.Fatalf("git config %s: %v", key, err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(local, "README.md"), []byte("test\n"), 0o644); err != nil {
+		t.Fatalf("write README: %v", err)
+	}
+	if err := runGitCommand(local, "add", "README.md"); err != nil {
+		t.Fatalf("git add README: %v", err)
+	}
+	if err := runGitCommand(local, "commit", "-m", "init"); err != nil {
+		t.Fatalf("git commit init: %v", err)
+	}
+	if err := runGitCommand(local, "checkout", "-b", "issue-126-work-command"); err != nil {
+		t.Fatalf("git checkout ticket branch: %v", err)
+	}
+	return local, "issue-126-work-command"
+}
+
+func TestPrepareWorkPRBranchPushUsesRawConfiguredURLAgainstChainedRewrite(t *testing.T) {
+	repo := ParseRepoRefMust("Example/service")
+	base := t.TempDir()
+	targetRoot := filepath.Join(base, "target")
+	otherRoot := filepath.Join(base, "other")
+	if err := os.MkdirAll(targetRoot, 0o755); err != nil {
+		t.Fatalf("mkdir target root: %v", err)
+	}
+	if err := os.MkdirAll(otherRoot, 0o755); err != nil {
+		t.Fatalf("mkdir other root: %v", err)
+	}
+	targetRemote := filepath.Join(targetRoot, "service.git")
+	otherRemote := filepath.Join(otherRoot, "service.git")
+	for _, dir := range []string{targetRemote, otherRemote} {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatalf("mkdir bare repo %s: %v", dir, err)
+		}
+	}
+	if err := runGitCommand(targetRemote, "init", "--bare"); err != nil {
+		t.Fatalf("git init target bare: %v", err)
+	}
+	if err := runGitCommand(otherRemote, "init", "--bare"); err != nil {
+		t.Fatalf("git init other bare: %v", err)
+	}
+	local, branch := setupLocalTicketBranchForRealPush(t)
+	if err := runGitCommand(local, "remote", "add", "origin", "example:service.git"); err != nil {
+		t.Fatalf("git remote add raw origin: %v", err)
+	}
+	targetURL := "file://" + filepath.ToSlash(targetRoot) + "/"
+	otherURL := "file://" + filepath.ToSlash(otherRoot) + "/"
+	if err := runGitCommand(local, "config", "url."+targetURL+".insteadOf", "example:"); err != nil {
+		t.Fatalf("configure raw-to-target rewrite: %v", err)
+	}
+	if err := runGitCommand(local, "config", "url."+otherURL+".insteadOf", "https://github.com/Example/"); err != nil {
+		t.Fatalf("configure target-to-other rewrite: %v", err)
+	}
+	t.Chdir(local)
+	localHead := gitTestOutput(t, local, "rev-parse", "refs/heads/"+branch)
+	runner := spoofGitHubRemoteRunner{CommandRunner: ExecCommandRunner{}, origin: "https://github.com/Example/service.git"}
+	push, err := prepareWorkPRBranchPush(repo, devStartIssue{Number: 126, Title: "Work command"}, 126, "main", false, runner)
+	if err != nil || push.Status != "applied" {
+		t.Fatalf("raw configured URL push failed: push=%+v err=%v", push, err)
+	}
+	targetHead := gitTestOutput(t, "", "--git-dir", targetRemote, "rev-parse", "refs/heads/"+branch)
+	if targetHead != localHead {
+		t.Fatalf("target remote head %q != local head %q", targetHead, localHead)
+	}
+	if err := exec.Command("git", "--git-dir", otherRemote, "rev-parse", "--verify", "--quiet", "refs/heads/"+branch).Run(); err == nil {
+		t.Fatalf("chained rewrite redirected publication to the other repository")
+	}
+}
+
+func TestPrepareWorkPRBranchPushRejectsPushInsteadOfRedirect(t *testing.T) {
+	repo := ParseRepoRefMust("StatPan/gira")
+	local, _ := setupLocalTicketBranchForRealPush(t)
+	if err := runGitCommand(local, "remote", "add", "origin", "https://github.com/StatPan/gira.git"); err != nil {
+		t.Fatalf("git remote add origin: %v", err)
+	}
+	if err := runGitCommand(local, "config", "url.https://github.com/Other/repo.git.pushInsteadOf", "https://github.com/StatPan/gira.git"); err != nil {
+		t.Fatalf("configure pushInsteadOf redirect: %v", err)
+	}
+	t.Chdir(local)
+	_, err := prepareWorkPRBranchPush(repo, devStartIssue{Number: 126, Title: "Work command"}, 126, "main", false, ExecCommandRunner{})
+	if err == nil || !strings.Contains(err.Error(), "cannot push ticket branch from local origin push URL") {
+		t.Fatalf("pushInsteadOf redirect was not rejected: %v", err)
+	}
+}
+
+type advanceTrackingRefRunner struct {
+	CommandRunner
+	ref           string
+	concurrentSHA string
+	advanced      bool
+}
+
+func (r *advanceTrackingRefRunner) Run(name string, args ...string) ([]byte, error) {
+	if name == "git" && len(args) == 4 && args[0] == "update-ref" && args[1] == r.ref && !r.advanced {
+		r.advanced = true
+		if _, err := r.CommandRunner.Run("git", "update-ref", r.ref, r.concurrentSHA); err != nil {
+			return nil, err
+		}
+	}
+	return r.CommandRunner.Run(name, args...)
+}
+
+func TestPrepareWorkPRBranchPushGuardsTrackingRefAgainstConcurrentAdvance(t *testing.T) {
+	repo := ParseRepoRefMust("StatPan/gira")
+	local, remote := initRealPushTestRepositories(t)
+	t.Chdir(local)
+	branch := "issue-126-work-command"
+	ref := "refs/remotes/origin/" + branch
+	oldHead := gitTestOutput(t, local, "rev-parse", "HEAD")
+	if err := runGitCommand(local, "push", remote, "HEAD:refs/heads/"+branch); err != nil {
+		t.Fatalf("seed remote branch: %v", err)
+	}
+	if err := runGitCommand(local, "config", "branch."+branch+".remote", "origin"); err != nil {
+		t.Fatalf("configure upstream remote: %v", err)
+	}
+	if err := runGitCommand(local, "config", "branch."+branch+".merge", "refs/heads/"+branch); err != nil {
+		t.Fatalf("configure upstream merge: %v", err)
+	}
+	if err := runGitCommand(local, "update-ref", ref, oldHead); err != nil {
+		t.Fatalf("seed tracking ref: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(local, "advance.txt"), []byte("advance\n"), 0o644); err != nil {
+		t.Fatalf("write advance file: %v", err)
+	}
+	if err := runGitCommand(local, "add", "advance.txt"); err != nil {
+		t.Fatalf("git add advance: %v", err)
+	}
+	if err := runGitCommand(local, "commit", "-m", "advance ticket branch"); err != nil {
+		t.Fatalf("git commit advance: %v", err)
+	}
+	newHead := gitTestOutput(t, local, "rev-parse", "HEAD")
+	tree := gitTestOutput(t, local, "rev-parse", "HEAD^{tree}")
+	concurrentSHA := gitTestOutput(t, local, "commit-tree", tree, "-p", newHead, "-m", "concurrent remote advance")
+	wrapper := &advanceTrackingRefRunner{CommandRunner: ExecCommandRunner{}, ref: ref, concurrentSHA: concurrentSHA}
+	runner := spoofGitHubOriginRunner{CommandRunner: wrapper}
+	push, err := prepareWorkPRBranchPush(repo, devStartIssue{Number: 126, Title: "Work command"}, 126, "main", false, runner)
+	if err == nil || !strings.Contains(err.Error(), "reconcile remote-tracking ref") {
+		t.Fatalf("concurrent tracking advance was not rejected: push=%+v err=%v", push, err)
+	}
+	if !wrapper.advanced {
+		t.Fatalf("test runner did not advance tracking ref before update")
+	}
+	if tracking := gitTestOutput(t, local, "rev-parse", ref); tracking != concurrentSHA {
+		t.Fatalf("tracking ref %q was overwritten; want concurrent commit %q", tracking, concurrentSHA)
+	}
+	if remoteHead := gitTestOutput(t, "", "--git-dir", remote, "rev-parse", "refs/heads/"+branch); remoteHead != newHead {
+		t.Fatalf("remote head %q != published local head %q", remoteHead, newHead)
+	}
+}
+
+type failTrackingUpdateRunner struct {
+	CommandRunner
+	ref    string
+	failed bool
+}
+
+func (r *failTrackingUpdateRunner) Run(name string, args ...string) ([]byte, error) {
+	if name == "git" && len(args) >= 2 && args[0] == "update-ref" && args[1] == r.ref {
+		r.failed = true
+		return nil, errors.New("tracking ref update failed")
+	}
+	return r.CommandRunner.Run(name, args...)
+}
+
+func TestPrepareWorkPRBranchPushRetryReconcilesStaleUpstreamTrackingRef(t *testing.T) {
+	repo := ParseRepoRefMust("StatPan/gira")
+	local, remote := initRealPushTestRepositories(t)
+	t.Chdir(local)
+	branch := "issue-126-work-command"
+	ref := "refs/remotes/origin/" + branch
+	oldHead := gitTestOutput(t, local, "rev-parse", "HEAD")
+	if err := runGitCommand(local, "push", remote, "HEAD:refs/heads/"+branch); err != nil {
+		t.Fatalf("seed remote branch: %v", err)
+	}
+	for key, value := range map[string]string{
+		"branch." + branch + ".remote": "origin",
+		"branch." + branch + ".merge":  "refs/heads/" + branch,
+	} {
+		if err := runGitCommand(local, "config", key, value); err != nil {
+			t.Fatalf("configure %s: %v", key, err)
+		}
+	}
+	if err := runGitCommand(local, "update-ref", ref, oldHead); err != nil {
+		t.Fatalf("seed tracking ref: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(local, "advance.txt"), []byte("advance\n"), 0o644); err != nil {
+		t.Fatalf("write advance file: %v", err)
+	}
+	if err := runGitCommand(local, "add", "advance.txt"); err != nil {
+		t.Fatalf("git add advance: %v", err)
+	}
+	if err := runGitCommand(local, "commit", "-m", "advance ticket branch"); err != nil {
+		t.Fatalf("git commit advance: %v", err)
+	}
+	newHead := gitTestOutput(t, local, "rev-parse", "HEAD")
+	failing := &failTrackingUpdateRunner{CommandRunner: ExecCommandRunner{}, ref: ref}
+	first, err := prepareWorkPRBranchPush(repo, devStartIssue{Number: 126, Title: "Work command"}, 126, "main", false, spoofGitHubOriginRunner{CommandRunner: failing})
+	if err == nil || !failing.failed || first.Status != "applied" {
+		t.Fatalf("first publication should fail at tracking update after push: push=%+v err=%v", first, err)
+	}
+	if tracking := gitTestOutput(t, local, "rev-parse", ref); tracking != oldHead {
+		t.Fatalf("tracking ref %q changed despite failed update; want %q", tracking, oldHead)
+	}
+	second, err := prepareWorkPRBranchPush(repo, devStartIssue{Number: 126, Title: "Work command"}, 126, "main", false, spoofGitHubOriginRunner{CommandRunner: ExecCommandRunner{}})
+	if err != nil || second.Status != "skipped" || second.Commit != newHead {
+		t.Fatalf("retry did not reconcile stale tracking ref: push=%+v err=%v", second, err)
+	}
+	if tracking := gitTestOutput(t, local, "rev-parse", ref); tracking != newHead {
+		t.Fatalf("tracking ref %q was not reconciled to %q", tracking, newHead)
+	}
+}
+
+func TestPrepareWorkPRBranchPushReconcilesNonstandardFetchRefspecTrackingRef(t *testing.T) {
+	repo := ParseRepoRefMust("StatPan/gira")
+	local, remote := initRealPushTestRepositories(t)
+	t.Chdir(local)
+	branch := "issue-126-work-command"
+	if err := runGitCommand(local, "config", "remote.origin.fetch", "+refs/heads/*:refs/remotes/origin/mirror/*"); err != nil {
+		t.Fatalf("configure nonstandard fetch refspec: %v", err)
+	}
+	runner := spoofGitHubOriginRunner{CommandRunner: ExecCommandRunner{}}
+	first, err := prepareWorkPRBranchPush(repo, devStartIssue{Number: 126, Title: "Work command"}, 126, "main", false, runner)
+	if err != nil || first.Status != "applied" {
+		t.Fatalf("first publication with nonstandard fetch refspec failed: push=%+v err=%v", first, err)
+	}
+	localHead := gitTestOutput(t, local, "rev-parse", "refs/heads/"+branch)
+	mirrorRef := "refs/remotes/origin/mirror/" + branch
+	if tracking := gitTestOutput(t, local, "rev-parse", mirrorRef); tracking != localHead {
+		t.Fatalf("mirror tracking ref %q != published head %q", tracking, localHead)
+	}
+	if err := exec.Command("git", "-C", local, "rev-parse", "--verify", "--quiet", "refs/remotes/origin/"+branch).Run(); err == nil {
+		t.Fatalf("unexpected plain tracking ref was written for nonstandard fetch refspec")
+	}
+	if remoteHead := gitTestOutput(t, "", "--git-dir", remote, "rev-parse", "refs/heads/"+branch); remoteHead != localHead {
+		t.Fatalf("remote head %q != local head %q", remoteHead, localHead)
+	}
+	second, err := prepareWorkPRBranchPush(repo, devStartIssue{Number: 126, Title: "Work command"}, 126, "main", false, runner)
+	if err != nil || second.Status != "skipped" || second.Commit != localHead {
+		t.Fatalf("second publication with nonstandard fetch refspec was not skipped: push=%+v err=%v", second, err)
 	}
 }

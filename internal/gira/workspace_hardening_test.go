@@ -1477,6 +1477,60 @@ func TestWorkspaceResolversRejectCrossCheckoutConfigFileSymlink(t *testing.T) {
 	}
 }
 
+func TestWorkspaceResolversValidateTraversalConfigSelectionAndIgnoreLexicalRoot(t *testing.T) {
+	for _, shared := range []bool{false, true} {
+		for _, resolver := range []struct {
+			name string
+			fn   func(string) (WorkspaceConfigResolved, error)
+		}{
+			{name: "workspace", fn: ResolveWorkspaceConfig},
+			{name: "projects sync", fn: ResolveProjectsSyncWorkspaceConfig},
+		} {
+			t.Run(fmt.Sprintf("shared=%t/%s", shared, resolver.name), func(t *testing.T) {
+				dir := t.TempDir()
+				defaultGlobalConfigRootForTest(t)
+				checkoutA := filepath.Join(dir, "actual")
+				checkoutB := filepath.Join(dir, "other")
+				for _, path := range []string{filepath.Join(checkoutA, "sub"), filepath.Join(checkoutA, ".gira"), filepath.Join(checkoutB, ".gira")} {
+					if err := os.MkdirAll(path, 0o755); err != nil {
+						t.Fatalf("mkdir %s: %v", path, err)
+					}
+				}
+				initCheckoutWithOrigin(t, checkoutA, "https://github.com/Org/a.git")
+				initCheckoutWithOrigin(t, checkoutB, "https://github.com/Org/b.git")
+				if err := os.Symlink(filepath.Join(checkoutA, "sub"), filepath.Join(dir, "link")); err != nil {
+					t.Fatalf("symlink intermediate dir: %v", err)
+				}
+				configPath := filepath.Join(checkoutA, ".gira", "config.yaml")
+				claim := "a"
+				if shared {
+					target := filepath.Join(checkoutB, ".gira", "config.yaml")
+					if err := os.Symlink(target, configPath); err != nil {
+						t.Fatalf("symlink config file: %v", err)
+					}
+					configPath = target
+					claim = "b"
+				} else {
+					writeTestFile(t, filepath.Join(dir, ".gira", "config.yaml"), "repo: Org/unrelated\n")
+				}
+				writeTestFile(t, configPath, "repo: Org/"+claim+"\nworkspace:\n  name: local\n  owner: Org\n  inbox_repo: Org/backlog\n  repos:\n    - Org/"+claim+"\n")
+				separator := string(filepath.Separator)
+				directPath := checkoutA + separator + ".gira" + separator + "config.yaml"
+				traversalPath := dir + separator + "link" + separator + ".." + separator + ".gira" + separator + "config.yaml"
+				for _, candidate := range []string{directPath, traversalPath} {
+					_, err := resolver.fn(candidate)
+					if shared && err == nil {
+						t.Fatalf("%s accepted cross-checkout config selection through %q", resolver.name, candidate)
+					}
+					if !shared && err != nil {
+						t.Fatalf("%s rejected valid config selection through %q: %v", resolver.name, candidate, err)
+					}
+				}
+			})
+		}
+	}
+}
+
 func TestExplicitWorkspaceConfigTraversalValidatesActualCheckout(t *testing.T) {
 	for _, resolver := range []struct {
 		name string

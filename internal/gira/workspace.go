@@ -568,16 +568,29 @@ func repoLocalConfigCandidatePathsForBases(bases []string) []string {
 	return paths
 }
 
-func hasRepoLocalConfigPathSuffix(path string) bool {
-	dir := filepath.Dir(path)
-	if filepath.Base(dir) != ".gira" {
-		return false
+func repoLocalConfigOriginRoot(path string) (string, bool) {
+	separator := string(filepath.Separator)
+	lastSeparator := strings.LastIndex(path, separator)
+	if lastSeparator < 0 {
+		return "", false
 	}
-	switch filepath.Base(path) {
+	switch path[lastSeparator+1:] {
 	case "config.yaml", "config.toml":
-		return true
 	default:
-		return false
+		return "", false
+	}
+	dir := path[:lastSeparator]
+	switch {
+	case dir == ".gira":
+		return ".", true
+	case strings.HasSuffix(dir, separator+".gira"):
+		root := strings.TrimSuffix(dir, separator+".gira")
+		if root == "" {
+			return separator, true
+		}
+		return root, true
+	default:
+		return "", false
 	}
 }
 
@@ -600,8 +613,8 @@ func repoLocalConfigCandidatePathsForPath(path string) ([]string, error) {
 		rootSeen[clean] = struct{}{}
 		roots = append(roots, clean)
 	}
-	if hasRepoLocalConfigPathSuffix(path) {
-		addRoot(filepath.Dir(filepath.Dir(path)))
+	if originRoot, ok := repoLocalConfigOriginRoot(path); ok {
+		addRoot(originRoot)
 	}
 	if isRepoLocalConfigPathShape(canonicalPath) {
 		addRoot(filepath.Dir(filepath.Dir(filepath.Clean(canonicalPath))))

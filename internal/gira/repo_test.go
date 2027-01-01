@@ -22,6 +22,8 @@ func TestParseGitHubRemoteRepo(t *testing.T) {
 		{name: "ssh url", remote: "ssh://git@github.com/StatPan/gira.git", want: "StatPan/gira"},
 		{name: "git+ssh url", remote: "git+ssh://git@github.com/StatPan/gira.git", want: "StatPan/gira"},
 		{name: "ssh+git url", remote: "ssh+git://git@github.com/StatPan/gira.git", want: "StatPan/gira"},
+		{name: "ssh host port 443", remote: "ssh://git@ssh.github.com:443/StatPan/gira.git", want: "StatPan/gira"},
+		{name: "git+ssh host port 443", remote: "git+ssh://git@ssh.github.com:443/StatPan/gira.git", want: "StatPan/gira"},
 	}
 
 	for _, tc := range cases {
@@ -43,6 +45,9 @@ func TestParseGitHubRemoteRepoRejectsUnsafeTransportSchemes(t *testing.T) {
 		"file:///tmp/github.com/StatPan/gira.git",
 		"ftp://github.com/StatPan/gira.git",
 		"ext::https://github.com/StatPan/gira.git",
+		"https://ssh.github.com:443/StatPan/gira.git",
+		"ssh://git@ssh.github.com:22/StatPan/gira.git",
+		"ssh://git@ssh.github.com/StatPan/gira.git",
 	} {
 		if repo, err := ParseGitHubRemoteRepo(remote); err == nil {
 			t.Fatalf("ParseGitHubRemoteRepo(%q) = %s, want scheme rejection", remote, repo.FullName())

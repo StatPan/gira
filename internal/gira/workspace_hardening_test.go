@@ -377,3 +377,19 @@ func TestRepoContextSymlinkedCheckoutOperationalFailureIsNotAbsentOrigin(t *test
 		t.Fatalf("symlinked checkout operational failure = %v, want resolve git origin remote", err)
 	}
 }
+
+func TestResolveWorkspaceConfigDoesNotOverrideLocalWorkspaceWithOriginMatchedGlobal(t *testing.T) {
+	dir := chdirTemp(t)
+	root := defaultGlobalConfigRootForTest(t)
+	writeTestFile(t, filepath.Join(root, "workspaces", "other.yaml"), "workspace:\n  name: other\n  owner: Other\n  inbox_repo: Other/backlog\n  repos:\n    - Other/repo\n")
+	writeTestFile(t, filepath.Join(dir, ".gira", "config.yaml"), "workspace:\n  name: local\n  owner: Local\n  inbox_repo: Local/backlog\n  repos:\n    - Local/app\n")
+	initCheckoutWithOrigin(t, dir, "https://github.com/Other/repo.git")
+
+	resolved, err := ResolveWorkspaceConfig("")
+	if err != nil {
+		t.Fatalf("ResolveWorkspaceConfig error: %v", err)
+	}
+	if resolved.Source != "repo_local_contract" || resolved.Name != "local" || resolved.InboxRepo.FullName() != "Local/backlog" {
+		t.Fatalf("local workspace was overridden by origin match: %+v", resolved)
+	}
+}

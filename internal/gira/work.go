@@ -1182,10 +1182,12 @@ func OpenWorkPRWithOptions(repo RepoRef, issueNumber int, options WorkPROptions,
 			}
 			return result, nil
 		}
-		if err := validateBase(); err != nil {
+		freshBase, err := resolveTicketPRBase(repo, freshIssue, runner)
+		if err != nil {
 			return result, err
 		}
-		applyPRBaseMismatch(&result, base.BaseBranch, freshPR.Binding.BaseRef)
+		result.RecordedBaseSource = freshBase.BaseSource
+		applyPRBaseMismatch(&result, freshBase.BaseBranch, freshPR.Binding.BaseRef)
 		if result.BaseMismatch {
 			result.NextStep = correctPRBaseNextStep(repo, result.PRNumber, result.RecordedBase)
 			return result, fmt.Errorf("existing PR base %q does not match recorded ticket base %q", result.ActualBase, result.RecordedBase)
@@ -1299,7 +1301,12 @@ func OpenWorkPRWithOptions(repo RepoRef, issueNumber int, options WorkPROptions,
 		}
 		return result, nil
 	}
-	applyPRBaseMismatch(&result, base.BaseBranch, freshPR.Binding.BaseRef)
+	freshBase, err := resolveTicketPRBase(repo, freshIssue, runner)
+	if err != nil {
+		return result, err
+	}
+	result.RecordedBaseSource = freshBase.BaseSource
+	applyPRBaseMismatch(&result, freshBase.BaseBranch, freshPR.Binding.BaseRef)
 	if result.BaseMismatch {
 		result.NextStep = correctPRBaseNextStep(repo, result.PRNumber, result.RecordedBase)
 		return result, fmt.Errorf("created PR base %q does not match recorded ticket base %q", result.ActualBase, result.RecordedBase)

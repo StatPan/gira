@@ -376,9 +376,20 @@ func resolveWorkspaceConfigFromGlobalRegistry(configRoot string) (WorkspaceConfi
 		resolved, err := resolveGlobalWorkspaceConfig(root, ctx.GlobalRepo.Workspace.Name)
 		return resolved, err == nil, err
 	}
-	repo, hasRepo, err := checkoutRepoForWorkspaceSelector(root)
+	localPath := DefaultInitConfigPath(".")
+	repo, hasRepo, err := repoContextFromConfig(localPath)
 	if err != nil {
 		return WorkspaceConfigResolved{}, false, err
+	}
+	if hasRepo {
+		if err := validateRepoLocalConfigRepo(localPath); err != nil {
+			return WorkspaceConfigResolved{}, false, err
+		}
+	} else if ctx, ok, err := repoContextFromGlobalPath(root, "."); err != nil {
+		return WorkspaceConfigResolved{}, false, err
+	} else if ok {
+		repo = ctx.Repo
+		hasRepo = true
 	}
 	if !hasRepo {
 		return WorkspaceConfigResolved{}, false, nil

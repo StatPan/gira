@@ -632,14 +632,16 @@ func ExtractClosureIssueNumbers(body string) []int {
 
 // FinishPolicyDecision is the live finish-review evaluation for one PR.
 type FinishPolicyDecision struct {
-	Blocker        string  `json:"blocker,omitempty"`
-	Remediation    string  `json:"remediation,omitempty"`
-	HeadSHA        string  `json:"head_sha,omitempty"`
-	HeadRefName    string  `json:"head_ref_name,omitempty"`
-	PolicyValue    string  `json:"policy_value,omitempty"`
-	CheckStatus    string  `json:"check_status,omitempty"`
-	IsDraft        *bool   `json:"is_draft,omitempty"`
-	ReviewDecision *string `json:"review_decision,omitempty"`
+	Blocker        string    `json:"blocker,omitempty"`
+	Remediation    string    `json:"remediation,omitempty"`
+	HeadSHA        string    `json:"head_sha,omitempty"`
+	HeadRefName    string    `json:"head_ref_name,omitempty"`
+	PolicyValue    string    `json:"policy_value,omitempty"`
+	CheckStatus    string    `json:"check_status,omitempty"`
+	IsDraft        *bool     `json:"is_draft,omitempty"`
+	ReviewDecision *string   `json:"review_decision,omitempty"`
+	Body           *string   `json:"body,omitempty"`
+	Labels         *[]string `json:"labels,omitempty"`
 }
 
 // FinishPolicyClient is optional. A client that can evaluate the committed
@@ -660,21 +662,23 @@ type HeadPinnedMergeClient interface {
 // Repositories with no committed policy keep the legacy merge-queue behavior
 // when their base is fresh.
 func (c GHReviewGateClient) EvaluateFinishReviewPolicy(number int) (FinishPolicyDecision, error) {
-	out, err := c.runner.Run("gh", "pr", "view", fmt.Sprintf("%d", number), "--repo", c.repo.FullName(), "--json", "number,state,isDraft,reviewDecision,headRefOid,headRefName,isCrossRepository,baseRefOid,baseRefName,url,author,statusCheckRollup")
+	out, err := c.runner.Run("gh", "pr", "view", fmt.Sprintf("%d", number), "--repo", c.repo.FullName(), "--json", "number,state,isDraft,reviewDecision,headRefOid,headRefName,isCrossRepository,baseRefOid,baseRefName,url,author,statusCheckRollup,body,labels")
 	if err != nil {
 		return FinishPolicyDecision{}, err
 	}
 	var pr struct {
-		Number            int    `json:"number"`
-		State             string `json:"state"`
-		IsDraft           bool   `json:"isDraft"`
-		ReviewDecision    string `json:"reviewDecision"`
-		HeadRefOid        string `json:"headRefOid"`
-		HeadRefName       string `json:"headRefName"`
-		IsCrossRepository bool   `json:"isCrossRepository"`
-		BaseRefOid        string `json:"baseRefOid"`
-		BaseRefName       string `json:"baseRefName"`
-		URL               string `json:"url"`
+		Number            int             `json:"number"`
+		State             string          `json:"state"`
+		IsDraft           bool            `json:"isDraft"`
+		ReviewDecision    string          `json:"reviewDecision"`
+		HeadRefOid        string          `json:"headRefOid"`
+		HeadRefName       string          `json:"headRefName"`
+		IsCrossRepository bool            `json:"isCrossRepository"`
+		BaseRefOid        string          `json:"baseRefOid"`
+		BaseRefName       string          `json:"baseRefName"`
+		URL               string          `json:"url"`
+		Body              json.RawMessage `json:"body"`
+		Labels            json.RawMessage `json:"labels"`
 		Author            struct {
 			Login string `json:"login"`
 		} `json:"author"`
@@ -713,6 +717,22 @@ func (c GHReviewGateClient) EvaluateFinishReviewPolicy(number int) (FinishPolicy
 		IsDraft:        &isDraft,
 		ReviewDecision: &reviewDecision,
 	}
+	if len(pr.Body) > 0 {
+		body := ""
+		if strings.TrimSpace(string(pr.Body)) != "null" {
+			if err := json.Unmarshal(pr.Body, &body); err != nil {
+				return FinishPolicyDecision{}, fmt.Errorf("parse pr view body: %w", err)
+			}
+		}
+		decision.Body = &body
+	}
+	if len(pr.Labels) > 0 {
+		labels, err := parseFreshPRLabels(pr.Labels)
+		if err != nil {
+			return FinishPolicyDecision{}, fmt.Errorf("parse pr view labels: %w", err)
+		}
+		decision.Labels = &labels
+	}
 	policy := resolveFinishReviewPolicy(c.repo, status, c.runner)
 	if policy.Value == FinishReviewPolicyMissing && policy.ValidationError == "" {
 		// Repositories without a committed finish policy keep the legacy
@@ -741,8 +761,39 @@ func mergeQueueFreshHeadMatches(decisionHead, listedHead string) bool {
 	return strings.EqualFold(decisionHead, listedHead)
 }
 
+func parseFreshPRLabels(raw json.RawMessage) ([]string, error) {
+	if strings.TrimSpace(string(raw)) == "null" {
+		return []string{}, nil
+	}
+	var items []json.RawMessage
+	if err := json.Unmarshal(raw, &items); err != nil {
+		return nil, err
+	}
+	labels := make([]string, 0, len(items))
+	for _, item := range items {
+		var name string
+		if err := json.Unmarshal(item, &name); err == nil {
+			if strings.TrimSpace(name) != "" {
+				labels = append(labels, name)
+			}
+			continue
+		}
+		var obj struct {
+			Name string `json:"name"`
+		}
+		if err := json.Unmarshal(item, &obj); err != nil {
+			return nil, err
+		}
+		if strings.TrimSpace(obj.Name) != "" {
+			labels = append(labels, obj.Name)
+		}
+	}
+	sort.Strings(labels)
+	return labels, nil
+}
+
 func applyFreshMergeQueueNativeState(item *ReviewQueueItem, decision FinishPolicyDecision, policy ResolvedOperationPolicy) {
-	if decision.IsDraft == nil && decision.ReviewDecision == nil {
+	if decision.IsDraft == nil && decision.ReviewDecision == nil && decision.Body == nil && decision.Labels == nil {
 		return
 	}
 	if decision.IsDraft != nil {
@@ -750,6 +801,12 @@ func applyFreshMergeQueueNativeState(item *ReviewQueueItem, decision FinishPolic
 	}
 	if decision.ReviewDecision != nil {
 		item.PR.ReviewDecision = strings.ToUpper(strings.TrimSpace(*decision.ReviewDecision))
+	}
+	if decision.Body != nil {
+		item.PR.Body = *decision.Body
+	}
+	if decision.Labels != nil {
+		item.PR.Labels = append([]string(nil), (*decision.Labels)...)
 	}
 	item.Blockers, item.Findings = classifyPRBlockersWithPolicy(item.PR, policy)
 }

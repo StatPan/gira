@@ -313,3 +313,66 @@ func TestOpenWorkPRTerminalReconciliationAllowsHistoricalRecordedBase(t *testing
 		}
 	}
 }
+
+func TestOpenWorkPRApplyExistingPRRevalidatesChangedRecordedBase(t *testing.T) {
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	root := t.TempDir()
+	writeTestFile(t, filepath.Join(root, ".gira", "config.yaml"), "repo: StatPan/gira\nbranch_policy:\n  mode: github-flow\n  default_base: main\nprofiles:\n  default:\n    labels: []\n")
+	t.Chdir(root)
+	repo := ParseRepoRefMust("StatPan/gira")
+	allowedBody := RenderTicketLifecycleBlock(TicketLifecycleState{BaseBranch: "main", BaseSource: "branch_policy.default", BranchPolicyMode: BranchPolicyModeGitHubFlow, Target: "default"})
+	disallowedBody := RenderTicketLifecycleBlock(TicketLifecycleState{BaseBranch: "release/2.0", BaseSource: "explicit --base", BranchPolicyMode: BranchPolicyModeReleaseTrain, Target: "override"})
+	issueCall := "gh api repos/StatPan/gira/issues/126"
+	prCall := "gh pr list --repo StatPan/gira --state all --search repo:StatPan/gira is:pr 126 --json number,title,body,state,url,author,reviewDecision,isDraft,mergeStateStatus,statusCheckRollup,headRefName,baseRefName,headRefOid,baseRefOid --limit 20"
+	openIssue := []byte(`{"number":126,"title":"Work command","state":"open","body":` + strconv.Quote(allowedBody) + `,"labels":[{"name":"status:in-progress"}]}`)
+	freshIssue := []byte(`{"number":126,"title":"Work command","state":"open","body":` + strconv.Quote(disallowedBody) + `,"labels":[{"name":"status:in-progress"}]}`)
+	openPR := []byte(`[{"number":202,"title":"feat: Work command","body":"Closes #126","state":"OPEN","url":"https://github.com/StatPan/gira/pull/202","reviewDecision":"","isDraft":false,"mergeStateStatus":"CLEAN","headRefName":"issue-126-work-command","baseRefName":"main","headRefOid":"head220","statusCheckRollup":[]}]`)
+	runner := &workRunner{queues: map[string][][]byte{
+		issueCall: {openIssue, freshIssue},
+		prCall:    {openPR, openPR},
+	}}
+	_, err := OpenWorkPR(repo, 126, false, false, runner)
+	if err == nil || !strings.Contains(err.Error(), "not allowed by repository branch policy") {
+		t.Fatalf("expected fresh recorded base policy rejection, got %v", err)
+	}
+	for _, call := range runner.calls {
+		if strings.Contains(call, "/labels") || strings.HasPrefix(call, "git push ") || strings.HasPrefix(call, "gh pr create ") {
+			t.Fatalf("changed recorded base must fail before status mutation: %v", runner.calls)
+		}
+	}
+}
+
+func TestOpenWorkPRApplyCreatedPRRevalidatesChangedRecordedBase(t *testing.T) {
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	root := t.TempDir()
+	writeTestFile(t, filepath.Join(root, ".gira", "config.yaml"), "repo: StatPan/gira\nbranch_policy:\n  mode: github-flow\n  default_base: main\nprofiles:\n  default:\n    labels: []\n")
+	t.Chdir(root)
+	repo := ParseRepoRefMust("StatPan/gira")
+	allowedBody := RenderTicketLifecycleBlock(TicketLifecycleState{BaseBranch: "main", BaseSource: "branch_policy.default", BranchPolicyMode: BranchPolicyModeGitHubFlow, Target: "default"})
+	disallowedBody := RenderTicketLifecycleBlock(TicketLifecycleState{BaseBranch: "release/2.0", BaseSource: "explicit --base", BranchPolicyMode: BranchPolicyModeReleaseTrain, Target: "override"})
+	issueCall := "gh api repos/StatPan/gira/issues/126"
+	prCall := "gh pr list --repo StatPan/gira --state all --search repo:StatPan/gira is:pr 126 --json number,title,body,state,url,author,reviewDecision,isDraft,mergeStateStatus,statusCheckRollup,headRefName,baseRefName,headRefOid,baseRefOid --limit 20"
+	openIssue := []byte(`{"number":126,"title":"Work command","state":"open","body":` + strconv.Quote(allowedBody) + `,"labels":[{"name":"status:in-progress"}]}`)
+	freshIssue := []byte(`{"number":126,"title":"Work command","state":"open","body":` + strconv.Quote(disallowedBody) + `,"labels":[{"name":"status:in-progress"}]}`)
+	openPR := []byte(`[{"number":203,"title":"feat: Work command","body":"Closes #126","state":"OPEN","url":"https://github.com/StatPan/gira/pull/203","reviewDecision":"","isDraft":false,"mergeStateStatus":"CLEAN","headRefName":"issue-126-work-command","baseRefName":"main","headRefOid":"head220","statusCheckRollup":[]}]`)
+	runner := &workRunner{
+		outputs: map[string][]byte{
+			"git branch --show-current":                                                                  []byte("issue-126-work-command\n"),
+			"git rev-parse --abbrev-ref --symbolic-full-name @{u}":                                       []byte("origin/issue-126-work-command\n"),
+			"gh pr create --repo StatPan/gira --title feat: Work command --body Closes #126 --base main": []byte("https://github.com/StatPan/gira/pull/203\n"),
+		},
+		queues: map[string][][]byte{
+			issueCall: {openIssue, openIssue, freshIssue},
+			prCall:    {[]byte(`[]`), openPR},
+		},
+	}
+	_, err := OpenWorkPR(repo, 126, false, false, runner)
+	if err == nil || !strings.Contains(err.Error(), "not allowed by repository branch policy") {
+		t.Fatalf("expected fresh recorded base policy rejection after create, got %v", err)
+	}
+	for _, call := range runner.calls {
+		if strings.Contains(call, "/labels") {
+			t.Fatalf("changed recorded base must fail before status mutation: %v", runner.calls)
+		}
+	}
+}

@@ -488,12 +488,19 @@ func ParseGitHubRemoteRepo(remoteURL string) (RepoRef, error) {
 	if err != nil {
 		return RepoRef{}, fmt.Errorf("parse remote URL: %w", err)
 	}
-	switch strings.ToLower(parsed.Scheme) {
+	scheme := strings.ToLower(parsed.Scheme)
+	switch scheme {
 	case "https", "http", "ssh", "git", "git+ssh", "ssh+git":
 	default:
 		return RepoRef{}, fmt.Errorf("remote URL scheme is not supported for GitHub remotes")
 	}
-	if !strings.EqualFold(parsed.Hostname(), "github.com") {
+	host := strings.ToLower(parsed.Hostname())
+	if host == "ssh.github.com" {
+		isSSH := scheme == "ssh" || scheme == "git+ssh" || scheme == "ssh+git"
+		if !isSSH || parsed.Port() != "443" {
+			return RepoRef{}, fmt.Errorf("remote URL host is not github.com")
+		}
+	} else if host != "github.com" {
 		return RepoRef{}, fmt.Errorf("remote URL host is not github.com")
 	}
 	return repoFromRemotePath(parsed.Path)

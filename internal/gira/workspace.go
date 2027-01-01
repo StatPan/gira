@@ -568,6 +568,19 @@ func repoLocalConfigCandidatePathsForBases(bases []string) []string {
 	return paths
 }
 
+func hasRepoLocalConfigPathSuffix(path string) bool {
+	dir := filepath.Dir(path)
+	if filepath.Base(dir) != ".gira" {
+		return false
+	}
+	switch filepath.Base(path) {
+	case "config.yaml", "config.toml":
+		return true
+	default:
+		return false
+	}
+}
+
 func repoLocalConfigCandidatePathsForPath(path string) ([]string, error) {
 	canonicalPath := canonicalWorkspaceIdentityPath(path)
 	if strings.TrimSpace(canonicalPath) == "" {
@@ -576,16 +589,24 @@ func repoLocalConfigCandidatePathsForPath(path string) ([]string, error) {
 	roots := []string{}
 	rootSeen := map[string]struct{}{}
 	addRoot := func(root string) {
-		clean := filepath.Clean(root)
+		resolved := canonicalWorkspaceIdentityPath(root)
+		if strings.TrimSpace(resolved) == "" {
+			resolved = root
+		}
+		clean := filepath.Clean(resolved)
 		if _, ok := rootSeen[clean]; ok {
 			return
 		}
 		rootSeen[clean] = struct{}{}
 		roots = append(roots, clean)
 	}
+	if hasRepoLocalConfigPathSuffix(path) {
+		addRoot(filepath.Dir(filepath.Dir(path)))
+	}
 	if isRepoLocalConfigPathShape(canonicalPath) {
 		addRoot(filepath.Dir(filepath.Dir(filepath.Clean(canonicalPath))))
-	} else {
+	}
+	if len(roots) == 0 {
 		absPath, err := filepath.Abs(path)
 		if err != nil {
 			return nil, fmt.Errorf("resolve repo-local config path %q: %w", path, err)
@@ -707,20 +728,28 @@ func validateRepoLocalConfigRepo(path string) error {
 	checkoutDirs := []string{}
 	seen := map[string]struct{}{}
 	addCheckoutDir := func(dir string) {
-		clean := filepath.Clean(dir)
+		if strings.TrimSpace(dir) == "" {
+			return
+		}
+		resolved := canonicalWorkspaceIdentityPath(dir)
+		if strings.TrimSpace(resolved) == "" {
+			resolved = dir
+		}
+		clean := filepath.Clean(resolved)
 		if _, ok := seen[clean]; ok {
 			return
 		}
 		seen[clean] = struct{}{}
 		checkoutDirs = append(checkoutDirs, clean)
 	}
-	lexicalDir := filepath.Dir(path)
-	addCheckoutDir(filepath.Dir(lexicalDir))
-	resolvedDir := canonicalWorkspaceIdentityPath(lexicalDir)
-	if strings.TrimSpace(resolvedDir) == "" {
-		resolvedDir = lexicalDir
+	selectionDir := filepath.Dir(path)
+	if filepath.Base(selectionDir) == ".gira" {
+		selectionDir = filepath.Dir(selectionDir)
 	}
-	addCheckoutDir(filepath.Dir(filepath.Clean(resolvedDir)))
+	addCheckoutDir(selectionDir)
+	if canonicalPath := canonicalWorkspaceIdentityPath(path); strings.TrimSpace(canonicalPath) != "" {
+		addCheckoutDir(filepath.Dir(canonicalPath))
+	}
 	for _, checkoutDir := range checkoutDirs {
 		origin, hasOrigin, err := repoContextFromGitOrigin(checkoutDir, ExecCommandRunner{})
 		if err != nil {

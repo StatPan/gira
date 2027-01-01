@@ -1442,6 +1442,41 @@ func TestImplicitWorkspaceResolversRejectSymlinkedGiraDirectoryIntoOtherCheckout
 	}
 }
 
+func TestWorkspaceResolversRejectCrossCheckoutConfigFileSymlink(t *testing.T) {
+	for _, claim := range []string{"a", "b"} {
+		for _, resolver := range []struct {
+			name string
+			fn   func(string) (WorkspaceConfigResolved, error)
+		}{
+			{name: "workspace", fn: ResolveWorkspaceConfig},
+			{name: "projects sync", fn: ResolveProjectsSyncWorkspaceConfig},
+		} {
+			t.Run(claim+"/"+resolver.name, func(t *testing.T) {
+				defaultGlobalConfigRootForTest(t)
+				checkoutA := t.TempDir()
+				checkoutB := t.TempDir()
+				initCheckoutWithOrigin(t, checkoutA, "https://github.com/Org/a.git")
+				initCheckoutWithOrigin(t, checkoutB, "https://github.com/Org/b.git")
+				targetConfig := filepath.Join(checkoutB, ".gira", "config.yaml")
+				writeTestFile(t, targetConfig, "repo: Org/"+claim+"\nworkspace:\n  name: local\n  owner: Org\n  inbox_repo: Org/backlog\n  repos:\n    - Org/"+claim+"\n")
+				if err := os.Mkdir(filepath.Join(checkoutA, ".gira"), 0o755); err != nil {
+					t.Fatalf("mkdir checkout A .gira: %v", err)
+				}
+				symlinkConfig := filepath.Join(checkoutA, ".gira", "config.yaml")
+				if err := os.Symlink(targetConfig, symlinkConfig); err != nil {
+					t.Fatalf("symlink config file across checkouts: %v", err)
+				}
+				t.Chdir(checkoutA)
+				for _, arg := range []string{"", symlinkConfig} {
+					if _, err := resolver.fn(arg); err == nil {
+						t.Fatalf("%s accepted config file symlink across checkouts (claim %s, explicit=%t)", resolver.name, claim, arg != "")
+					}
+				}
+			})
+		}
+	}
+}
+
 func TestExplicitWorkspaceConfigTraversalValidatesActualCheckout(t *testing.T) {
 	for _, resolver := range []struct {
 		name string

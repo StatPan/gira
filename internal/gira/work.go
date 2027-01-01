@@ -1532,6 +1532,9 @@ func revalidateWorkPRProviderState(repo RepoRef, issueNumber int, knownPRNumber 
 		return devStartIssue{}, DevPRStatusResult{}, fmt.Errorf("revalidate linked PR before issue status mutation: %w", err)
 	}
 	applyDevPRBindingPolicy(&pr, issueNumber, devPRBindingPolicyFromIssue(issue, runner, repo))
+	if pr.LookupIncomplete {
+		return issue, pr, &workPRTerminalError{Code: "terminal_state_ambiguous", Detail: fmt.Sprintf("linked PR discovery was incomplete during final provider revalidation for issue #%d", issueNumber)}
+	}
 	if pr.PRNumber == 0 && knownPRNumber > 0 {
 		// A newly-created PR can be absent from the closing-reference search
 		// briefly. Read the exact provider object before failing closed rather
@@ -1541,9 +1544,6 @@ func revalidateWorkPRProviderState(repo RepoRef, issueNumber int, knownPRNumber 
 			pr = devPRStatusFromRESTPull(repo, issueNumber, raw, policy, runner)
 			applyDevPRBindingPolicy(&pr, issueNumber, policy)
 		}
-	}
-	if pr.LookupIncomplete {
-		return issue, pr, &workPRTerminalError{Code: "terminal_state_ambiguous", Detail: fmt.Sprintf("linked PR discovery was incomplete during final provider revalidation for issue #%d", issueNumber)}
 	}
 	if pr.PRNumber == 0 {
 		return issue, pr, &workPRTerminalError{Code: "terminal_state_ambiguous", Detail: fmt.Sprintf("linked PR #%d was not available during final provider revalidation", issueNumber)}
@@ -2123,6 +2123,9 @@ func prepareWorkPRBranchPush(repo RepoRef, issue devStartIssue, issueNumber int,
 			return workPRBranchPush{}, fmt.Errorf("refusing to create ticket PR from resolved base branch %s; choose a work branch before opening the PR", currentBranch)
 		}
 	}
+	if recordedWorkBranch := strings.TrimSpace(state.WorkBranch); recordedWorkBranch != "" && currentBranch != recordedWorkBranch {
+		return workPRBranchPush{}, fmt.Errorf("current branch %q does not match recorded work branch %q", currentBranch, recordedWorkBranch)
+	}
 	const remote = "origin"
 	if err := validateGitPushTarget(remote, currentBranch); err != nil {
 		return workPRBranchPush{}, err
@@ -2142,8 +2145,21 @@ func prepareWorkPRBranchPush(repo RepoRef, issue devStartIssue, issueNumber int,
 			if behind > 0 {
 				return workPRBranchPush{}, fmt.Errorf("local branch %s is behind upstream %s; update it before creating a PR", currentBranch, upstream)
 			}
-			if ahead == 0 {
-				return workPRBranchPush{Branch: currentBranch, Remote: remote, Status: "skipped", LocalGit: localGit, Warnings: warnings}, nil
+			liveSHA, liveErr := liveRemoteBranchHeadSHA(remote, currentBranch, runner)
+			if liveErr != nil {
+				return workPRBranchPush{}, liveErr
+			}
+			if liveSHA != "" {
+				trackingSHA, trackingErr := localUpstreamTrackingSHA(runner)
+				if trackingErr != nil {
+					return workPRBranchPush{}, trackingErr
+				}
+				if liveSHA != trackingSHA {
+					return workPRBranchPush{}, fmt.Errorf("remote branch %s/%s does not match local tracking ref; fetch and reconcile before creating a PR", remote, currentBranch)
+				}
+				if ahead == 0 {
+					return workPRBranchPush{Branch: currentBranch, Remote: remote, Status: "skipped", LocalGit: localGit, Warnings: warnings}, nil
+				}
 			}
 		}
 	}
@@ -2171,6 +2187,50 @@ func workBranchDivergenceFromUpstream(runner CommandRunner) (int, int, error) {
 		return 0, 0, fmt.Errorf("verify local branch publication before PR create: unexpected git rev-list output")
 	}
 	return ahead, behind, nil
+}
+
+func liveRemoteBranchHeadSHA(remote string, branch string, runner CommandRunner) (string, error) {
+	out, err := runner.Run("git", "ls-remote", "--exit-code", "--heads", remote, branch)
+	if err != nil {
+		if isGitRemoteBranchAbsentError(err) {
+			return "", nil
+		}
+		return "", fmt.Errorf("verify live remote branch before PR create: %w", err)
+	}
+	wantRef := "refs/heads/" + branch
+	for _, line := range strings.Split(strings.ReplaceAll(string(out), "\r\n", "\n"), "\n") {
+		fields := strings.Fields(line)
+		if len(fields) >= 2 && fields[1] == wantRef {
+			return fields[0], nil
+		}
+	}
+	fields := strings.Fields(string(out))
+	if len(fields) == 1 {
+		return fields[0], nil
+	}
+	return "", nil
+}
+
+func isGitRemoteBranchAbsentError(err error) bool {
+	if err == nil {
+		return false
+	}
+	if strings.Contains(strings.ToLower(err.Error()), "exit status 2") {
+		return true
+	}
+	return false
+}
+
+func localUpstreamTrackingSHA(runner CommandRunner) (string, error) {
+	out, err := runner.Run("git", "rev-parse", "@{u}")
+	if err != nil {
+		return "", fmt.Errorf("verify local upstream tracking ref before PR create: %w", err)
+	}
+	sha := strings.TrimSpace(string(out))
+	if sha == "" {
+		return "", fmt.Errorf("verify local upstream tracking ref before PR create: empty tracking commit")
+	}
+	return sha, nil
 }
 
 func validateWorkPRPushRemote(repo RepoRef, runner CommandRunner) error {

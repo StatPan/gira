@@ -225,7 +225,7 @@ func ResolveWorkspaceConfig(path string) (WorkspaceConfigResolved, error) {
 		return resolved, nil
 	}
 	localPath := DefaultInitConfigPath(".")
-	if workspacePath, ok, err := localRepoWorkspaceConfigWithoutRepoPath(); err != nil {
+	if workspacePath, ok, err := localWorkspaceConfigPath(); err != nil {
 		return WorkspaceConfigResolved{}, err
 	} else if ok {
 		localPath = workspacePath
@@ -251,6 +251,13 @@ func ResolveProjectsSyncWorkspaceConfig(path string) (WorkspaceConfigResolved, e
 	if err != nil {
 		return WorkspaceConfigResolved{}, err
 	}
+	if ctx, ok, err := repoContextFromGlobalPath(root, "."); err != nil {
+		return WorkspaceConfigResolved{}, err
+	} else if ok {
+		if err := validateRegisteredPathCheckout(ctx); err != nil {
+			return WorkspaceConfigResolved{}, err
+		}
+	}
 	var warnings []string
 	var localErr error
 	localPath := DefaultInitConfigPath(".")
@@ -269,7 +276,7 @@ func ResolveProjectsSyncWorkspaceConfig(path string) (WorkspaceConfigResolved, e
 	} else {
 		return WorkspaceConfigResolved{}, fmt.Errorf("inspect repo-local workspace config %q: %w", localPath, err)
 	}
-	if workspacePath, ok, err := localRepoWorkspaceConfigWithoutRepoPath(); err != nil {
+	if workspacePath, ok, err := localWorkspaceConfigPath(); err != nil {
 		return WorkspaceConfigResolved{}, err
 	} else if ok && filepath.Clean(workspacePath) != filepath.Clean(localPath) {
 		if resolved, err := resolveWorkspaceConfigFile(workspacePath, "repo_local_contract"); err == nil {
@@ -396,19 +403,30 @@ func resolveWorkspaceConfigFromGlobalRegistry(configRoot string) (WorkspaceConfi
 		}
 		return resolved, true, nil
 	}
-	if ctx, ok, err := repoContextFromGlobalPath(root, "."); err != nil {
+	ctx, ctxOK, err := repoContextFromGlobalPath(root, ".")
+	if err != nil {
 		return WorkspaceConfigResolved{}, false, err
-	} else if ok && ctx.GlobalRepo != nil && strings.TrimSpace(ctx.GlobalRepo.Workspace.Name) != "" {
+	}
+	if ctxOK {
 		if err := validateRepoLocalConfigClaims(); err != nil {
 			return WorkspaceConfigResolved{}, false, err
 		}
 		if err := validateRegisteredPathCheckout(ctx); err != nil {
 			return WorkspaceConfigResolved{}, false, err
 		}
-		resolved, err := resolveGlobalWorkspaceConfig(root, ctx.GlobalRepo.Workspace.Name)
-		return resolved, err == nil, err
+		if ctx.GlobalRepo != nil && strings.TrimSpace(ctx.GlobalRepo.Workspace.Name) != "" {
+			name := ctx.GlobalRepo.Workspace.Name
+			resolved, err := resolveGlobalWorkspaceConfig(root, name)
+			if err != nil {
+				return resolved, false, err
+			}
+			if !globalWorkspaceContainsRepo(resolved, ctx.Repo) {
+				return WorkspaceConfigResolved{}, false, fmt.Errorf("workspace config unavailable: global workspace %q does not contain registered checkout repo %s", name, ctx.Repo.FullName())
+			}
+			return resolved, true, nil
+		}
 	}
-	if _, ok, err := localRepoWorkspaceConfigWithoutRepoPath(); err != nil {
+	if _, ok, err := localWorkspaceConfigPath(); err != nil {
 		return WorkspaceConfigResolved{}, false, err
 	} else if ok {
 		return WorkspaceConfigResolved{}, false, nil
@@ -421,12 +439,7 @@ func resolveWorkspaceConfigFromGlobalRegistry(configRoot string) (WorkspaceConfi
 		if err := validateRepoLocalConfigClaims(); err != nil {
 			return WorkspaceConfigResolved{}, false, err
 		}
-	} else if ctx, ok, err := repoContextFromGlobalPath(root, "."); err != nil {
-		return WorkspaceConfigResolved{}, false, err
-	} else if ok {
-		if err := validateRegisteredPathCheckout(ctx); err != nil {
-			return WorkspaceConfigResolved{}, false, err
-		}
+	} else if ctxOK {
 		repo = ctx.Repo
 		hasRepo = true
 	}
@@ -560,21 +573,29 @@ func validateRepoLocalConfigClaims() error {
 }
 
 func resolveProjectsSyncWorkspaceFromRepoRegistry(configRoot string) (WorkspaceConfigResolved, bool, error) {
-	if ctx, ok, err := repoContextFromGlobalPath(configRoot, "."); err != nil {
+	ctx, ctxOK, err := repoContextFromGlobalPath(configRoot, ".")
+	if err != nil {
 		return WorkspaceConfigResolved{}, false, err
-	} else if ok && ctx.GlobalRepo != nil && strings.TrimSpace(ctx.GlobalRepo.Workspace.Name) != "" {
+	}
+	if ctxOK {
 		if err := validateRepoLocalConfigClaims(); err != nil {
 			return WorkspaceConfigResolved{}, false, err
 		}
 		if err := validateRegisteredPathCheckout(ctx); err != nil {
 			return WorkspaceConfigResolved{}, false, err
 		}
-		resolved, err := resolveGlobalWorkspaceConfig(configRoot, ctx.GlobalRepo.Workspace.Name)
-		if err != nil {
-			return WorkspaceConfigResolved{}, false, err
+		if ctx.GlobalRepo != nil && strings.TrimSpace(ctx.GlobalRepo.Workspace.Name) != "" {
+			name := ctx.GlobalRepo.Workspace.Name
+			resolved, err := resolveGlobalWorkspaceConfig(configRoot, name)
+			if err != nil {
+				return WorkspaceConfigResolved{}, false, err
+			}
+			if !globalWorkspaceContainsRepo(resolved, ctx.Repo) {
+				return WorkspaceConfigResolved{}, false, fmt.Errorf("workspace config unavailable: global workspace %q does not contain registered checkout repo %s", name, ctx.Repo.FullName())
+			}
+			resolved.Source = "global_repo_registry"
+			return resolved, true, nil
 		}
-		resolved.Source = "global_repo_registry"
-		return resolved, true, nil
 	}
 	repo, hasRepo, err := checkoutRepoForWorkspaceSelector(configRoot)
 	if err != nil {
@@ -594,11 +615,14 @@ func resolveProjectsSyncWorkspaceFromRepoRegistry(configRoot string) (WorkspaceC
 	if err != nil {
 		return WorkspaceConfigResolved{}, false, err
 	}
+	if !globalWorkspaceContainsRepo(resolved, repo) {
+		return WorkspaceConfigResolved{}, false, fmt.Errorf("workspace config unavailable: global workspace %q does not contain registered checkout repo %s", entry.Workspace.Name, repo.FullName())
+	}
 	resolved.Source = "global_repo_registry"
 	return resolved, true, nil
 }
 
-func localRepoWorkspaceConfigWithoutRepoPath() (string, bool, error) {
+func localWorkspaceConfigPath() (string, bool, error) {
 	paths, err := repoLocalConfigCandidatePaths()
 	if err != nil {
 		return "", false, err
@@ -607,19 +631,16 @@ func localRepoWorkspaceConfigWithoutRepoPath() (string, bool, error) {
 		if _, err := os.Stat(path); err != nil {
 			continue
 		}
-		_, hasRepo, err := repoContextFromConfig(path)
-		if err != nil {
-			return "", false, err
-		}
-		if hasRepo {
-			continue
-		}
 		if _, err := resolveWorkspaceConfigFile(path, "repo_local_contract"); err != nil {
 			continue
 		}
 		return path, true, nil
 	}
 	return "", false, nil
+}
+
+func globalWorkspaceContainsRepo(workspace WorkspaceConfigResolved, repo RepoRef) bool {
+	return sameRepoRef(workspace.InboxRepo, repo) || workspaceContainsRepo(workspace.Repos, repo)
 }
 
 func validateRegisteredPathCheckout(ctx ResolvedRepoContext) error {

@@ -785,3 +785,76 @@ func TestResolveWorkspaceConfigLocalWorkspaceWinsOverTOMLIdentityGlobalWorkspace
 		})
 	}
 }
+
+func TestRegisteredPathWithoutWorkspaceNameRejectsConflictingLocalIdentity(t *testing.T) {
+	for _, source := range []string{"yaml", "toml"} {
+		t.Run(source, func(t *testing.T) {
+			dir := chdirTemp(t)
+			root := defaultGlobalConfigRootForTest(t)
+			writeTestFile(t, filepath.Join(root, "workspaces", "other.yaml"), "workspace:\n  name: other\n  owner: Other\n  inbox_repo: Other/backlog\n  repos:\n    - Other/repo\n")
+			writeTestFile(t, filepath.Join(root, "repos", "Origin", "repo.yaml"), fmt.Sprintf("repo: Origin/repo\npath: %s\n", filepath.ToSlash(dir)))
+			if source == "yaml" {
+				writeTestFile(t, filepath.Join(dir, ".gira", "config.yaml"), "repo: Other/repo\n")
+			} else {
+				writeTestFile(t, filepath.Join(dir, ".gira", "config.toml"), "repo = \"Other/repo\"\n")
+			}
+
+			if _, err := ResolveWorkspaceConfig(""); err == nil || !strings.Contains(err.Error(), "declares repo Other/repo") {
+				t.Fatalf("ResolveWorkspaceConfig accepted conflicting local identity: %v", err)
+			}
+			if _, err := ResolveProjectsSyncWorkspaceConfig(""); err == nil || !strings.Contains(err.Error(), "declares repo Other/repo") {
+				t.Fatalf("ResolveProjectsSyncWorkspaceConfig accepted conflicting local identity: %v", err)
+			}
+		})
+	}
+}
+
+func TestWorkspaceInitRootWorkspaceResolvesFromNestedDirectoryWithoutGlobalRegistration(t *testing.T) {
+	defaultGlobalConfigRootForTest(t)
+	checkout := t.TempDir()
+	initCheckoutWithOrigin(t, checkout, "https://github.com/StatPan/gira.git")
+	if _, err := BuildWorkspaceInitReport(WorkspaceInitInput{
+		Name:      "personal",
+		Owner:     "StatPan",
+		InboxRepo: "StatPan/backlog",
+		Repos:     []string{"StatPan/gira"},
+		Path:      checkout,
+		Apply:     true,
+	}); err != nil {
+		t.Fatalf("BuildWorkspaceInitReport error: %v", err)
+	}
+	nested := filepath.Join(checkout, "nested")
+	if err := os.MkdirAll(nested, 0o755); err != nil {
+		t.Fatalf("mkdir nested: %v", err)
+	}
+	t.Chdir(nested)
+
+	resolved, err := ResolveWorkspaceConfig("")
+	if err != nil {
+		t.Fatalf("ResolveWorkspaceConfig from nested error: %v", err)
+	}
+	if resolved.Source != "repo_local_contract" || resolved.InboxRepo.FullName() != "StatPan/backlog" {
+		t.Fatalf("unexpected nested root workspace resolution: %+v", resolved)
+	}
+	syncResolved, err := ResolveProjectsSyncWorkspaceConfig("")
+	if err != nil {
+		t.Fatalf("ResolveProjectsSyncWorkspaceConfig from nested error: %v", err)
+	}
+	if syncResolved.Source != "repo_local_contract" || syncResolved.InboxRepo.FullName() != "StatPan/backlog" {
+		t.Fatalf("unexpected projects sync nested root workspace resolution: %+v", syncResolved)
+	}
+}
+
+func TestRegisteredPathWorkspaceNoLongerContainingCheckoutIsRejected(t *testing.T) {
+	dir := chdirTemp(t)
+	root := defaultGlobalConfigRootForTest(t)
+	writeTestFile(t, filepath.Join(root, "workspaces", "stale.yaml"), "workspace:\n  name: stale\n  owner: Stale\n  inbox_repo: Stale/backlog\n  repos:\n    - Stale/repo\n")
+	writeTestFile(t, filepath.Join(root, "repos", "Origin", "repo.yaml"), fmt.Sprintf("repo: Origin/repo\npath: %s\nworkspace:\n  name: stale\n", filepath.ToSlash(dir)))
+
+	if _, err := ResolveWorkspaceConfig(""); err == nil || !strings.Contains(err.Error(), "does not contain registered checkout repo Origin/repo") {
+		t.Fatalf("ResolveWorkspaceConfig accepted stale named workspace: %v", err)
+	}
+	if _, err := ResolveProjectsSyncWorkspaceConfig(""); err == nil || !strings.Contains(err.Error(), "does not contain registered checkout repo Origin/repo") {
+		t.Fatalf("ResolveProjectsSyncWorkspaceConfig accepted stale named workspace: %v", err)
+	}
+}

@@ -216,11 +216,6 @@ func BuildRunCompleteReport(input RunCompleteInput) (RunCompleteReport, error) {
 		return RunCompleteReport{}, err
 	}
 	manifest = refreshed
-	if strings.EqualFold(strings.TrimSpace(manifest.Status), "exited") {
-		if err := reconcileIncompleteResultTransferLocked(runDirHandle, manifest); err != nil {
-			return RunCompleteReport{}, fmt.Errorf("reconcile interrupted result transfer: %w", err)
-		}
-	}
 	statusBefore := strings.ToLower(strings.TrimSpace(manifest.Status))
 	switch statusBefore {
 	case "completed":
@@ -250,9 +245,30 @@ func BuildRunCompleteReport(input RunCompleteInput) (RunCompleteReport, error) {
 	if err := verifyNoSupervisorSeal(); err != nil {
 		return RunCompleteReport{}, err
 	}
+	interruptedTransfer := false
+	if statusBefore == "exited" {
+		pending, inspectErr := inspectIncompleteResultTransferLocked(runDirHandle, manifest)
+		if inspectErr != nil {
+			return RunCompleteReport{}, fmt.Errorf("inspect interrupted result transfer: %w", inspectErr)
+		}
+		if pending {
+			if input.DryRun {
+				// A dry run previews the eligible cleanup without removing the
+				// identity-matching partial result, seal, or transfer markers.
+				interruptedTransfer = true
+			} else if err := reconcileIncompleteResultTransferLocked(runDirHandle, manifest); err != nil {
+				return RunCompleteReport{}, fmt.Errorf("reconcile interrupted result transfer: %w", err)
+			}
+		}
+	}
 	resultExists, _, err := runDirHandle.resultEntryState("result.md")
 	if err != nil {
 		return RunCompleteReport{}, fmt.Errorf("inspect run result: %w", err)
+	}
+	if interruptedTransfer {
+		// The pending marker identifies a partial or uncommitted transfer that
+		// apply would remove before recording an external result.
+		resultExists = false
 	}
 	if resultExists {
 		eligible, eligErr := ordinaryEmptyReservationEligible(runDirHandle, manifest)

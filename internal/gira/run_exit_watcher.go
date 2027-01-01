@@ -542,20 +542,62 @@ func reconcileEmptyOrdinaryReservation(runDir *anchoredDir, manifest RunManifest
 	return fmt.Errorf("run result entry changed during empty reservation cleanup (size %d)", remainingInfo.Size())
 }
 
+// inspectIncompleteResultTransferLocked reports whether a pending-transfer
+// marker identifies an interrupted transfer whose identity-matching partial
+// result and seal may be reconciled. It never mutates the run directory.
+// Callers hold the run-directory transition lock.
+func inspectIncompleteResultTransferLocked(runDir *anchoredDir, manifest RunManifest) (bool, error) {
+	pending, err := runResultTransferPending(runDir)
+	if err != nil {
+		return false, fmt.Errorf("inspect result transfer marker: %w", err)
+	}
+	if !pending {
+		return false, nil
+	}
+	if runManifestProcessAlive(manifest) {
+		return false, fmt.Errorf("run result transfer is still in progress while supervisor is live")
+	}
+	resultFile, openErr := runDir.openRead("result.md")
+	if openErr == nil {
+		info, statErr := resultFile.Stat()
+		identity := ""
+		if statErr == nil {
+			identity = fileSystemIdentity(resultFile, info)
+		}
+		closeErr := resultFile.Close()
+		if statErr != nil {
+			return false, fmt.Errorf("inspect interrupted result: %w", statErr)
+		}
+		if closeErr != nil {
+			return false, fmt.Errorf("close interrupted result: %w", closeErr)
+		}
+		if manifest.ResultIdentity == "" || identity != manifest.ResultIdentity {
+			return false, fmt.Errorf("run result identity changed before interrupted transfer cleanup")
+		}
+	} else if !errors.Is(openErr, fs.ErrNotExist) && !os.IsNotExist(openErr) {
+		return false, fmt.Errorf("inspect interrupted result: %w", openErr)
+	}
+	seal, sealErr := readRunResultSeal(runDir)
+	if sealErr != nil {
+		return false, fmt.Errorf("inspect seal for interrupted result: %w", sealErr)
+	}
+	if seal != nil && (manifest.ResultIdentity == "" || seal.Identity != manifest.ResultIdentity) {
+		return false, fmt.Errorf("run result seal does not match interrupted transfer")
+	}
+	return true, nil
+}
+
 // reconcileIncompleteResultTransferLocked removes a partial reservation left
 // behind when a supervisor was killed after creating the pending-transfer
 // marker but before the full result and its markers were committed. Callers
 // hold the run-directory transition lock.
 func reconcileIncompleteResultTransferLocked(runDir *anchoredDir, manifest RunManifest) error {
-	pending, err := runResultTransferPending(runDir)
+	pending, err := inspectIncompleteResultTransferLocked(runDir, manifest)
 	if err != nil {
-		return fmt.Errorf("inspect result transfer marker: %w", err)
+		return err
 	}
 	if !pending {
 		return nil
-	}
-	if runManifestProcessAlive(manifest) {
-		return fmt.Errorf("run result transfer is still in progress while supervisor is live")
 	}
 	resultFile, openErr := runDir.openRead("result.md")
 	if openErr == nil {

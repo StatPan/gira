@@ -221,14 +221,23 @@ Fixed:
   fast transfer also removes the transferred result, its seal, and transfer
   markers. The supervisor verifies a single-link regular output without
   blocking on FIFO or other nonregular replacements, rejects atomic rename
-  publication over the supplied path, verifies copied byte count and re-reads
-  and rehashes the source after transfer to reject truncation or background
-  changes, marks pending transfer in the run directory, and abandons a
+  publication over the supplied path, retains its source-file descriptor
+  through transfer and cleanup so unlink/recreate cannot reuse the original
+  inode, verifies a reopened source entry before reading it and bounds the
+  reread to the expected size plus one byte, checks copied byte count and
+  rehashes the source after transfer to reject truncation or background
+  changes, and syncs the reserved result before committing. It marks pending
+  transfer in the run directory, treats pending-marker removal as the commit
+  point so a completion marker alone is not accepted, propagates verified
+  finalization failures as a nonzero supervisor exit status, and abandons a
   partially transferred reservation—including a truncate fallback when
   quarantine restoration leaves the partial entry behind—so incomplete
   ordinary output cannot be finalized as completed. Interrupted transfers are
   reconciled as exited with the partial reservation, seal, and markers removed
-  rather than accepted as completed. The manifest persists the supervisor PID
+  rather than accepted as completed, while external completion dry-run
+  previews eligibility without removing pending-transfer artifacts and
+  verified-storage runs reject external completion before any reconciliation.
+  The manifest persists the supervisor PID
   and identity so every refresh path keeps the run live while either executor
   or supervisor probe reports live, including a recorded supervisor PID without
   a captured identity, and a live supervisor publishing a seal or

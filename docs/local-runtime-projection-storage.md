@@ -226,20 +226,38 @@ nonzero status; the error log and exit status distinguish transfer failure
 from a genuine no-output exit. The launcher retains the private directory and output-file handles and passes
 their identities to the supervisor, so replacing the private directory or file
 before supervisor startup is rejected and the replacement contents are
-preserved; startup, publication, or post-start verification abort removes a
-matching launcher-owned private output directory and any supervisor-transferred
-result even if the supervisor was killed before its own cleanup. Before copying
-into the reserved result, the supervisor creates a hidden pending-transfer
-marker in the run directory; a successful transfer verifies the byte count,
-re-reads and rehashes the source entry to reject truncation or background
-changes during transfer, records the reserved result identity in a hidden
-completion marker, and removes the pending marker. Failed or interrupted
-transfers leave the pending marker, so result inspection treats the run as
-non-completed, terminal refresh or manual completion removes only an
-identity-matching partial reservation, its seal, and transfer markers, and the
-run is recorded as exited without promoting partial bytes to completed; a
-fallback truncates the held inode when quarantine removal restores a partial
-reservation and it cannot be inspected.
+preserved; the supervisor retains its own source-file descriptor through
+transfer and cleanup so unlinking and recreating the output pathname cannot
+reuse the original inode, and verifies the reopened entry is a regular
+single-link matching file of the expected size before rereading at most one
+byte beyond the expected length. Startup, publication, or post-start
+verification abort removes a matching launcher-owned private output directory
+and any supervisor-transferred result even if the supervisor was killed before
+its own cleanup. Before copying into the reserved result, the supervisor
+creates a hidden pending-transfer marker in the run directory; a successful
+transfer verifies the byte count, syncs the reserved result to surface
+writeback errors, re-reads and rehashes the source entry to reject truncation
+or background changes during transfer, records the reserved result identity in
+a hidden completion marker, and removes the pending marker. Removing the
+pending marker is the transfer commit point: a completion marker left alongside
+a pending marker after supervisor termination is still treated as incomplete.
+Failed or interrupted transfers leave the pending marker, so result inspection
+treats the run as non-completed, terminal refresh or manual locked completion
+removes only an identity-matching partial reservation, its seal, and transfer
+markers, and the run is recorded as exited without promoting partial bytes to
+completed; a fallback truncates the held inode when quarantine removal restores
+a partial reservation and it cannot be inspected. External completion dry-run
+previews eligibility without removing a pending marker, partial result, seal,
+or markers, and verified-storage runs reject external completion before any
+reconciliation; only an eligible apply performs the cleanup. Verified seal or
+completion-marker finalization errors are logged with a nonzero supervisor exit
+status instead of reporting success. Two residual filesystem limitations
+remain: the executor receives an absolute private output pathname, so renaming
+the physical runs parent directory before the executor opens that pathname
+makes the write fail although the retained handles still clean up safely; and
+an external supervisor kill after the launcher has released its private output
+handles and before supervisor cleanup can leave the hidden private output
+directory behind.
 A launcher that does not forward extra descriptors still writes output, and
 replacing the run directory or result pathname with a symlink cannot redirect
 or replace the result write. The verified workdir is similarly opened through a

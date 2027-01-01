@@ -252,10 +252,13 @@ type supervisorResultAlias struct {
 	dirInfo      os.FileInfo
 	dirIdentity  string
 	dirFile      *os.File
+	entry        *os.File
 	fileIdentity string
 	filePath     string
 	info         os.FileInfo
 }
+
+var beforeResultSourceRecheck = func() {}
 
 func openSupervisorResultAlias(parentFile *os.File, dirName, expectedDirIdentity, expectedFileIdentity string) (*supervisorResultAlias, error) {
 	if parentFile == nil {
@@ -306,6 +309,12 @@ func openSupervisorResultAlias(parentFile *os.File, dirName, expectedDirIdentity
 		return nil, fmt.Errorf("open executor output file: %w", err)
 	}
 	entry := os.NewFile(uintptr(entryFD), filepath.Join(parentPath, dirName, "result.md"))
+	if entry == nil {
+		_ = unix.Close(entryFD)
+		_ = dirFile.Close()
+		_ = parentFile.Close()
+		return nil, fmt.Errorf("wrap executor output file descriptor")
+	}
 	info, infoErr := entry.Stat()
 	var stat unix.Stat_t
 	statErr = unix.Fstat(entryFD, &stat)
@@ -313,8 +322,8 @@ func openSupervisorResultAlias(parentFile *os.File, dirName, expectedDirIdentity
 	if infoErr == nil {
 		fileIdentity = fileSystemIdentity(entry, info)
 	}
-	closeErr := entry.Close()
-	if infoErr != nil || statErr != nil || closeErr != nil || !info.Mode().IsRegular() || stat.Nlink != 1 || fileIdentity == "" || fileIdentity != expectedFileIdentity {
+	if infoErr != nil || statErr != nil || !info.Mode().IsRegular() || stat.Nlink != 1 || fileIdentity == "" || fileIdentity != expectedFileIdentity {
+		_ = entry.Close()
 		_ = dirFile.Close()
 		_ = parentFile.Close()
 		switch {
@@ -322,8 +331,6 @@ func openSupervisorResultAlias(parentFile *os.File, dirName, expectedDirIdentity
 			return nil, fmt.Errorf("inspect executor output file: %w", infoErr)
 		case statErr != nil:
 			return nil, fmt.Errorf("inspect executor output file links: %w", statErr)
-		case closeErr != nil:
-			return nil, fmt.Errorf("close executor output file: %w", closeErr)
 		case !info.Mode().IsRegular():
 			return nil, fmt.Errorf("executor output is not a regular file")
 		case stat.Nlink != 1:
@@ -338,6 +345,7 @@ func openSupervisorResultAlias(parentFile *os.File, dirName, expectedDirIdentity
 		dirInfo:      dirInfo,
 		dirIdentity:  dirIdentity,
 		dirFile:      dirFile,
+		entry:        entry,
 		fileIdentity: fileIdentity,
 		filePath:     filepath.Join(parentPath, dirName, "result.md"),
 		info:         info,
@@ -348,14 +356,18 @@ func (a *supervisorResultAlias) copyToResult(resultFile *os.File) error {
 	if a == nil || resultFile == nil {
 		return fmt.Errorf("executor output alias or result descriptor is unavailable")
 	}
-	if a.dirFile == nil {
-		return fmt.Errorf("executor output directory descriptor is unavailable")
+	if a.dirFile == nil || a.entry == nil {
+		return fmt.Errorf("executor output directory or source descriptor is unavailable")
 	}
 	entryFD, err := unix.Openat(int(a.dirFile.Fd()), "result.md", unix.O_RDONLY|unix.O_NONBLOCK|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
 	if err != nil {
 		return fmt.Errorf("open executor output for transfer: %w", err)
 	}
 	entry := os.NewFile(uintptr(entryFD), a.filePath)
+	if entry == nil {
+		_ = unix.Close(entryFD)
+		return fmt.Errorf("wrap executor output descriptor for transfer")
+	}
 	defer entry.Close()
 	info, err := entry.Stat()
 	if err != nil {
@@ -393,34 +405,48 @@ func (a *supervisorResultAlias) copyToResult(resultFile *os.File) error {
 	if resultInfo.Size() != expectedSize {
 		return fmt.Errorf("reserved run result size %d does not match transferred %d bytes", resultInfo.Size(), expectedSize)
 	}
+	beforeResultSourceRecheck()
 	recheckFD, err := unix.Openat(int(a.dirFile.Fd()), "result.md", unix.O_RDONLY|unix.O_NONBLOCK|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
 	if err != nil {
 		return fmt.Errorf("reopen executor output after transfer: %w", err)
 	}
 	recheck := os.NewFile(uintptr(recheckFD), a.filePath)
+	if recheck == nil {
+		_ = unix.Close(recheckFD)
+		return fmt.Errorf("wrap executor output descriptor after transfer")
+	}
 	recheckInfo, recheckStatErr := recheck.Stat()
 	var recheckStat unix.Stat_t
 	recheckFstatErr := unix.Fstat(recheckFD, &recheckStat)
-	h2 := sha256.New()
-	recheckWritten, recheckCopyErr := io.Copy(h2, recheck)
-	recheckCloseErr := recheck.Close()
-	if recheckStatErr != nil || recheckFstatErr != nil || recheckCopyErr != nil || recheckCloseErr != nil {
-		switch {
-		case recheckStatErr != nil:
+	if recheckStatErr != nil || recheckFstatErr != nil {
+		_ = recheck.Close()
+		if recheckStatErr != nil {
 			return fmt.Errorf("inspect executor output after transfer: %w", recheckStatErr)
-		case recheckFstatErr != nil:
-			return fmt.Errorf("inspect executor output links after transfer: %w", recheckFstatErr)
-		case recheckCopyErr != nil:
-			return fmt.Errorf("reread executor output after transfer: %w", recheckCopyErr)
-		default:
-			return fmt.Errorf("close executor output after transfer: %w", recheckCloseErr)
 		}
+		return fmt.Errorf("inspect executor output links after transfer: %w", recheckFstatErr)
 	}
 	if !recheckInfo.Mode().IsRegular() || !os.SameFile(a.info, recheckInfo) || recheckStat.Nlink != 1 {
+		_ = recheck.Close()
 		return fmt.Errorf("executor output entry changed during transfer")
+	}
+	if recheckInfo.Size() != expectedSize {
+		_ = recheck.Close()
+		return fmt.Errorf("executor output changed during transfer")
+	}
+	h2 := sha256.New()
+	recheckWritten, recheckCopyErr := io.Copy(h2, io.LimitReader(recheck, expectedSize+1))
+	recheckCloseErr := recheck.Close()
+	if recheckCopyErr != nil {
+		return fmt.Errorf("reread executor output after transfer: %w", recheckCopyErr)
+	}
+	if recheckCloseErr != nil {
+		return fmt.Errorf("close executor output after transfer: %w", recheckCloseErr)
 	}
 	if recheckWritten != expectedSize || !bytes.Equal(h.Sum(nil), h2.Sum(nil)) {
 		return fmt.Errorf("executor output changed during transfer")
+	}
+	if err := resultFile.Sync(); err != nil {
+		return fmt.Errorf("sync reserved run result after transfer: %w", err)
 	}
 	return nil
 }
@@ -445,6 +471,12 @@ func (a *supervisorResultAlias) cleanup() error {
 			cleanupErr = fmt.Errorf("close executor output directory: %w", closeErr)
 		}
 		a.dirFile = nil
+	}
+	if a.entry != nil {
+		if closeErr := a.entry.Close(); closeErr != nil && cleanupErr == nil {
+			cleanupErr = fmt.Errorf("close executor output source: %w", closeErr)
+		}
+		a.entry = nil
 	}
 	if a.parentFile != nil {
 		if cleanupErr == nil {

@@ -561,6 +561,69 @@ func TestRunExitWatcherReconcilesInterruptedResultTransfer(t *testing.T) {
 	}
 }
 
+func TestRunExitWatcherDiscardsTransferWithCompleteAndPendingMarkers(t *testing.T) {
+	stateRoot := t.TempDir()
+	start, err := BuildRunStartReport(RunStartInput{
+		Repo:      RepoRef{Owner: "StatPan", Name: "gira"},
+		Ticket:    1082,
+		RunID:     "watch-complete-and-pending-transfer",
+		StateRoot: stateRoot,
+		WorkDir:   t.TempDir(),
+		Apply:     true,
+		Exec:      true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	manifest := start.Manifest
+	manifest.PID = 999999
+	manifest.PIDIdentity = "test-identity"
+	writeRunTestFile(t, manifest.ResultPath, "uncommitted complete marker\n")
+	resultFile, err := os.Open(manifest.ResultPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resultInfo, err := resultFile.Stat()
+	if err != nil {
+		_ = resultFile.Close()
+		t.Fatal(err)
+	}
+	manifest.ResultIdentity = fileSystemIdentity(resultFile, resultInfo)
+	_ = resultFile.Close()
+	runDirPath := filepath.Dir(manifest.ManifestPath)
+	writeRunTestFile(t, filepath.Join(runDirPath, runResultTransferMarkerName), "")
+	writeRunTestFile(t, filepath.Join(runDirPath, runResultTransferredMarkerName), manifest.ResultIdentity+"\n")
+	encoded, err := json.MarshalIndent(manifest, "", "  ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(manifest.ManifestPath, append(encoded, '\n'), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := waitForRunExit(exitWatchInput(t, manifest, manifest.PID, manifest.PIDIdentity, 10*time.Millisecond)); err != nil {
+		t.Fatalf("waitForRunExit returned error: %v", err)
+	}
+	data, err := os.ReadFile(manifest.ManifestPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var persisted RunManifest
+	if err := json.Unmarshal(data, &persisted); err != nil {
+		t.Fatal(err)
+	}
+	if persisted.Status != "exited" || persisted.ResultSHA256 != "" {
+		t.Fatalf("uncommitted transfer refresh = %+v, want exited without completed evidence", persisted)
+	}
+	if _, err := os.Stat(manifest.ResultPath); !os.IsNotExist(err) {
+		t.Fatalf("uncommitted transfer result was not removed: %v", err)
+	}
+	for _, name := range []string{runResultTransferMarkerName, runResultTransferredMarkerName} {
+		if _, err := os.Stat(filepath.Join(runDirPath, name)); !os.IsNotExist(err) {
+			t.Fatalf("transfer marker %s was not removed: %v", name, err)
+		}
+	}
+}
+
 func TestRunExitWatcherRejectsChangedTaskBinding(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
@@ -1713,6 +1776,199 @@ func TestRunCompleteDryRunPreservesEmptyOrdinaryReservation(t *testing.T) {
 	result, err := os.ReadFile(manifest.ResultPath)
 	if err != nil || string(result) != "external result\n" {
 		t.Fatalf("applied result = %q err=%v", result, err)
+	}
+}
+
+func TestRunCompleteDryRunPreservesInterruptedResultTransfer(t *testing.T) {
+	stateRoot := t.TempDir()
+	start, err := BuildRunStartReport(RunStartInput{
+		Repo:      RepoRef{Owner: "StatPan", Name: "gira"},
+		Ticket:    1082,
+		RunID:     "complete-dry-run-interrupted-transfer",
+		StateRoot: stateRoot,
+		WorkDir:   t.TempDir(),
+		Apply:     true,
+		Exec:      true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	manifest := start.Manifest
+	manifest.PID = 999999
+	manifest.PIDIdentity = "test-identity"
+	partial := []byte("partial result\n")
+	writeRunTestFile(t, manifest.ResultPath, string(partial))
+	resultFile, err := os.Open(manifest.ResultPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resultInfo, err := resultFile.Stat()
+	if err != nil {
+		_ = resultFile.Close()
+		t.Fatal(err)
+	}
+	manifest.ResultIdentity = fileSystemIdentity(resultFile, resultInfo)
+	_ = resultFile.Close()
+	runDirPath := filepath.Dir(manifest.ManifestPath)
+	writeRunTestFile(t, filepath.Join(runDirPath, runResultTransferMarkerName), "")
+	writeRunTestFile(t, filepath.Join(runDirPath, runResultTransferredMarkerName), manifest.ResultIdentity+"\n")
+	encoded, err := json.MarshalIndent(manifest, "", "  ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	encoded = append(encoded, '\n')
+	if err := os.WriteFile(manifest.ManifestPath, encoded, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	preview, err := BuildRunCompleteReport(RunCompleteInput{
+		Repo:      RepoRef{Owner: "StatPan", Name: "gira"},
+		Ticket:    1082,
+		RunID:     manifest.RunID,
+		StateRoot: stateRoot,
+		Result:    []byte("external result\n"),
+		DryRun:    true,
+	})
+	if err != nil {
+		t.Fatalf("dry-run completion preview failed: %v", err)
+	}
+	if !preview.DryRun || preview.Applied {
+		t.Fatalf("dry-run completion report = %+v", preview)
+	}
+	result, err := os.ReadFile(manifest.ResultPath)
+	if err != nil {
+		t.Fatalf("dry-run removed partial reservation: %v", err)
+	}
+	if !bytes.Equal(result, partial) {
+		t.Fatalf("dry-run changed partial reservation to %q", result)
+	}
+	for _, name := range []string{runResultTransferMarkerName, runResultTransferredMarkerName} {
+		if _, err := os.Stat(filepath.Join(runDirPath, name)); err != nil {
+			t.Fatalf("dry-run removed transfer marker %s: %v", name, err)
+		}
+	}
+	manifestData, err := os.ReadFile(manifest.ManifestPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(manifestData, encoded) {
+		t.Fatalf("dry-run changed manifest: got %s want %s", manifestData, encoded)
+	}
+	applied, err := BuildRunCompleteReport(RunCompleteInput{
+		Repo:      RepoRef{Owner: "StatPan", Name: "gira"},
+		Ticket:    1082,
+		RunID:     manifest.RunID,
+		StateRoot: stateRoot,
+		Result:    []byte("external result\n"),
+		Apply:     true,
+	})
+	if err != nil {
+		t.Fatalf("apply completion after interrupted transfer failed: %v", err)
+	}
+	if applied.StatusAfter != "completed" {
+		t.Fatalf("apply completion status = %q, want completed", applied.StatusAfter)
+	}
+	appliedResult, err := os.ReadFile(manifest.ResultPath)
+	if err != nil || string(appliedResult) != "external result\n" {
+		t.Fatalf("applied result = %q err=%v", appliedResult, err)
+	}
+	for _, name := range []string{runResultTransferMarkerName, runResultTransferredMarkerName} {
+		if _, err := os.Stat(filepath.Join(runDirPath, name)); !os.IsNotExist(err) {
+			t.Fatalf("apply completion left transfer marker %s: %v", name, err)
+		}
+	}
+}
+
+func TestRunCompleteRejectsVerifiedInterruptedTransferWithoutCleanup(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		dryRun bool
+		apply  bool
+	}{
+		{name: "dry-run", dryRun: true},
+		{name: "apply", apply: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			stateRoot := t.TempDir()
+			start, err := BuildRunStartReport(RunStartInput{
+				Repo:      RepoRef{Owner: "StatPan", Name: "gira"},
+				Ticket:    1082,
+				RunID:     "complete-verified-interrupted-" + tc.name,
+				StateRoot: stateRoot,
+				WorkDir:   t.TempDir(),
+				Apply:     true,
+				Exec:      true,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			manifest := start.Manifest
+			manifest.PID = 999999
+			manifest.PIDIdentity = "test-identity"
+			manifest.ResultSealRequired = true
+			partial := []byte("partial verified result\n")
+			writeRunTestFile(t, manifest.ResultPath, string(partial))
+			resultFile, err := os.Open(manifest.ResultPath)
+			if err != nil {
+				t.Fatal(err)
+			}
+			resultInfo, err := resultFile.Stat()
+			if err != nil {
+				_ = resultFile.Close()
+				t.Fatal(err)
+			}
+			manifest.ResultIdentity = fileSystemIdentity(resultFile, resultInfo)
+			_ = resultFile.Close()
+			runDirPath := filepath.Dir(manifest.ManifestPath)
+			writeRunTestFile(t, filepath.Join(runDirPath, runResultTransferMarkerName), "")
+			sealData, err := json.Marshal(runResultSeal{
+				SchemaVersion: runResultSealSchemaVersion,
+				Identity:      manifest.ResultIdentity,
+				Size:          int64(len(partial)),
+				SHA256:        sha256HexBytes(partial),
+				ExitCode:      0,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			writeRunTestFile(t, filepath.Join(runDirPath, runResultSealName), string(sealData))
+			encoded, err := json.MarshalIndent(manifest, "", "  ")
+			if err != nil {
+				t.Fatal(err)
+			}
+			encoded = append(encoded, '\n')
+			if err := os.WriteFile(manifest.ManifestPath, encoded, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			_, err = BuildRunCompleteReport(RunCompleteInput{
+				Repo:      RepoRef{Owner: "StatPan", Name: "gira"},
+				Ticket:    1082,
+				RunID:     manifest.RunID,
+				StateRoot: stateRoot,
+				Result:    []byte("external result\n"),
+				DryRun:    tc.dryRun,
+				Apply:     tc.apply,
+			})
+			if err == nil || !strings.Contains(err.Error(), "verified result storage") {
+				t.Fatalf("verified interrupted completion error = %v, want verified storage refusal", err)
+			}
+			result, err := os.ReadFile(manifest.ResultPath)
+			if err != nil || !bytes.Equal(result, partial) {
+				t.Fatalf("rejected completion changed partial result to %q err=%v", result, err)
+			}
+			if _, err := os.Stat(filepath.Join(runDirPath, runResultSealName)); err != nil {
+				t.Fatalf("rejected completion removed seal: %v", err)
+			}
+			if _, err := os.Stat(filepath.Join(runDirPath, runResultTransferMarkerName)); err != nil {
+				t.Fatalf("rejected completion removed pending marker: %v", err)
+			}
+			manifestData, err := os.ReadFile(manifest.ManifestPath)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !bytes.Equal(manifestData, encoded) {
+				t.Fatalf("rejected completion changed manifest: got %s want %s", manifestData, encoded)
+			}
+		})
 	}
 }
 

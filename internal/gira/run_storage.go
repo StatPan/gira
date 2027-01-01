@@ -94,10 +94,12 @@ func clearRunResultTransferMarkers(runDir *anchoredDir) error {
 			errs = append(errs, fmt.Errorf("remove result transfer marker %q: %w", name, err))
 			continue
 		}
-		if _, statErr := runDir.openRead(name); statErr == nil {
+		remaining, openErr := runDir.openRead(name)
+		if openErr == nil {
+			_ = remaining.Close()
 			errs = append(errs, fmt.Errorf("result transfer marker %q remained after cleanup", name))
-		} else if !errors.Is(statErr, fs.ErrNotExist) && !os.IsNotExist(statErr) {
-			errs = append(errs, fmt.Errorf("verify result transfer marker %q cleanup: %w", name, statErr))
+		} else if !errors.Is(openErr, fs.ErrNotExist) && !os.IsNotExist(openErr) {
+			errs = append(errs, fmt.Errorf("verify result transfer marker %q cleanup: %w", name, openErr))
 		}
 	}
 	return errors.Join(errs...)
@@ -860,16 +862,6 @@ func RunVerifiedExecutorSupervisor(args []string) int {
 		if copyErr == nil {
 			copyErr = alias.copyToResult(resultFile)
 		}
-		if copyErr == nil && holdResultOnly {
-			if info, statErr := resultFile.Stat(); statErr != nil {
-				copyErr = fmt.Errorf("inspect transferred ordinary result: %w", statErr)
-			} else {
-				copyErr = writeResultTransferCompleteMarker(dirFile, fileSystemIdentity(resultFile, info))
-			}
-			if copyErr == nil {
-				copyErr = clearResultTransferMarker(dirFile)
-			}
-		}
 		if copyErr != nil {
 			_, _ = fmt.Fprintf(os.Stderr, "gira executor output copy: %v\n", copyErr)
 			abandonErr := abandonSupervisorResult(resultFile, dirFile, holdResultOnly)
@@ -879,12 +871,8 @@ func RunVerifiedExecutorSupervisor(args []string) int {
 			if exitCode == 0 {
 				exitCode = 1
 			}
-		} else if holdResultOnly {
-			if err := cleanupHeldResultDescriptor(resultFile, dirFile); err != nil {
-				_, _ = fmt.Fprintf(os.Stderr, "gira held result cleanup: %v\n", err)
-			}
-		} else if err := cleanupVerifiedResultDescriptors(resultFile, dirFile, exitCode); err != nil {
-			_, _ = fmt.Fprintf(os.Stderr, "gira verified result cleanup: %v\n", err)
+		} else {
+			exitCode = finalizeTransferredSupervisorResult(resultFile, dirFile, exitCode, holdResultOnly)
 		}
 	}
 	if exitCode == 0 {
@@ -906,6 +894,63 @@ func supervisorResultExitCode(waitErr error) int {
 		}
 	}
 	return 1
+}
+
+var (
+	commitOrdinaryResultTransferFn     = commitOrdinaryResultTransfer
+	cleanupHeldResultDescriptorFn      = cleanupHeldResultDescriptor
+	cleanupVerifiedResultDescriptorsFn = cleanupVerifiedResultDescriptors
+)
+
+// commitOrdinaryResultTransfer publishes the completion marker and clears the
+// pending marker that is the result-transfer commit point. Until the pending
+// marker is removed, terminal recovery treats the transfer as incomplete even
+// if the completion marker exists.
+func commitOrdinaryResultTransfer(resultFile, dirFile *os.File) error {
+	if resultFile == nil {
+		return fmt.Errorf("transferred ordinary result descriptor is unavailable")
+	}
+	info, err := resultFile.Stat()
+	if err != nil {
+		return fmt.Errorf("inspect transferred ordinary result: %w", err)
+	}
+	if err := writeResultTransferCompleteMarker(dirFile, fileSystemIdentity(resultFile, info)); err != nil {
+		return err
+	}
+	if err := clearResultTransferMarker(dirFile); err != nil {
+		return err
+	}
+	return nil
+}
+
+func finalizeTransferredSupervisorResult(resultFile, dirFile *os.File, exitCode int, holdResultOnly bool) int {
+	if holdResultOnly {
+		if err := commitOrdinaryResultTransferFn(resultFile, dirFile); err != nil {
+			_, _ = fmt.Fprintf(os.Stderr, "gira executor output commit: %v\n", err)
+			abandonErr := abandonSupervisorResult(resultFile, dirFile, true)
+			if abandonErr != nil {
+				_, _ = fmt.Fprintf(os.Stderr, "gira executor output abandon: %v\n", abandonErr)
+			}
+			if exitCode == 0 {
+				exitCode = 1
+			}
+			return exitCode
+		}
+		if err := cleanupHeldResultDescriptorFn(resultFile, dirFile); err != nil {
+			_, _ = fmt.Fprintf(os.Stderr, "gira held result cleanup: %v\n", err)
+			if exitCode == 0 {
+				exitCode = 1
+			}
+		}
+		return exitCode
+	}
+	if err := cleanupVerifiedResultDescriptorsFn(resultFile, dirFile, exitCode); err != nil {
+		_, _ = fmt.Fprintf(os.Stderr, "gira verified result cleanup: %v\n", err)
+		if exitCode == 0 {
+			exitCode = 1
+		}
+	}
+	return exitCode
 }
 
 // HasVerifiedRunStorage reports whether the manifest is backed by an

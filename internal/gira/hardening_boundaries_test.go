@@ -1460,6 +1460,8 @@ func (r spoofGitHubOriginRunner) Run(name string, args ...string) ([]byte, error
 	switch key {
 	case "git remote get-url origin", "git remote get-url --push --all origin":
 		return []byte("https://github.com/StatPan/gira.git\n"), nil
+	case "git config --get-regexp " + workPRURLRewriteRulesQuery:
+		return nil, fmt.Errorf("exit status 1")
 	}
 	return r.CommandRunner.Run(name, args...)
 }
@@ -1677,6 +1679,8 @@ func (r *advanceBeforePushRunner) Run(name string, args ...string) ([]byte, erro
 	switch key {
 	case "git remote get-url origin", "git remote get-url --push --all origin":
 		return []byte("https://github.com/StatPan/gira.git\n"), nil
+	case "git config --get-regexp " + workPRURLRewriteRulesQuery:
+		return nil, fmt.Errorf("exit status 1")
 	}
 	if strings.HasPrefix(key, "git push ") && !r.advanced {
 		r.advanced = true
@@ -1910,13 +1914,15 @@ func (r *singleBranchOpenPRRunner) Run(name string, args ...string) ([]byte, err
 		switch key {
 		case "git remote get-url origin", "git remote get-url --push --all origin":
 			return []byte("https://github.com/StatPan/gira.git\n"), nil
+		case "git config --get-regexp " + workPRURLRewriteRulesQuery:
+			return nil, fmt.Errorf("exit status 1")
 		}
 		return ExecCommandRunner{}.Run(name, args...)
 	}
 	return r.gh.Run(name, args...)
 }
 
-func TestOpenWorkPRApplySingleBranchClonePinsPushAndCreatesPR(t *testing.T) {
+func TestOpenWorkPRApplyRejectsSingleBranchCloneWithoutTicketFetchMapping(t *testing.T) {
 	base := t.TempDir()
 	remote := filepath.Join(base, "remote.git")
 	seed := filepath.Join(base, "seed")
@@ -2001,27 +2007,17 @@ func TestOpenWorkPRApplySingleBranchClonePinsPushAndCreatesPR(t *testing.T) {
 			},
 		},
 	}
-	result, err := OpenWorkPR(ParseRepoRefMust("StatPan/gira"), 126, false, false, &singleBranchOpenPRRunner{gh: ghRunner})
-	if err != nil {
-		t.Fatalf("OpenWorkPR in single-branch clone failed: %v", err)
+	_, err := OpenWorkPR(ParseRepoRefMust("StatPan/gira"), 126, false, false, &singleBranchOpenPRRunner{gh: ghRunner})
+	if err == nil || !strings.Contains(err.Error(), "fetch refspec does not map branch") {
+		t.Fatalf("single-branch clone without ticket fetch mapping was accepted: %v", err)
 	}
-	if !result.Created || result.PRNumber != 200 || result.BranchPush != "applied" {
-		t.Fatalf("unexpected single-branch result: %+v", result)
+	if err := exec.Command("git", "--git-dir", remote, "rev-parse", "--verify", "--quiet", "refs/heads/issue-126-work-command").Run(); err == nil {
+		t.Fatalf("single-branch clone rejection unexpectedly published remote branch")
 	}
-	fetchSpec := gitTestOutput(t, local, "config", "--get-all", "remote.origin.fetch")
-	if strings.Contains(fetchSpec, "issue-126-work-command") {
-		t.Fatalf("test clone fetch refspec unexpectedly includes ticket branch: %s", fetchSpec)
-	}
-	if remoteName := gitTestOutput(t, local, "config", "--get", "branch.issue-126-work-command.remote"); remoteName != "origin" {
-		t.Fatalf("upstream remote = %q", remoteName)
-	}
-	if merge := gitTestOutput(t, local, "config", "--get", "branch.issue-126-work-command.merge"); merge != "refs/heads/issue-126-work-command" {
-		t.Fatalf("upstream merge = %q", merge)
-	}
-	localHead := gitTestOutput(t, local, "rev-parse", "refs/heads/issue-126-work-command")
-	remoteHead := gitTestOutput(t, "", "--git-dir", remote, "rev-parse", "refs/heads/issue-126-work-command")
-	if localHead != remoteHead {
-		t.Fatalf("remote branch head %q != local head %q", remoteHead, localHead)
+	for _, call := range ghRunner.calls {
+		if strings.HasPrefix(call, "gh pr create ") || strings.Contains(call, "/labels") {
+			t.Fatalf("fetch mapping rejection must not create PR or mutate labels: %v", ghRunner.calls)
+		}
 	}
 }
 
@@ -2129,8 +2125,8 @@ func TestPrepareWorkPRBranchPushPreservesAppliedDetailsWhenTrackingRefUpdateFail
 			"git push --no-follow-tags https://github.com/StatPan/gira.git abc123:refs/heads/issue-126-work-command": nil,
 		},
 		errs: map[string]error{
-			"git rev-parse --abbrev-ref --symbolic-full-name @{u}":                                                      errors.New("fatal: no upstream configured"),
-			"git update-ref refs/remotes/origin/issue-126-work-command abc123 0000000000000000000000000000000000000000": errors.New("update-ref failed"),
+			"git rev-parse --abbrev-ref --symbolic-full-name @{u}":                                                                 errors.New("fatal: no upstream configured"),
+			"git update-ref --no-deref refs/remotes/origin/issue-126-work-command abc123 0000000000000000000000000000000000000000": errors.New("update-ref failed"),
 		},
 	}
 	push, err := prepareWorkPRBranchPush(repo, devStartIssue{Number: 126, Title: "Work command"}, 126, "main", false, runner)
@@ -2208,8 +2204,8 @@ func TestOpenWorkPRApplyPreservesAppliedPushDetailsOnTrackingRefFailure(t *testi
 			"git push --no-follow-tags https://github.com/StatPan/gira.git abc123:refs/heads/issue-126-work-command": nil,
 		},
 		errs: map[string]error{
-			"git rev-parse --abbrev-ref --symbolic-full-name @{u}":                                                      fmt.Errorf("fatal: no upstream configured: exit status 128"),
-			"git update-ref refs/remotes/origin/issue-126-work-command abc123 0000000000000000000000000000000000000000": errors.New("update-ref failed"),
+			"git rev-parse --abbrev-ref --symbolic-full-name @{u}":                                                                 fmt.Errorf("fatal: no upstream configured: exit status 128"),
+			"git update-ref --no-deref refs/remotes/origin/issue-126-work-command abc123 0000000000000000000000000000000000000000": errors.New("update-ref failed"),
 		},
 	}
 	result, err := OpenWorkPRWithOptions(repo, 126, WorkPROptions{}, runner)
@@ -2284,13 +2280,20 @@ func TestOpenWorkPRApplyExistingPRRejectsFreshRecordedWorkBranchChange(t *testin
 
 type spoofGitHubRemoteRunner struct {
 	CommandRunner
-	origin string
+	origin       string
+	rewriteRules string
 }
 
 func (r spoofGitHubRemoteRunner) Run(name string, args ...string) ([]byte, error) {
 	key := name + " " + strings.Join(args, " ")
 	if key == "git remote get-url origin" || key == "git remote get-url --push --all origin" {
 		return []byte(strings.TrimSpace(r.origin) + "\n"), nil
+	}
+	if key == "git config --get-regexp "+workPRURLRewriteRulesQuery {
+		if strings.TrimSpace(r.rewriteRules) == "" {
+			return nil, fmt.Errorf("exit status 1")
+		}
+		return []byte(r.rewriteRules), nil
 	}
 	return r.CommandRunner.Run(name, args...)
 }
@@ -2359,7 +2362,7 @@ func TestPrepareWorkPRBranchPushUsesRawConfiguredURLAgainstChainedRewrite(t *tes
 	}
 	t.Chdir(local)
 	localHead := gitTestOutput(t, local, "rev-parse", "refs/heads/"+branch)
-	runner := spoofGitHubRemoteRunner{CommandRunner: ExecCommandRunner{}, origin: "https://github.com/Example/service.git"}
+	runner := spoofGitHubRemoteRunner{CommandRunner: ExecCommandRunner{}, origin: "https://github.com/Example/service.git", rewriteRules: "url.https://github.com/Example/.insteadof example:\n"}
 	push, err := prepareWorkPRBranchPush(repo, devStartIssue{Number: 126, Title: "Work command"}, 126, "main", false, runner)
 	if err != nil || push.Status != "applied" {
 		t.Fatalf("raw configured URL push failed: push=%+v err=%v", push, err)
@@ -2397,10 +2400,16 @@ type advanceTrackingRefRunner struct {
 }
 
 func (r *advanceTrackingRefRunner) Run(name string, args ...string) ([]byte, error) {
-	if name == "git" && len(args) == 4 && args[0] == "update-ref" && args[1] == r.ref && !r.advanced {
-		r.advanced = true
-		if _, err := r.CommandRunner.Run("git", "update-ref", r.ref, r.concurrentSHA); err != nil {
-			return nil, err
+	if name == "git" && len(args) >= 3 && args[0] == "update-ref" {
+		refIndex := 1
+		if args[1] == "--no-deref" {
+			refIndex = 2
+		}
+		if refIndex < len(args) && args[refIndex] == r.ref && !r.advanced {
+			r.advanced = true
+			if _, err := r.CommandRunner.Run("git", "update-ref", r.ref, r.concurrentSHA); err != nil {
+				return nil, err
+			}
 		}
 	}
 	return r.CommandRunner.Run(name, args...)
@@ -2457,13 +2466,23 @@ func TestPrepareWorkPRBranchPushGuardsTrackingRefAgainstConcurrentAdvance(t *tes
 type failTrackingUpdateRunner struct {
 	CommandRunner
 	ref    string
+	oldSHA string
 	failed bool
 }
 
 func (r *failTrackingUpdateRunner) Run(name string, args ...string) ([]byte, error) {
-	if name == "git" && len(args) >= 2 && args[0] == "update-ref" && args[1] == r.ref {
-		r.failed = true
-		return nil, errors.New("tracking ref update failed")
+	if name == "git" && len(args) >= 3 && args[0] == "update-ref" {
+		refIndex := 1
+		if args[1] == "--no-deref" {
+			refIndex = 2
+		}
+		if refIndex < len(args) && args[refIndex] == r.ref {
+			r.failed = true
+			if r.oldSHA != "" {
+				_ = exec.Command("git", "update-ref", r.ref, r.oldSHA).Run()
+			}
+			return nil, errors.New("tracking ref update failed")
+		}
 	}
 	return r.CommandRunner.Run(name, args...)
 }
@@ -2499,7 +2518,7 @@ func TestPrepareWorkPRBranchPushRetryReconcilesStaleUpstreamTrackingRef(t *testi
 		t.Fatalf("git commit advance: %v", err)
 	}
 	newHead := gitTestOutput(t, local, "rev-parse", "HEAD")
-	failing := &failTrackingUpdateRunner{CommandRunner: ExecCommandRunner{}, ref: ref}
+	failing := &failTrackingUpdateRunner{CommandRunner: ExecCommandRunner{}, ref: ref, oldSHA: oldHead}
 	first, err := prepareWorkPRBranchPush(repo, devStartIssue{Number: 126, Title: "Work command"}, 126, "main", false, spoofGitHubOriginRunner{CommandRunner: failing})
 	if err == nil || !failing.failed || first.Status != "applied" {
 		t.Fatalf("first publication should fail at tracking update after push: push=%+v err=%v", first, err)
@@ -2543,5 +2562,235 @@ func TestPrepareWorkPRBranchPushReconcilesNonstandardFetchRefspecTrackingRef(t *
 	second, err := prepareWorkPRBranchPush(repo, devStartIssue{Number: 126, Title: "Work command"}, 126, "main", false, runner)
 	if err != nil || second.Status != "skipped" || second.Commit != localHead {
 		t.Fatalf("second publication with nonstandard fetch refspec was not skipped: push=%+v err=%v", second, err)
+	}
+}
+
+func TestPrepareWorkPRBranchPushRejectsPositionalPushInsteadOfRedirectForExplicitPushURL(t *testing.T) {
+	repo := ParseRepoRefMust("StatPan/gira")
+	local, _ := setupLocalTicketBranchForRealPush(t)
+	if err := runGitCommand(local, "remote", "add", "origin", "https://github.com/StatPan/gira.git"); err != nil {
+		t.Fatalf("git remote add origin: %v", err)
+	}
+	if err := runGitCommand(local, "config", "remote.origin.pushurl", "https://github.com/StatPan/gira.git"); err != nil {
+		t.Fatalf("configure explicit pushurl: %v", err)
+	}
+	if err := runGitCommand(local, "config", "url.https://github.com/Other/repo.git.pushInsteadOf", "https://github.com/StatPan/gira.git"); err != nil {
+		t.Fatalf("configure pushInsteadOf redirect: %v", err)
+	}
+	t.Chdir(local)
+	runner := &forbidPushRunner{CommandRunner: ExecCommandRunner{}}
+	_, err := prepareWorkPRBranchPush(repo, devStartIssue{Number: 126, Title: "Work command"}, 126, "main", false, runner)
+	if err == nil || !strings.Contains(err.Error(), "effective push URL") {
+		t.Fatalf("explicit pushurl positional pushInsteadOf redirect was not rejected: %v", err)
+	}
+	if runner.pushed {
+		t.Fatalf("pushInsteadOf redirect reached git push")
+	}
+}
+
+type forbidPushRunner struct {
+	CommandRunner
+	pushed bool
+}
+
+func (r *forbidPushRunner) Run(name string, args ...string) ([]byte, error) {
+	if name == "git" && len(args) > 0 && args[0] == "push" {
+		r.pushed = true
+		return nil, errors.New("unexpected push")
+	}
+	return r.CommandRunner.Run(name, args...)
+}
+
+func TestPrepareWorkPRBranchPushRejectsUnsupportedFetchMappings(t *testing.T) {
+	repo := ParseRepoRefMust("StatPan/gira")
+	branch := "issue-126-work-command"
+	for _, tc := range []struct {
+		name      string
+		fetch     string
+		wantError string
+	}{
+		{
+			name:      "local branch destination",
+			fetch:     "+refs/heads/*:refs/heads/*\n",
+			wantError: "unsupported destination",
+		},
+		{
+			name:      "tag destination",
+			fetch:     "+refs/heads/*:refs/tags/*\n",
+			wantError: "unsupported destination",
+		},
+		{
+			name:      "excluded branch",
+			fetch:     "+refs/heads/*:refs/remotes/origin/*\n^refs/heads/issue-*\n",
+			wantError: "excludes branch",
+		},
+		{
+			name:      "absent mapping",
+			fetch:     "+refs/heads/main:refs/remotes/origin/main\n",
+			wantError: "does not map branch",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			runner := &workRunner{outputs: map[string][]byte{
+				"git branch --show-current":                []byte(branch + "\n"),
+				"git remote get-url origin":                []byte("https://github.com/StatPan/gira.git\n"),
+				"git remote get-url --push --all origin":   []byte("https://github.com/StatPan/gira.git\n"),
+				"git config --get-all remote.origin.fetch": []byte(tc.fetch),
+			}}
+			_, err := prepareWorkPRBranchPush(repo, devStartIssue{Number: 126, Title: "Work command"}, 126, "main", false, runner)
+			if err == nil || !strings.Contains(err.Error(), tc.wantError) {
+				t.Fatalf("fetch mapping %q was not rejected: %v", tc.fetch, err)
+			}
+			for _, call := range runner.calls {
+				if strings.HasPrefix(call, "git push ") {
+					t.Fatalf("unsupported fetch mapping reached push: %v", runner.calls)
+				}
+			}
+		})
+	}
+}
+
+func TestPrepareWorkPRBranchPushRejectsSymbolicTrackingRef(t *testing.T) {
+	repo := ParseRepoRefMust("StatPan/gira")
+	local, remote := initRealPushTestRepositories(t)
+	t.Chdir(local)
+	branch := "issue-126-work-command"
+	ref := "refs/remotes/origin/" + branch
+	if err := runGitCommand(local, "branch", "main", "HEAD"); err != nil {
+		t.Fatalf("create local main branch: %v", err)
+	}
+	mainHead := gitTestOutput(t, local, "rev-parse", "refs/heads/main")
+	if err := runGitCommand(local, "symbolic-ref", ref, "refs/heads/main"); err != nil {
+		t.Fatalf("create symbolic tracking ref: %v", err)
+	}
+	_, err := prepareWorkPRBranchPush(repo, devStartIssue{Number: 126, Title: "Work command"}, 126, "main", false, spoofGitHubOriginRunner{CommandRunner: ExecCommandRunner{}})
+	if err == nil || !strings.Contains(err.Error(), "symbolic") {
+		t.Fatalf("symbolic tracking ref was not rejected: %v", err)
+	}
+	if current := gitTestOutput(t, local, "rev-parse", "refs/heads/main"); current != mainHead {
+		t.Fatalf("local main branch moved from %q to %q through symbolic tracking ref", mainHead, current)
+	}
+	if err := exec.Command("git", "--git-dir", remote, "rev-parse", "--verify", "--quiet", "refs/heads/"+branch).Run(); err == nil {
+		t.Fatalf("symbolic tracking ref rejection unexpectedly pushed ticket branch")
+	}
+}
+
+func TestPrepareWorkPRBranchPushReconcilesPartialWildcardFetchRefspec(t *testing.T) {
+	repo := ParseRepoRefMust("StatPan/gira")
+	local, remote := initRealPushTestRepositories(t)
+	t.Chdir(local)
+	branch := "issue-126-work-command"
+	if err := runGitCommand(local, "config", "remote.origin.fetch", "+refs/heads/issue-*:refs/remotes/origin/tickets/*"); err != nil {
+		t.Fatalf("configure partial wildcard fetch refspec: %v", err)
+	}
+	runner := spoofGitHubOriginRunner{CommandRunner: ExecCommandRunner{}}
+	first, err := prepareWorkPRBranchPush(repo, devStartIssue{Number: 126, Title: "Work command"}, 126, "main", false, runner)
+	if err != nil || first.Status != "applied" {
+		t.Fatalf("partial wildcard fetch mapping publication failed: push=%+v err=%v", first, err)
+	}
+	localHead := gitTestOutput(t, local, "rev-parse", "refs/heads/"+branch)
+	trackingRef := "refs/remotes/origin/tickets/126-work-command"
+	if tracking := gitTestOutput(t, local, "rev-parse", trackingRef); tracking != localHead {
+		t.Fatalf("partial wildcard tracking ref %q != published head %q", tracking, localHead)
+	}
+	if remoteHead := gitTestOutput(t, "", "--git-dir", remote, "rev-parse", "refs/heads/"+branch); remoteHead != localHead {
+		t.Fatalf("remote head %q != local head %q", remoteHead, localHead)
+	}
+	second, err := prepareWorkPRBranchPush(repo, devStartIssue{Number: 126, Title: "Work command"}, 126, "main", false, runner)
+	if err != nil || second.Status != "skipped" || second.Commit != localHead {
+		t.Fatalf("partial wildcard fetch mapping retry was not skipped: push=%+v err=%v", second, err)
+	}
+}
+
+func TestPrepareWorkPRBranchPushRecoversDivergentTrackingWhenLiveMatchesLocal(t *testing.T) {
+	repo := ParseRepoRefMust("StatPan/gira")
+	local, remote := initRealPushTestRepositories(t)
+	t.Chdir(local)
+	branch := "issue-126-work-command"
+	ref := "refs/remotes/origin/" + branch
+	localHead := gitTestOutput(t, local, "rev-parse", "HEAD")
+	if err := runGitCommand(local, "push", remote, "HEAD:refs/heads/"+branch); err != nil {
+		t.Fatalf("seed remote branch: %v", err)
+	}
+	for key, value := range map[string]string{
+		"branch." + branch + ".remote": "origin",
+		"branch." + branch + ".merge":  "refs/heads/" + branch,
+	} {
+		if err := runGitCommand(local, "config", key, value); err != nil {
+			t.Fatalf("configure %s: %v", key, err)
+		}
+	}
+	tree := gitTestOutput(t, local, "rev-parse", "HEAD^{tree}")
+	divergent := gitTestOutput(t, local, "commit-tree", tree, "-p", localHead, "-m", "divergent tracking commit")
+	if err := runGitCommand(local, "update-ref", ref, divergent); err != nil {
+		t.Fatalf("seed divergent tracking ref: %v", err)
+	}
+	runner := spoofGitHubOriginRunner{CommandRunner: ExecCommandRunner{}}
+	push, err := prepareWorkPRBranchPush(repo, devStartIssue{Number: 126, Title: "Work command"}, 126, "main", false, runner)
+	if err != nil || push.Status != "skipped" || push.Commit != localHead {
+		t.Fatalf("divergent tracking history with live match was not recovered: push=%+v err=%v", push, err)
+	}
+	if tracking := gitTestOutput(t, local, "rev-parse", ref); tracking != localHead {
+		t.Fatalf("tracking ref %q was not reconciled to live local head %q", tracking, localHead)
+	}
+}
+
+func TestPrepareWorkPRBranchPushNoPushRepairFailureReportsSkipped(t *testing.T) {
+	repo := ParseRepoRefMust("StatPan/gira")
+	local, remote := initRealPushTestRepositories(t)
+	t.Chdir(local)
+	branch := "issue-126-work-command"
+	ref := "refs/remotes/origin/" + branch
+	localHead := gitTestOutput(t, local, "rev-parse", "HEAD")
+	if err := runGitCommand(local, "push", remote, "HEAD:refs/heads/"+branch); err != nil {
+		t.Fatalf("seed remote branch: %v", err)
+	}
+	for key, value := range map[string]string{
+		"branch." + branch + ".remote": "origin",
+		"branch." + branch + ".merge":  "refs/heads/" + branch,
+	} {
+		if err := runGitCommand(local, "config", key, value); err != nil {
+			t.Fatalf("configure %s: %v", key, err)
+		}
+	}
+	tree := gitTestOutput(t, local, "rev-parse", "HEAD^{tree}")
+	divergent := gitTestOutput(t, local, "commit-tree", tree, "-p", localHead, "-m", "divergent tracking commit")
+	if err := runGitCommand(local, "update-ref", ref, divergent); err != nil {
+		t.Fatalf("seed divergent tracking ref: %v", err)
+	}
+	failing := &failTrackingUpdateRunner{CommandRunner: ExecCommandRunner{}, ref: ref, oldSHA: divergent}
+	push, err := prepareWorkPRBranchPush(repo, devStartIssue{Number: 126, Title: "Work command"}, 126, "main", false, spoofGitHubOriginRunner{CommandRunner: failing})
+	if err == nil || !strings.Contains(err.Error(), "reconcile remote-tracking ref") {
+		t.Fatalf("no-push tracking repair failure was not reported: push=%+v err=%v", push, err)
+	}
+	if push.Status != "skipped" || push.Commit != localHead {
+		t.Fatalf("no-push tracking repair failure reported status %q commit %q, want skipped/%q", push.Status, push.Commit, localHead)
+	}
+	if tracking := gitTestOutput(t, local, "rev-parse", ref); tracking != divergent {
+		t.Fatalf("failed no-push repair changed tracking ref %q", tracking)
+	}
+}
+
+func TestPrepareWorkPRBranchPushPreservesAppliedEvidenceAfterLaterPushURLFailure(t *testing.T) {
+	repo := ParseRepoRefMust("StatPan/gira")
+	branch := "issue-126-work-command"
+	sshURL := "git@github.com:StatPan/gira.git"
+	httpsURL := "https://github.com/StatPan/gira.git"
+	runner := &workRunner{
+		outputs: map[string][]byte{
+			"git branch --show-current":                                            []byte(branch + "\n"),
+			"git remote get-url origin":                                            []byte(httpsURL + "\n"),
+			"git remote get-url --push --all origin":                               []byte(sshURL + "\n" + httpsURL + "\n"),
+			"git rev-parse --verify refs/heads/" + branch:                          []byte("abc123\n"),
+			"git push --no-follow-tags " + sshURL + " abc123:refs/heads/" + branch: nil,
+		},
+		errs: map[string]error{
+			"git rev-parse --abbrev-ref --symbolic-full-name @{u}":                   errors.New("fatal: no upstream configured"),
+			"git push --no-follow-tags " + httpsURL + " abc123:refs/heads/" + branch: errors.New("second push URL failed"),
+		},
+	}
+	push, err := prepareWorkPRBranchPush(repo, devStartIssue{Number: 126, Title: "Work command"}, 126, "main", false, runner)
+	if err == nil || push.Status != "applied" || push.Commit != "abc123" || push.Branch != branch {
+		t.Fatalf("later push URL failure lost earlier publication evidence: push=%+v err=%v", push, err)
 	}
 }

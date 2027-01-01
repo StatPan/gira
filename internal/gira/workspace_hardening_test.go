@@ -1358,3 +1358,60 @@ func TestWorkspaceInitRejectsDanglingSymlinkIntoOtherCheckoutBeforeCreate(t *tes
 		})
 	}
 }
+
+func TestWorkspaceInitRejectsIntermediateSymlinkParentTraversalIntoOtherCheckout(t *testing.T) {
+	for _, dryRun := range []bool{true, false} {
+		t.Run(fmt.Sprintf("dryRun=%t", dryRun), func(t *testing.T) {
+			defaultGlobalConfigRootForTest(t)
+			root := t.TempDir()
+			checkoutA := filepath.Join(root, "A")
+			checkoutB := filepath.Join(root, "X", "B")
+			for _, dir := range []string{checkoutA, checkoutB} {
+				if err := os.MkdirAll(dir, 0o755); err != nil {
+					t.Fatalf("mkdir %s: %v", dir, err)
+				}
+			}
+			initCheckoutWithOrigin(t, checkoutA, "https://github.com/StatPan/a.git")
+			initCheckoutWithOrigin(t, checkoutB, "https://github.com/StatPan/b.git")
+			deep := filepath.Join(root, "X", "Y")
+			if err := os.MkdirAll(deep, 0o755); err != nil {
+				t.Fatalf("mkdir deep: %v", err)
+			}
+			link := filepath.Join(checkoutA, "link")
+			if err := os.Symlink(deep, link); err != nil {
+				t.Fatalf("symlink intermediate dir: %v", err)
+			}
+			targetB := filepath.Join(checkoutB, ".gira", "config.yaml")
+			originalB := "repo: StatPan/b\nprofiles:\n  default:\n    labels: []\n"
+			writeTestFile(t, targetB, originalB)
+			destinationA := filepath.Join(checkoutA, ".gira", "config.yaml")
+			if err := os.MkdirAll(filepath.Dir(destinationA), 0o755); err != nil {
+				t.Fatalf("mkdir A .gira: %v", err)
+			}
+			separator := string(filepath.Separator)
+			target := link + separator + ".." + separator + "B" + separator + ".gira" + separator + "config.yaml"
+			if err := os.Symlink(target, destinationA); err != nil {
+				t.Fatalf("symlink destination with parent traversal: %v", err)
+			}
+			canonical := canonicalWorkspaceIdentityPath(destinationA)
+			wantCanonical := canonicalWorkspaceIdentityPath(targetB)
+			if canonical != wantCanonical {
+				t.Fatalf("canonical destination = %q, want %q", canonical, wantCanonical)
+			}
+			_, err := BuildWorkspaceInitReport(WorkspaceInitInput{
+				InboxRepo: "StatPan/backlog",
+				Repos:     []string{"StatPan/a"},
+				Path:      checkoutA,
+				Overwrite: true,
+				DryRun:    dryRun,
+				Apply:     !dryRun,
+			})
+			if err == nil || !strings.Contains(err.Error(), "another checkout") {
+				t.Fatalf("intermediate symlink parent traversal destination was accepted: %v", err)
+			}
+			if got := readText(t, targetB); got != originalB {
+				t.Fatalf("other checkout destination bytes changed:\n%s", got)
+			}
+		})
+	}
+}

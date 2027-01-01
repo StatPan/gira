@@ -354,67 +354,83 @@ func canonicalWorkspaceIdentityPath(path string) string {
 	if strings.TrimSpace(path) == "" {
 		return ""
 	}
-	abs, err := filepath.Abs(path)
-	if err != nil {
-		return filepath.Clean(path)
+	start := path
+	if !filepath.IsAbs(start) {
+		wd, err := os.Getwd()
+		if err != nil {
+			return filepath.Clean(path)
+		}
+		start = wd + string(filepath.Separator) + start
 	}
-	clean := filepath.Clean(abs)
-	if resolved, ok := resolveWorkspaceIdentityPathSymlinks(clean, 0); ok {
-		return filepath.Clean(resolved)
+	if resolved, ok := resolveWorkspaceIdentityPathSymlinks(start, 0); ok {
+		return resolved
 	}
-	return clean
+	return filepath.Clean(path)
 }
 
 func resolveWorkspaceIdentityPathSymlinks(path string, depth int) (string, bool) {
 	const maxSymlinkDepth = 40
-	if depth > maxSymlinkDepth {
+	if depth > maxSymlinkDepth || !filepath.IsAbs(path) {
 		return path, false
 	}
-	clean := filepath.Clean(path)
-	volume := filepath.VolumeName(clean)
-	remainder := strings.TrimPrefix(clean, volume)
-	remainder = strings.TrimLeft(remainder, string(filepath.Separator))
-	parts := []string{}
-	if remainder != "" {
-		parts = strings.Split(remainder, string(filepath.Separator))
+	volume := filepath.VolumeName(path)
+	root := volume + string(filepath.Separator)
+	remainder := strings.TrimPrefix(path, volume)
+	if !strings.HasPrefix(remainder, string(filepath.Separator)) {
+		return path, false
 	}
-	current := volume + string(filepath.Separator)
-	for i, part := range parts {
+	remainder = strings.TrimLeft(remainder, string(filepath.Separator))
+	pending := []string{}
+	if remainder != "" {
+		pending = strings.Split(remainder, string(filepath.Separator))
+	}
+	resolved := root
+	for len(pending) > 0 {
+		part := pending[0]
+		pending = pending[1:]
 		if part == "" || part == "." {
 			continue
 		}
-		candidate := filepath.Join(current, part)
+		if part == ".." {
+			if resolved != root {
+				resolved = filepath.Dir(resolved)
+			}
+			continue
+		}
+		candidate := filepath.Join(resolved, part)
 		info, err := os.Lstat(candidate)
 		if err != nil {
 			if os.IsNotExist(err) {
-				for _, rest := range parts[i+1:] {
-					if rest != "" && rest != "." {
-						candidate = filepath.Join(candidate, rest)
-					}
-				}
-				return candidate, true
+				resolved = candidate
+				continue
 			}
-			return clean, false
+			return path, false
 		}
 		if info.Mode()&os.ModeSymlink != 0 {
 			target, err := os.Readlink(candidate)
 			if err != nil {
-				return clean, false
+				return path, false
 			}
-			if !filepath.IsAbs(target) {
-				target = filepath.Join(current, target)
+			if depth >= maxSymlinkDepth {
+				return path, false
 			}
-			target = filepath.Clean(target)
-			for _, rest := range parts[i+1:] {
-				if rest != "" && rest != "." {
-					target = filepath.Join(target, rest)
-				}
+			depth++
+			targetParts := []string{}
+			if filepath.IsAbs(target) {
+				targetVolume := filepath.VolumeName(target)
+				resolved = targetVolume + string(filepath.Separator)
+				target = strings.TrimPrefix(target, targetVolume)
+				target = strings.TrimLeft(target, string(filepath.Separator))
 			}
-			return resolveWorkspaceIdentityPathSymlinks(target, depth+1)
+			if target != "" {
+				targetParts = strings.Split(target, string(filepath.Separator))
+			}
+			pending = append(targetParts, pending...)
+			continue
 		}
-		current = candidate
+		resolved = candidate
 	}
-	return filepath.Clean(current), true
+	return filepath.Clean(resolved), true
 }
 
 func resolveWorkspaceConfigFile(path string, source string) (WorkspaceConfigResolved, error) {

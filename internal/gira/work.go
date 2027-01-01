@@ -2241,9 +2241,6 @@ func prepareWorkPRBranchPush(repo RepoRef, issue devStartIssue, issueNumber int,
 			if divergenceErr != nil {
 				return workPRBranchPush{}, divergenceErr
 			}
-			if behind > 0 {
-				return workPRBranchPush{}, fmt.Errorf("local branch %s is behind upstream %s; update it before creating a PR", currentBranch, upstream)
-			}
 			liveSHA, liveErr := liveRemoteBranchHeadSHA(remote, currentBranch, runner)
 			if liveErr != nil {
 				return workPRBranchPush{}, liveErr
@@ -2255,16 +2252,22 @@ func prepareWorkPRBranchPush(repo RepoRef, issue devStartIssue, issueNumber int,
 					return workPRBranchPush{}, headErr
 				}
 				if liveSHA == localHead {
+					skipped := workPRBranchPush{Branch: currentBranch, Remote: remote, Status: "skipped", LocalGit: localGit, Commit: localHead, Warnings: warnings}
 					if trackingSHA != liveSHA && !dryRun {
 						if err := reconcileWorkPRTrackingRef(trackingRef, localHead, trackingSHA, runner); err != nil {
-							return workPRBranchPush{Branch: currentBranch, Remote: remote, Status: "applied", LocalGit: localGit, Commit: localHead, Warnings: warnings}, fmt.Errorf("reconcile remote-tracking ref after ticket branch publication: %w", err)
+							return skipped, fmt.Errorf("reconcile remote-tracking ref after ticket branch publication: %w", err)
 						}
 					}
 					if err := verifyCurrentBranch(); err != nil {
 						return workPRBranchPush{}, err
 					}
-					return workPRBranchPush{Branch: currentBranch, Remote: remote, Status: "skipped", LocalGit: localGit, Commit: localHead, Warnings: warnings}, nil
+					return skipped, nil
 				}
+			}
+			if behind > 0 {
+				return workPRBranchPush{}, fmt.Errorf("local branch %s is behind upstream %s; update it before creating a PR", currentBranch, upstream)
+			}
+			if liveSHA != "" {
 				if liveSHA != trackingSHA {
 					return workPRBranchPush{}, fmt.Errorf("remote branch %s/%s does not match local tracking ref; fetch and reconcile before creating a PR", remote, currentBranch)
 				}
@@ -2308,10 +2311,16 @@ func prepareWorkPRBranchPush(repo RepoRef, issue devStartIssue, issueNumber int,
 		return workPRBranchPush{}, fmt.Errorf("local repository origin or push URL changed after validation; refusing to push ticket branch")
 	}
 	branchRef := "refs/heads/" + currentBranch
+	pushedURLs := 0
 	for _, pushURL := range pushTarget.rawPushURLs {
 		if _, err := runner.Run("git", "push", "--no-follow-tags", pushURL, localHead+":"+branchRef); err != nil {
-			return workPRBranchPush{Branch: currentBranch, Remote: remote, Status: "failed", LocalGit: localGit, Commit: localHead, Warnings: warnings}, fmt.Errorf("push ticket branch before PR create failed; inspect local git output and credentials outside Gira logs")
+			status := "failed"
+			if pushedURLs > 0 {
+				status = "applied"
+			}
+			return workPRBranchPush{Branch: currentBranch, Remote: remote, Status: status, LocalGit: localGit, Commit: localHead, Warnings: warnings}, fmt.Errorf("push ticket branch before PR create failed; inspect local git output and credentials outside Gira logs")
 		}
+		pushedURLs++
 	}
 	published := workPRBranchPush{Branch: currentBranch, Remote: remote, Status: "applied", LocalGit: localGit, Commit: localHead, Warnings: warnings}
 	pushedHead, err := localBranchHeadSHA(currentBranch, runner)
@@ -2333,19 +2342,31 @@ func prepareWorkPRBranchPush(repo RepoRef, issue devStartIssue, issueNumber int,
 	return published, nil
 }
 
+type workPRFetchRefspec struct {
+	source      string
+	destination string
+}
+
 func workPRRemoteTrackingRef(remote string, branch string, runner CommandRunner) (string, error) {
-	defaultRef := "refs/remotes/" + remote + "/" + branch
 	output, err := runner.Run("git", "config", "--get-all", "remote."+remote+".fetch")
 	if err != nil {
 		if code, ok := gitCommandExitStatus(err); ok && code == 1 {
-			return defaultRef, nil
+			return "", fmt.Errorf("origin fetch refspec is not configured; cannot map branch %s to a remote-tracking ref", branch)
 		}
 		return "", fmt.Errorf("inspect remote fetch configuration before PR create: %w", err)
 	}
 	branchRef := "refs/heads/" + branch
+	negative := []string{}
+	positive := []workPRFetchRefspec{}
 	for _, rawLine := range strings.Split(strings.ReplaceAll(string(output), "\r\n", "\n"), "\n") {
 		spec := strings.TrimSpace(rawLine)
-		if spec == "" || strings.HasPrefix(spec, "^") {
+		if spec == "" {
+			continue
+		}
+		if strings.HasPrefix(spec, "^") {
+			if pattern := strings.TrimSpace(strings.TrimPrefix(spec, "^")); pattern != "" {
+				negative = append(negative, pattern)
+			}
 			continue
 		}
 		spec = strings.TrimPrefix(spec, "+")
@@ -2353,21 +2374,87 @@ func workPRRemoteTrackingRef(remote string, branch string, runner CommandRunner)
 		if !ok || sourceRef == "" || destinationRef == "" {
 			continue
 		}
-		if sourceRef == branchRef {
-			return destinationRef, nil
-		}
-		if strings.HasSuffix(sourceRef, "/*") && strings.HasSuffix(destinationRef, "/*") {
-			prefix := strings.TrimSuffix(sourceRef, "/*") + "/"
-			if strings.HasPrefix(branchRef, prefix) {
-				suffix := strings.TrimPrefix(branchRef, prefix)
-				return strings.TrimSuffix(destinationRef, "/*") + "/" + suffix, nil
-			}
+		positive = append(positive, workPRFetchRefspec{source: sourceRef, destination: destinationRef})
+	}
+	for _, pattern := range negative {
+		if _, _, matched := matchWorkPRRefspecPattern(pattern, branchRef); matched {
+			return "", fmt.Errorf("origin fetch refspec excludes branch %s; cannot map it to a remote-tracking ref", branch)
 		}
 	}
-	return defaultRef, nil
+	for _, spec := range positive {
+		captured, wildcard, matched := matchWorkPRRefspecPattern(spec.source, branchRef)
+		if !matched {
+			continue
+		}
+		destination, ok := expandWorkPRRefspecDestination(spec.destination, captured, wildcard)
+		if !ok || !workPRSupportedTrackingRef(destination, remote) {
+			return "", fmt.Errorf("origin fetch refspec maps branch %s to unsupported destination %q; expected refs/remotes/%s/...", branch, destination, remote)
+		}
+		return destination, nil
+	}
+	return "", fmt.Errorf("origin fetch refspec does not map branch %s to a remote-tracking ref", branch)
+}
+
+func matchWorkPRRefspecPattern(pattern string, ref string) (string, bool, bool) {
+	wildcard := strings.Index(pattern, "*")
+	if wildcard < 0 {
+		return "", false, pattern == ref
+	}
+	if strings.Contains(pattern[wildcard+1:], "*") {
+		return "", false, false
+	}
+	prefix := pattern[:wildcard]
+	suffix := pattern[wildcard+1:]
+	if !strings.HasPrefix(ref, prefix) || !strings.HasSuffix(ref, suffix) || len(ref) < len(prefix)+len(suffix) {
+		return "", false, false
+	}
+	return ref[len(prefix) : len(ref)-len(suffix)], true, true
+}
+
+func expandWorkPRRefspecDestination(destination string, captured string, wildcard bool) (string, bool) {
+	if !wildcard {
+		if strings.Contains(destination, "*") {
+			return "", false
+		}
+		return destination, true
+	}
+	if strings.Count(destination, "*") != 1 {
+		return "", false
+	}
+	return strings.Replace(destination, "*", captured, 1), true
+}
+
+func workPRSupportedTrackingRef(ref string, remote string) bool {
+	prefix := "refs/remotes/" + remote + "/"
+	if !strings.HasPrefix(ref, prefix) || len(ref) == len(prefix) {
+		return false
+	}
+	tail := strings.TrimPrefix(ref, prefix)
+	if tail == "" || strings.HasPrefix(tail, "/") || strings.HasSuffix(tail, "/") || strings.HasSuffix(tail, ".") || strings.Contains(tail, "..") || strings.Contains(tail, "//") || strings.Contains(tail, "@{") || strings.ContainsAny(tail, " ~^:?*[\\") {
+		return false
+	}
+	return true
+}
+
+func workPRTrackingRefIsSymbolic(ref string, runner CommandRunner) (bool, error) {
+	_, err := runner.Run("git", "symbolic-ref", "--quiet", ref)
+	if err == nil {
+		return true, nil
+	}
+	if code, ok := gitCommandExitStatus(err); ok && code == 1 {
+		return false, nil
+	}
+	return false, fmt.Errorf("inspect remote-tracking ref %s: %w", ref, err)
 }
 
 func workPRTrackingRefSHA(ref string, runner CommandRunner) (string, bool, error) {
+	symbolic, err := workPRTrackingRefIsSymbolic(ref, runner)
+	if err != nil {
+		return "", false, err
+	}
+	if symbolic {
+		return "", false, fmt.Errorf("remote-tracking ref %s is symbolic; refusing to modify it", ref)
+	}
 	output, err := runner.Run("git", "rev-parse", "--verify", "--quiet", ref)
 	if err != nil {
 		if code, ok := gitCommandExitStatus(err); ok && code == 1 {
@@ -2391,7 +2478,14 @@ func workPRZeroOID(reference string) string {
 }
 
 func reconcileWorkPRTrackingRef(ref string, newSHA string, expectedOld string, runner CommandRunner) error {
-	if _, err := runner.Run("git", "update-ref", ref, newSHA, expectedOld); err != nil {
+	symbolic, err := workPRTrackingRefIsSymbolic(ref, runner)
+	if err != nil {
+		return err
+	}
+	if symbolic {
+		return fmt.Errorf("remote-tracking ref %s is symbolic; refusing to update through a symbolic ref", ref)
+	}
+	if _, err := runner.Run("git", "update-ref", "--no-deref", ref, newSHA, expectedOld); err != nil {
 		current, exists, readErr := workPRTrackingRefSHA(ref, runner)
 		if readErr == nil && exists && current == newSHA {
 			return nil
@@ -2502,9 +2596,17 @@ func localUpstreamTrackingSHA(runner CommandRunner) (string, error) {
 }
 
 type workPRPushTarget struct {
-	fetchURL    string
-	rawPushURLs []string
-	pushURLs    []string
+	fetchURL           string
+	rawPushURLs        []string
+	pushURLs           []string
+	positionalPushURLs []string
+}
+
+const workPRURLRewriteRulesQuery = `^url\..*\.(insteadof|pushinsteadof)$`
+
+type workPRURLRewriteRule struct {
+	base   string
+	prefix string
 }
 
 func validateWorkPRPushRemote(repo RepoRef, runner CommandRunner) error {
@@ -2549,7 +2651,23 @@ func resolveWorkPRPushTarget(repo RepoRef, runner CommandRunner) (workPRPushTarg
 	if len(rawPushURLs) != len(pushURLs) {
 		return workPRPushTarget{}, fmt.Errorf("verify local repository push URL before pushing ticket branch: configured push URL count does not match resolved push URLs")
 	}
-	return workPRPushTarget{fetchURL: fetchURL, rawPushURLs: rawPushURLs, pushURLs: pushURLs}, nil
+	pushRules, otherRules, err := loadWorkPRURLRewriteRules(runner)
+	if err != nil {
+		return workPRPushTarget{}, err
+	}
+	positionalPushURLs := make([]string, 0, len(rawPushURLs))
+	for _, rawPushURL := range rawPushURLs {
+		effectiveURL := resolveWorkPRPositionalPushURL(rawPushURL, pushRules, otherRules)
+		effectiveRepo, err := ParseGitHubRemoteRepo(effectiveURL)
+		if err != nil {
+			return workPRPushTarget{}, fmt.Errorf("verify local repository push URL before pushing ticket branch: effective push destination must be a GitHub repository URL")
+		}
+		if !sameRepoRef(effectiveRepo, repo) {
+			return workPRPushTarget{}, fmt.Errorf("cannot push ticket branch from effective push URL %q to target repo %q", effectiveRepo.FullName(), repo.FullName())
+		}
+		positionalPushURLs = append(positionalPushURLs, effectiveURL)
+	}
+	return workPRPushTarget{fetchURL: fetchURL, rawPushURLs: rawPushURLs, pushURLs: pushURLs, positionalPushURLs: positionalPushURLs}, nil
 }
 
 func rawWorkPRPushURLs(runner CommandRunner) ([]string, error) {
@@ -2572,12 +2690,78 @@ func rawWorkPRPushURLs(runner CommandRunner) ([]string, error) {
 	return rawURLs, nil
 }
 
+func loadWorkPRURLRewriteRules(runner CommandRunner) ([]workPRURLRewriteRule, []workPRURLRewriteRule, error) {
+	output, err := runner.Run("git", "config", "--get-regexp", workPRURLRewriteRulesQuery)
+	if err != nil {
+		if code, ok := gitCommandExitStatus(err); ok && code == 1 {
+			return nil, nil, nil
+		}
+		return nil, nil, fmt.Errorf("verify local repository push URL before pushing ticket branch: inspect Git URL rewrite configuration: %w", err)
+	}
+	pushRules := []workPRURLRewriteRule{}
+	otherRules := []workPRURLRewriteRule{}
+	for _, rawLine := range strings.Split(strings.ReplaceAll(string(output), "\r\n", "\n"), "\n") {
+		line := strings.TrimRight(rawLine, "\r")
+		if strings.TrimSpace(line) == "" {
+			continue
+		}
+		separator := strings.IndexAny(line, " \t")
+		if separator < 0 {
+			continue
+		}
+		key := line[:separator]
+		value := strings.TrimLeft(line[separator+1:], " \t")
+		if !strings.HasPrefix(key, "url.") || value == "" {
+			continue
+		}
+		rest := key[len("url."):]
+		switch {
+		case strings.HasSuffix(rest, ".pushinsteadof"):
+			base := rest[:len(rest)-len(".pushinsteadof")]
+			if base != "" {
+				pushRules = append(pushRules, workPRURLRewriteRule{base: base, prefix: value})
+			}
+		case strings.HasSuffix(rest, ".insteadof"):
+			base := rest[:len(rest)-len(".insteadof")]
+			if base != "" {
+				otherRules = append(otherRules, workPRURLRewriteRule{base: base, prefix: value})
+			}
+		}
+	}
+	return pushRules, otherRules, nil
+}
+
+func resolveWorkPRPositionalPushURL(rawURL string, pushRules []workPRURLRewriteRule, otherRules []workPRURLRewriteRule) string {
+	if base, prefix, ok := longestWorkPRURLRewriteRule(rawURL, pushRules); ok {
+		return base + strings.TrimPrefix(rawURL, prefix)
+	}
+	if base, prefix, ok := longestWorkPRURLRewriteRule(rawURL, otherRules); ok {
+		return base + strings.TrimPrefix(rawURL, prefix)
+	}
+	return rawURL
+}
+
+func longestWorkPRURLRewriteRule(rawURL string, rules []workPRURLRewriteRule) (string, string, bool) {
+	bestBase := ""
+	bestPrefix := ""
+	for _, rule := range rules {
+		if rule.prefix == "" || !strings.HasPrefix(rawURL, rule.prefix) {
+			continue
+		}
+		if len(rule.prefix) > len(bestPrefix) {
+			bestBase = rule.base
+			bestPrefix = rule.prefix
+		}
+	}
+	return bestBase, bestPrefix, bestPrefix != ""
+}
+
 func sameWorkPRPushTarget(a workPRPushTarget, b workPRPushTarget) bool {
-	if a.fetchURL != b.fetchURL || len(a.pushURLs) != len(b.pushURLs) || len(a.rawPushURLs) != len(b.rawPushURLs) {
+	if a.fetchURL != b.fetchURL || len(a.pushURLs) != len(b.pushURLs) || len(a.rawPushURLs) != len(b.rawPushURLs) || len(a.positionalPushURLs) != len(b.positionalPushURLs) {
 		return false
 	}
 	for i := range a.pushURLs {
-		if a.pushURLs[i] != b.pushURLs[i] || a.rawPushURLs[i] != b.rawPushURLs[i] {
+		if a.pushURLs[i] != b.pushURLs[i] || a.rawPushURLs[i] != b.rawPushURLs[i] || a.positionalPushURLs[i] != b.positionalPushURLs[i] {
 			return false
 		}
 	}

@@ -54,8 +54,14 @@ func (r *workRunner) Run(name string, args ...string) ([]byte, error) {
 		}
 		return out, nil
 	}
-	if strings.HasPrefix(key, "git update-ref refs/remotes/origin/") {
+	if strings.HasPrefix(key, "git update-ref --no-deref refs/remotes/origin/") {
 		return nil, nil
+	}
+	if strings.HasPrefix(key, "git symbolic-ref --quiet refs/remotes/origin/") {
+		return nil, fmt.Errorf("exit status 1")
+	}
+	if key == "git config --get-regexp "+workPRURLRewriteRulesQuery {
+		return nil, fmt.Errorf("exit status 1")
 	}
 	if key == "git config --get-all remote.origin.pushurl" {
 		return nil, fmt.Errorf("exit status 1")

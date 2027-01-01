@@ -327,6 +327,13 @@ func resolveExplicitWorkspaceConfig(path string) (WorkspaceConfigResolved, error
 }
 
 func isRepoLocalConfigFilePath(path string) bool {
+	if isRepoLocalConfigPathShape(path) {
+		return true
+	}
+	return isRepoLocalConfigPathShape(canonicalWorkspaceIdentityPath(path))
+}
+
+func isRepoLocalConfigPathShape(path string) bool {
 	clean := path
 	if abs, err := filepath.Abs(path); err == nil {
 		clean = abs
@@ -341,6 +348,24 @@ func isRepoLocalConfigFilePath(path string) bool {
 	default:
 		return false
 	}
+}
+
+func canonicalWorkspaceIdentityPath(path string) string {
+	if strings.TrimSpace(path) == "" {
+		return ""
+	}
+	abs, err := filepath.Abs(path)
+	if err != nil {
+		return filepath.Clean(path)
+	}
+	clean := filepath.Clean(abs)
+	if evaluated, err := filepath.EvalSymlinks(clean); err == nil {
+		return filepath.Clean(evaluated)
+	}
+	if parent, err := filepath.EvalSymlinks(filepath.Dir(clean)); err == nil {
+		return filepath.Join(parent, filepath.Base(clean))
+	}
+	return clean
 }
 
 func resolveWorkspaceConfigFile(path string, source string) (WorkspaceConfigResolved, error) {
@@ -483,15 +508,51 @@ func repoLocalConfigCandidatePathsForPath(path string) ([]string, error) {
 	if err != nil {
 		return nil, fmt.Errorf("resolve repo-local config path %q: %w", path, err)
 	}
-	root := filepath.Dir(filepath.Dir(filepath.Clean(absPath)))
-	bases := []string{root}
-	if output, err := (ExecCommandRunner{}).Run("git", "-C", root, "rev-parse", "--show-toplevel"); err == nil {
-		top := strings.TrimRight(string(output), "\r\n")
-		if top != "" && filepath.Clean(top) != filepath.Clean(root) {
-			bases = append(bases, top)
+	roots := []string{}
+	rootSeen := map[string]struct{}{}
+	addRoot := func(root string) {
+		clean := filepath.Clean(root)
+		if _, ok := rootSeen[clean]; ok {
+			return
 		}
-	} else if !isGitOriginAbsentError(err, root) {
-		return nil, fmt.Errorf("resolve git checkout root: %w", err)
+		rootSeen[clean] = struct{}{}
+		roots = append(roots, clean)
+	}
+	if isRepoLocalConfigPathShape(absPath) {
+		addRoot(filepath.Dir(filepath.Dir(filepath.Clean(absPath))))
+	}
+	canonicalPath := canonicalWorkspaceIdentityPath(absPath)
+	if isRepoLocalConfigPathShape(canonicalPath) {
+		addRoot(filepath.Dir(filepath.Dir(filepath.Clean(canonicalPath))))
+	}
+	if len(roots) == 0 {
+		addRoot(filepath.Dir(filepath.Dir(filepath.Clean(absPath))))
+	}
+	bases := []string{}
+	baseSeen := map[string]struct{}{}
+	addBase := func(base string) {
+		if strings.TrimSpace(base) == "" {
+			return
+		}
+		clean := filepath.Clean(base)
+		if _, ok := baseSeen[clean]; ok {
+			return
+		}
+		baseSeen[clean] = struct{}{}
+		bases = append(bases, clean)
+	}
+	for _, root := range roots {
+		addBase(root)
+		addBase(canonicalWorkspaceIdentityPath(root))
+		if output, err := (ExecCommandRunner{}).Run("git", "-C", root, "rev-parse", "--show-toplevel"); err == nil {
+			top := strings.TrimRight(string(output), "\r\n")
+			if top != "" {
+				addBase(top)
+				addBase(canonicalWorkspaceIdentityPath(top))
+			}
+		} else if !isGitOriginAbsentError(err, root) {
+			return nil, fmt.Errorf("resolve git checkout root: %w", err)
+		}
 	}
 	return repoLocalConfigCandidatePathsForBases(bases), nil
 }

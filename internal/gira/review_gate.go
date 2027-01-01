@@ -389,11 +389,13 @@ func BuildMergeQueue(client ReviewGateClient, now time.Time, apply bool) (MergeQ
 				// instead of the review gate's native-approval blocker.
 				suppressReviewGateApprovalBlocker(&item)
 			}
+			refreshMergeQueueStaleReview(&item, now)
 			if decision.Blocker != "" {
 				if freshHeadMatches {
 					applyFreshMergeQueueCheckStatus(&item, decision.CheckStatus)
 				}
 				appendFinishBlocker(&item, decision.Blocker, decision.Remediation, nil)
+				refreshMergeQueueStaleReview(&item, now)
 				blocked = append(blocked, item)
 				continue
 			}
@@ -813,6 +815,10 @@ func parseFreshPRLabels(raw json.RawMessage) ([]string, error) {
 	}
 	sort.Strings(labels)
 	return labels, nil
+}
+
+func refreshMergeQueueStaleReview(item *ReviewQueueItem, now time.Time) {
+	item.StaleReview = !item.UpdatedTime.IsZero() && item.UpdatedTime.Before(now.Add(-72*time.Hour)) && contains(item.Blockers, BlockerMissingApproval)
 }
 
 func applyFreshMergeQueueNativeState(item *ReviewQueueItem, decision FinishPolicyDecision, policy ResolvedOperationPolicy) {

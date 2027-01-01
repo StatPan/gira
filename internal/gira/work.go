@@ -1461,6 +1461,10 @@ func OpenWorkPRWithOptions(repo RepoRef, issueNumber int, options WorkPROptions,
 	if strings.TrimSpace(freshPR.Binding.HeadRef) != strings.TrimSpace(push.Branch) || strings.TrimSpace(freshPR.HeadSHA) != strings.TrimSpace(push.Commit) {
 		return result, fmt.Errorf("refusing to update issue status: PR #%d head %q@%q does not match published branch %q@%q", freshPR.PRNumber, strings.TrimSpace(freshPR.Binding.HeadRef), strings.TrimSpace(freshPR.HeadSHA), strings.TrimSpace(push.Branch), strings.TrimSpace(push.Commit))
 	}
+	freshWorkBranch := recordedWorkBranchForPR(freshIssue)
+	if freshWorkBranch != finalWorkBranch {
+		return result, fmt.Errorf("recorded work branch changed from %q to %q after PR creation; refusing to update issue status", finalWorkBranch, freshWorkBranch)
+	}
 	terminal, terminalErr := classifyWorkPRProviderPair(freshIssue, freshPR)
 	if terminalErr != nil {
 		result.Blockers = appendUniqueStrings(result.Blockers, workPRTerminalBlocker(terminalErr))
@@ -2150,7 +2154,8 @@ type workPRBranchPush struct {
 }
 
 func prepareWorkPRBranchPush(repo RepoRef, issue devStartIssue, issueNumber int, resolvedBase string, dryRun bool, runner CommandRunner, forbiddenBases ...string) (workPRBranchPush, error) {
-	if err := validateWorkPRPushRemote(repo, runner); err != nil {
+	pushTarget, err := resolveWorkPRPushTarget(repo, runner)
+	if err != nil {
 		return workPRBranchPush{}, err
 	}
 	state := ParseTicketLifecycleState(issue.Body)
@@ -2252,24 +2257,34 @@ func prepareWorkPRBranchPush(repo RepoRef, issue devStartIssue, issueNumber int,
 			return workPRBranchPush{}, headErr
 		}
 	}
-	branchRef := "refs/heads/" + currentBranch
-	if _, err := runner.Run("git", "push", "--no-follow-tags", remote, localHead+":"+branchRef); err != nil {
-		return workPRBranchPush{Branch: currentBranch, Remote: remote, Status: "failed", LocalGit: localGit, Commit: localHead, Warnings: warnings}, fmt.Errorf("push ticket branch before PR create failed; inspect local git output and credentials outside Gira logs")
-	}
-	pushedHead, err := localBranchHeadSHA(currentBranch, runner)
+	latestPushTarget, err := resolveWorkPRPushTarget(repo, runner)
 	if err != nil {
 		return workPRBranchPush{}, err
 	}
+	if !sameWorkPRPushTarget(pushTarget, latestPushTarget) {
+		return workPRBranchPush{}, fmt.Errorf("local repository origin or push URL changed after validation; refusing to push ticket branch")
+	}
+	branchRef := "refs/heads/" + currentBranch
+	for _, pushURL := range pushTarget.pushURLs {
+		if _, err := runner.Run("git", "push", "--no-follow-tags", pushURL, localHead+":"+branchRef); err != nil {
+			return workPRBranchPush{Branch: currentBranch, Remote: remote, Status: "failed", LocalGit: localGit, Commit: localHead, Warnings: warnings}, fmt.Errorf("push ticket branch before PR create failed; inspect local git output and credentials outside Gira logs")
+		}
+	}
+	published := workPRBranchPush{Branch: currentBranch, Remote: remote, Status: "applied", LocalGit: localGit, Commit: localHead, Warnings: warnings}
+	pushedHead, err := localBranchHeadSHA(currentBranch, runner)
+	if err != nil {
+		return published, err
+	}
 	if pushedHead != localHead {
-		return workPRBranchPush{}, fmt.Errorf("local branch %s changed during publication; inspect commits and retry", currentBranch)
+		return published, fmt.Errorf("local branch %s changed during publication; inspect commits and retry", currentBranch)
 	}
 	if _, err := runner.Run("git", "config", "branch."+currentBranch+".remote", remote); err != nil {
-		return workPRBranchPush{}, fmt.Errorf("configure upstream remote after ticket branch publication: %w", err)
+		return published, fmt.Errorf("configure upstream remote after ticket branch publication: %w", err)
 	}
 	if _, err := runner.Run("git", "config", "branch."+currentBranch+".merge", branchRef); err != nil {
-		return workPRBranchPush{}, fmt.Errorf("configure upstream merge after ticket branch publication: %w", err)
+		return published, fmt.Errorf("configure upstream merge after ticket branch publication: %w", err)
 	}
-	return workPRBranchPush{Branch: currentBranch, Remote: remote, Status: "applied", LocalGit: localGit, Commit: localHead, Warnings: warnings}, nil
+	return published, nil
 }
 
 func workBranchDivergenceFromUpstream(runner CommandRunner) (int, int, error) {
@@ -2372,36 +2387,59 @@ func localUpstreamTrackingSHA(runner CommandRunner) (string, error) {
 	return sha, nil
 }
 
+type workPRPushTarget struct {
+	fetchURL string
+	pushURLs []string
+}
+
 func validateWorkPRPushRemote(repo RepoRef, runner CommandRunner) error {
+	_, err := resolveWorkPRPushTarget(repo, runner)
+	return err
+}
+
+func resolveWorkPRPushTarget(repo RepoRef, runner CommandRunner) (workPRPushTarget, error) {
 	output, err := runner.Run("git", "remote", "get-url", "origin")
 	if err != nil {
-		return fmt.Errorf("verify local repository origin before pushing ticket branch: %w", err)
+		return workPRPushTarget{}, fmt.Errorf("verify local repository origin before pushing ticket branch: %w", err)
 	}
-	origin, err := ParseGitHubRemoteRepo(strings.TrimSpace(string(output)))
+	fetchURL := strings.TrimSpace(string(output))
+	origin, err := ParseGitHubRemoteRepo(fetchURL)
 	if err != nil {
-		return fmt.Errorf("verify local repository origin before pushing ticket branch: origin must be a GitHub repository URL")
+		return workPRPushTarget{}, fmt.Errorf("verify local repository origin before pushing ticket branch: origin must be a GitHub repository URL")
 	}
 	if !sameRepoRef(origin, repo) {
-		return fmt.Errorf("cannot push ticket branch from local origin %q to target repo %q", origin.FullName(), repo.FullName())
+		return workPRPushTarget{}, fmt.Errorf("cannot push ticket branch from local origin %q to target repo %q", origin.FullName(), repo.FullName())
 	}
 	pushOutput, err := runner.Run("git", "remote", "get-url", "--push", "--all", "origin")
 	if err != nil {
-		return fmt.Errorf("verify local repository push URL before pushing ticket branch: %w", err)
+		return workPRPushTarget{}, fmt.Errorf("verify local repository push URL before pushing ticket branch: %w", err)
 	}
 	pushURLs := parseRemoteURLList(pushOutput)
 	if len(pushURLs) == 0 {
-		return fmt.Errorf("verify local repository push URL before pushing ticket branch: origin has no push URL")
+		return workPRPushTarget{}, fmt.Errorf("verify local repository push URL before pushing ticket branch: origin has no push URL")
 	}
 	for _, pushURL := range pushURLs {
 		pushRepo, err := ParseGitHubRemoteRepo(pushURL)
 		if err != nil {
-			return fmt.Errorf("verify local repository push URL before pushing ticket branch: origin push URL must be a GitHub repository URL")
+			return workPRPushTarget{}, fmt.Errorf("verify local repository push URL before pushing ticket branch: origin push URL must be a GitHub repository URL")
 		}
 		if !sameRepoRef(pushRepo, repo) {
-			return fmt.Errorf("cannot push ticket branch from local origin push URL %q to target repo %q", pushRepo.FullName(), repo.FullName())
+			return workPRPushTarget{}, fmt.Errorf("cannot push ticket branch from local origin push URL %q to target repo %q", pushRepo.FullName(), repo.FullName())
 		}
 	}
-	return nil
+	return workPRPushTarget{fetchURL: fetchURL, pushURLs: pushURLs}, nil
+}
+
+func sameWorkPRPushTarget(a workPRPushTarget, b workPRPushTarget) bool {
+	if a.fetchURL != b.fetchURL || len(a.pushURLs) != len(b.pushURLs) {
+		return false
+	}
+	for i := range a.pushURLs {
+		if a.pushURLs[i] != b.pushURLs[i] {
+			return false
+		}
+	}
+	return true
 }
 
 func parseRemoteURLList(output []byte) []string {

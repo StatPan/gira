@@ -263,25 +263,37 @@ func normalizeWorkspaceInitScope(value string) (string, error) {
 }
 
 func workspaceInitCheckoutRepo(configRoot string, path string, inboxRepo string, repos []string, excludeConfigPaths ...string) (string, error) {
+	return workspaceInitCheckoutRepoWithRunner(configRoot, path, inboxRepo, repos, ExecCommandRunner{}, excludeConfigPaths...)
+}
+
+func workspaceInitCheckoutRepoWithRunner(configRoot string, path string, inboxRepo string, repos []string, runner CommandRunner, excludeConfigPaths ...string) (string, error) {
+	if runner == nil {
+		runner = ExecCommandRunner{}
+	}
 	probe, err := nearestExistingCheckoutPath(path)
 	if err != nil {
 		return "", err
 	}
 	excluded := map[string]struct{}{}
+	addExcluded := func(candidate string) {
+		if strings.TrimSpace(candidate) == "" {
+			return
+		}
+		if abs, err := filepath.Abs(candidate); err == nil {
+			clean := filepath.Clean(abs)
+			excluded[clean] = struct{}{}
+			excluded[canonicalWorkspaceIdentityPath(clean)] = struct{}{}
+		}
+	}
 	for _, excludePath := range excludeConfigPaths {
-		if strings.TrimSpace(excludePath) == "" {
-			continue
-		}
-		if abs, err := filepath.Abs(excludePath); err == nil {
-			excluded[filepath.Clean(abs)] = struct{}{}
-		}
+		addExcluded(excludePath)
 	}
 	matched := map[string]RepoRef{}
 	record := func(repo RepoRef) {
 		matched[strings.ToLower(repo.FullName())] = repo
 	}
 	if probe != "" {
-		origin, ok, err := repoContextFromGitOrigin(probe, ExecCommandRunner{})
+		origin, ok, err := repoContextFromGitOrigin(probe, runner)
 		if err != nil {
 			return "", fmt.Errorf("workspace init could not determine checkout repository: %w", err)
 		}
@@ -290,27 +302,42 @@ func workspaceInitCheckoutRepo(configRoot string, path string, inboxRepo string,
 		}
 	}
 	bases := []string{}
-	for _, candidate := range []string{path, probe} {
+	baseSeen := map[string]struct{}{}
+	addBase := func(candidate string) {
 		if strings.TrimSpace(candidate) == "" {
-			continue
+			return
 		}
-		clean := filepath.Clean(candidate)
-		if len(bases) == 0 || bases[len(bases)-1] != clean {
+		for _, variant := range []string{filepath.Clean(candidate), canonicalWorkspaceIdentityPath(candidate)} {
+			if strings.TrimSpace(variant) == "" {
+				continue
+			}
+			clean := filepath.Clean(variant)
+			if _, ok := baseSeen[clean]; ok {
+				continue
+			}
+			baseSeen[clean] = struct{}{}
 			bases = append(bases, clean)
 		}
 	}
+	addBase(path)
+	addBase(probe)
 	if probe != "" {
-		if out, err := (ExecCommandRunner{}).Run("git", "-C", probe, "rev-parse", "--show-toplevel"); err == nil {
-			if top := strings.TrimRight(string(out), "\r\n"); top != "" && top != filepath.Clean(probe) {
-				bases = append(bases, filepath.Clean(top))
+		if out, err := runner.Run("git", "-C", probe, "rev-parse", "--show-toplevel"); err == nil {
+			if top := strings.TrimRight(string(out), "\r\n"); top != "" {
+				addBase(top)
 			}
+		} else if !isGitOriginAbsentError(err, probe) {
+			return "", fmt.Errorf("workspace init could not determine checkout root: %w", err)
 		}
 	}
 	for _, base := range bases {
 		for _, configPath := range []string{filepath.Join(base, ".gira", "config.toml"), filepath.Join(base, ".gira", "config.yaml")} {
 			if len(excluded) > 0 {
 				if abs, err := filepath.Abs(configPath); err == nil {
-					if _, skip := excluded[filepath.Clean(abs)]; skip {
+					clean := filepath.Clean(abs)
+					_, skipRaw := excluded[clean]
+					_, skipCanonical := excluded[canonicalWorkspaceIdentityPath(clean)]
+					if skipRaw || skipCanonical {
 						continue
 					}
 				}
@@ -325,17 +352,26 @@ func workspaceInitCheckoutRepo(configRoot string, path string, inboxRepo string,
 		}
 	}
 	if root, err := globalConfigRoot(configRoot); err == nil {
-		for _, probePath := range []string{path, probe} {
+		probePaths := []string{}
+		probeSeen := map[string]struct{}{}
+		for _, probePath := range []string{path, probe, canonicalWorkspaceIdentityPath(path), canonicalWorkspaceIdentityPath(probe)} {
 			if strings.TrimSpace(probePath) == "" {
 				continue
 			}
+			clean := filepath.Clean(probePath)
+			if _, ok := probeSeen[clean]; ok {
+				continue
+			}
+			probeSeen[clean] = struct{}{}
+			probePaths = append(probePaths, clean)
+		}
+		for _, probePath := range probePaths {
 			ctx, ok, err := repoContextFromGlobalPath(root, probePath)
 			if err != nil {
 				return "", fmt.Errorf("workspace init could not determine registered checkout repository: %w", err)
 			}
 			if ok {
 				record(ctx.Repo)
-				break
 			}
 		}
 	}

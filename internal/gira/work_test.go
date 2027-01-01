@@ -252,7 +252,7 @@ func TestStartWorkExplicitModeBindsCurrentBranchWithoutCheckout(t *testing.T) {
 	if err != nil || result.Branch != "release/fix-queue" || result.BranchStrategy != "current" || result.CreatedBranch {
 		t.Fatalf("unexpected current-branch bind: result=%+v err=%v", result, err)
 	}
-	if containsCall(runner.calls, "git checkout release/fix-queue") || containsCall(runner.calls, "git push --no-follow-tags origin abc123:refs/heads/release/fix-queue") {
+	if containsCall(runner.calls, "git checkout release/fix-queue") || containsCall(runner.calls, "git push --no-follow-tags https://github.com/StatPan/gira.git abc123:refs/heads/release/fix-queue") {
 		t.Fatalf("current-branch bind must not checkout or push: %v", runner.calls)
 	}
 	if !containsCallWith(runner.calls, "gh api repos/StatPan/gira/issues/126 -X PATCH -f body=", "work_branch_source: current") {
@@ -281,7 +281,7 @@ func TestStartWorkExplicitModeAdoptsExistingBranchWithoutCheckout(t *testing.T) 
 	if err != nil || result.Branch != "team/release-fix" || result.BranchStrategy != "adopt" || result.CreatedBranch {
 		t.Fatalf("unexpected existing-branch adoption: result=%+v err=%v", result, err)
 	}
-	if containsCall(runner.calls, "git checkout team/release-fix") || containsCall(runner.calls, "git push --no-follow-tags origin abc123:refs/heads/team/release-fix") {
+	if containsCall(runner.calls, "git checkout team/release-fix") || containsCall(runner.calls, "git push --no-follow-tags https://github.com/StatPan/gira.git abc123:refs/heads/team/release-fix") {
 		t.Fatalf("adoption must not checkout or push: %v", runner.calls)
 	}
 	if !containsCallWith(runner.calls, "gh api repos/StatPan/gira/issues/126 -X PATCH -f body=", "work_branch_source: adopted") {
@@ -1290,7 +1290,7 @@ func TestOpenWorkPRDryRunReportsMissingLinkedPR(t *testing.T) {
 	if containsCall(runner.calls, "gh pr create --repo StatPan/gira --title feat: Work command --body Closes #126 --base main") {
 		t.Fatalf("dry-run should not create PR, calls=%v", runner.calls)
 	}
-	if containsCall(runner.calls, "git push --no-follow-tags origin abc123:refs/heads/issue-126-work-command") {
+	if containsCall(runner.calls, "git push --no-follow-tags https://github.com/StatPan/gira.git abc123:refs/heads/issue-126-work-command") {
 		t.Fatalf("dry-run should not push branch, calls=%v", runner.calls)
 	}
 }
@@ -1305,7 +1305,7 @@ func TestOpenWorkPRApplyPushesUnpushedTicketBranch(t *testing.T) {
 		"git branch --show-current":                                                                                                        []byte("issue-126-work-command\n"),
 		"git rev-parse --verify refs/heads/issue-126-work-command":                                                                         []byte("abc123\n"),
 		"git ls-remote --exit-code --heads origin refs/heads/issue-126-work-command":                                                       []byte("abc123\trefs/heads/issue-126-work-command"),
-		"git push --no-follow-tags origin abc123:refs/heads/issue-126-work-command":                                                        nil,
+		"git push --no-follow-tags https://github.com/StatPan/gira.git abc123:refs/heads/issue-126-work-command":                           nil,
 		"git config branch.issue-126-work-command.remote origin":                                                                           nil,
 		"git config branch.issue-126-work-command.merge refs/heads/issue-126-work-command":                                                 nil,
 		"gh pr create --repo StatPan/gira --title feat: Work command --body Closes #126 --base main --head issue-126-work-command --draft": []byte("https://github.com/StatPan/gira/pull/204\n"),
@@ -1327,7 +1327,7 @@ func TestOpenWorkPRApplyPushesUnpushedTicketBranch(t *testing.T) {
 	if result.Branch != "issue-126-work-command" || result.BranchPush != "applied" || result.PRNumber != 204 {
 		t.Fatalf("expected pushed branch and created PR, got %+v", result)
 	}
-	pushIndex := callIndex(runner.calls, "git push --no-follow-tags origin abc123:refs/heads/issue-126-work-command")
+	pushIndex := callIndex(runner.calls, "git push --no-follow-tags https://github.com/StatPan/gira.git abc123:refs/heads/issue-126-work-command")
 	createIndex := callIndex(runner.calls, "gh pr create --repo StatPan/gira --title feat: Work command --body Closes #126 --base main --head issue-126-work-command --draft")
 	if pushIndex < 0 || createIndex < 0 || pushIndex > createIndex {
 		t.Fatalf("expected push before PR create, calls=%v", runner.calls)
@@ -1387,7 +1387,7 @@ func TestOpenWorkPRApplyPushesWhenUpstreamIsBaseBranch(t *testing.T) {
 		"git rev-parse @{u}":                                                                                                       []byte("abc123\n"),
 		"git rev-parse --verify refs/heads/issue-126-work-command":                                                                 []byte("abc123\n"),
 		"git ls-remote --exit-code --heads origin refs/heads/issue-126-work-command":                                               []byte("abc123\trefs/heads/issue-126-work-command"),
-		"git push --no-follow-tags origin abc123:refs/heads/issue-126-work-command":                                                nil,
+		"git push --no-follow-tags https://github.com/StatPan/gira.git abc123:refs/heads/issue-126-work-command":                   nil,
 		"git config branch.issue-126-work-command.remote origin":                                                                   nil,
 		"git config branch.issue-126-work-command.merge refs/heads/issue-126-work-command":                                         nil,
 		"gh pr create --repo StatPan/gira --title feat: Work command --body Closes #126 --base main --head issue-126-work-command": []byte("https://github.com/StatPan/gira/pull/204\n"),
@@ -1440,8 +1440,8 @@ func TestOpenWorkPRApplySanitizesPushFailure(t *testing.T) {
 		"git branch --show-current":                                []byte("issue-126-work-command\n"),
 		"git rev-parse --verify refs/heads/issue-126-work-command": []byte("abc123\n"),
 	}, errs: map[string]error{
-		"git rev-parse --abbrev-ref --symbolic-full-name @{u}":                      fmt.Errorf("fatal: no upstream configured: exit status 128"),
-		"git push --no-follow-tags origin abc123:refs/heads/issue-126-work-command": fmt.Errorf("remote https://token@example.invalid/repo denied"),
+		"git rev-parse --abbrev-ref --symbolic-full-name @{u}":                                                   fmt.Errorf("fatal: no upstream configured: exit status 128"),
+		"git push --no-follow-tags https://github.com/StatPan/gira.git abc123:refs/heads/issue-126-work-command": fmt.Errorf("remote https://token@example.invalid/repo denied"),
 	}}
 
 	_, err := OpenWorkPR(repo, 126, false, false, runner)
@@ -1476,7 +1476,7 @@ func TestOpenWorkPRApplyAcceptsValidCustomBranchWithAdvisory(t *testing.T) {
 		"git branch --show-current":                                                                                           []byte("team/work-command\n"),
 		"git rev-parse --verify refs/heads/team/work-command":                                                                 []byte("abc123\n"),
 		"git ls-remote --exit-code --heads origin refs/heads/team/work-command":                                               []byte("abc123\trefs/heads/team/work-command"),
-		"git push --no-follow-tags origin abc123:refs/heads/team/work-command":                                                nil,
+		"git push --no-follow-tags https://github.com/StatPan/gira.git abc123:refs/heads/team/work-command":                   nil,
 		"git config branch.team/work-command.remote origin":                                                                   nil,
 		"git config branch.team/work-command.merge refs/heads/team/work-command":                                              nil,
 		"gh pr create --repo StatPan/gira --title feat: Work command --body Closes #126 --base main --head team/work-command": []byte("https://github.com/StatPan/gira/pull/204\n"),
@@ -1500,7 +1500,7 @@ func TestOpenWorkPRApplyAcceptsValidCustomBranchWithAdvisory(t *testing.T) {
 	if result.Branch != "team/work-command" || result.BranchPush != "applied" || !result.Created || !containsString(result.Warnings, "branch_name_differs_from_suggestion") {
 		t.Fatalf("expected custom branch to be created with advisory, got %+v", result)
 	}
-	if !containsCall(runner.calls, "git push --no-follow-tags origin abc123:refs/heads/team/work-command") {
+	if !containsCall(runner.calls, "git push --no-follow-tags https://github.com/StatPan/gira.git abc123:refs/heads/team/work-command") {
 		t.Fatalf("custom branch should be pushed, calls=%v", runner.calls)
 	}
 }

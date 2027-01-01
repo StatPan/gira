@@ -11,6 +11,7 @@ import (
 func TestBuildWorkspaceInitReportDryRunPersonalRepoBound(t *testing.T) {
 	report, err := BuildWorkspaceInitReport(WorkspaceInitInput{
 		InboxRepo: "StatPan/gira",
+		Path:      t.TempDir(),
 		DryRun:    true,
 	})
 	if err != nil {
@@ -43,6 +44,7 @@ func TestBuildWorkspaceInitReportProjectOverrides(t *testing.T) {
 		ProjectOwner:  "GiraOrg",
 		ProjectTitle:  "Roadmap",
 		ProjectNumber: 12,
+		Path:          t.TempDir(),
 		DryRun:        true,
 	})
 	if err != nil {
@@ -84,6 +86,7 @@ func TestBuildWorkspaceInitReportRejectsNegativeProjectNumber(t *testing.T) {
 	_, err := BuildWorkspaceInitReport(WorkspaceInitInput{
 		InboxRepo:     "StatPan/gira",
 		ProjectNumber: -1,
+		Path:          t.TempDir(),
 		DryRun:        true,
 	})
 	if err == nil || !strings.Contains(err.Error(), "--project-number must be >= 0") {
@@ -95,6 +98,7 @@ func TestFormatWorkspaceInitReportIncludesProject(t *testing.T) {
 	report, err := BuildWorkspaceInitReport(WorkspaceInitInput{
 		InboxRepo:     "StatPan/gira",
 		ProjectNumber: 9,
+		Path:          t.TempDir(),
 		DryRun:        true,
 	})
 	if err != nil {
@@ -311,14 +315,14 @@ func TestBuildWorkspaceInitReportGlobalApplyWritesRegistry(t *testing.T) {
 }
 
 func TestBuildWorkspaceInitReportRejectsInvalidScope(t *testing.T) {
-	_, err := BuildWorkspaceInitReport(WorkspaceInitInput{InboxRepo: "StatPan/gira", Scope: "user", DryRun: true})
+	_, err := BuildWorkspaceInitReport(WorkspaceInitInput{InboxRepo: "StatPan/gira", Scope: "user", Path: t.TempDir(), DryRun: true})
 	if err == nil || !strings.Contains(err.Error(), "--scope must be repo or global") {
 		t.Fatalf("expected scope error, got %v", err)
 	}
 }
 
 func TestBuildWorkspaceInitReportValidatesRepoAllowlist(t *testing.T) {
-	_, err := BuildWorkspaceInitReport(WorkspaceInitInput{InboxRepo: "StatPan/gira", Repos: []string{"StatPan/gira", "StatPan/gira"}, DryRun: true})
+	_, err := BuildWorkspaceInitReport(WorkspaceInitInput{InboxRepo: "StatPan/gira", Repos: []string{"StatPan/gira", "StatPan/gira"}, Path: t.TempDir(), DryRun: true})
 	if err == nil || !strings.Contains(err.Error(), "duplicate") {
 		t.Fatalf("expected duplicate repo error, got %v", err)
 	}

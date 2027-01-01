@@ -1055,3 +1055,127 @@ func TestWorkspaceInitOverwriteStillRejectsConflictingSiblingIdentity(t *testing
 		})
 	}
 }
+
+func TestExplicitRepoLocalWorkspaceConfigSymlinkAliasRejectsRepoClaimMismatchWithOrigin(t *testing.T) {
+	for _, source := range []string{"yaml", "toml"} {
+		for _, resolver := range []struct {
+			name string
+			fn   func(string) (WorkspaceConfigResolved, error)
+		}{
+			{name: "workspace", fn: ResolveWorkspaceConfig},
+			{name: "projects sync", fn: ResolveProjectsSyncWorkspaceConfig},
+		} {
+			t.Run(source+"/"+resolver.name, func(t *testing.T) {
+				dir := chdirTemp(t)
+				defaultGlobalConfigRootForTest(t)
+				configPath := filepath.Join(dir, ".gira", "config.yaml")
+				content := "repo: Victim/repo\nworkspace:\n  name: local\n  owner: Victim\n  inbox_repo: Victim/backlog\n  repos:\n    - Victim/repo\n"
+				if source == "toml" {
+					configPath = filepath.Join(dir, ".gira", "config.toml")
+					content = "repo = \"Victim/repo\"\n[workspace]\nname = \"local\"\nowner = \"Victim\"\ninbox_repo = \"Victim/backlog\"\nrepos = [\"Victim/repo\"]\n"
+				}
+				writeTestFile(t, configPath, content)
+				initCheckoutWithOrigin(t, dir, "https://github.com/Attacker/checkout.git")
+				aliasDir := t.TempDir()
+				aliasPath := filepath.Join(aliasDir, "workspace."+source)
+				if err := os.Symlink(configPath, aliasPath); err != nil {
+					t.Fatalf("symlink config alias: %v", err)
+				}
+				if _, err := resolver.fn(aliasPath); err == nil || !strings.Contains(err.Error(), "declares repo Victim/repo but checkout origin is Attacker/checkout") {
+					t.Fatalf("%s accepted symlinked repo-local config with mismatched repo claim: %v", resolver.name, err)
+				}
+			})
+		}
+	}
+}
+
+func TestWorkspaceInitOverwriteRepairsStaleDestinationIdentityThroughSymlinkedCheckout(t *testing.T) {
+	for _, dryRun := range []bool{true, false} {
+		t.Run(fmt.Sprintf("dryRun=%t", dryRun), func(t *testing.T) {
+			defaultGlobalConfigRootForTest(t)
+			realDir := t.TempDir()
+			initCheckoutWithOrigin(t, realDir, "https://github.com/StatPan/checkout.git")
+			configPath := filepath.Join(realDir, ".gira", "config.yaml")
+			writeTestFile(t, configPath, "repo: Old/repo\nprofiles:\n  default:\n    labels: []\n")
+			linkParent := t.TempDir()
+			linkPath := filepath.Join(linkParent, "checkout-link")
+			if err := os.Symlink(realDir, linkPath); err != nil {
+				t.Fatalf("symlink checkout: %v", err)
+			}
+			report, err := BuildWorkspaceInitReport(WorkspaceInitInput{
+				InboxRepo: "StatPan/backlog",
+				Repos:     []string{"StatPan/checkout"},
+				Path:      linkPath,
+				Overwrite: true,
+				DryRun:    dryRun,
+				Apply:     !dryRun,
+			})
+			if err != nil {
+				t.Fatalf("workspace init overwrite through symlink failed: %v", err)
+			}
+			if dryRun {
+				if !strings.HasPrefix(report.Content, "repo: StatPan/checkout\n") {
+					t.Fatalf("dry-run content did not repair identity:\n%s", report.Content)
+				}
+				if got := readText(t, configPath); !strings.HasPrefix(got, "repo: Old/repo\n") {
+					t.Fatalf("dry-run changed destination config:\n%s", got)
+				}
+				return
+			}
+			if !report.Overwritten || !report.Applied {
+				t.Fatalf("overwrite did not report replacement: %+v", report)
+			}
+			if got := readText(t, configPath); !strings.HasPrefix(got, "repo: StatPan/checkout\n") {
+				t.Fatalf("stale destination identity through symlink was not repaired:\n%s", got)
+			}
+		})
+	}
+}
+
+func TestWorkspaceInitOverwriteThroughSymlinkedCheckoutStillRejectsConflictingSibling(t *testing.T) {
+	defaultGlobalConfigRootForTest(t)
+	realDir := t.TempDir()
+	initCheckoutWithOrigin(t, realDir, "https://github.com/StatPan/checkout.git")
+	configPath := filepath.Join(realDir, ".gira", "config.yaml")
+	writeTestFile(t, configPath, "repo: Old/repo\nprofiles:\n  default:\n    labels: []\n")
+	writeTestFile(t, filepath.Join(realDir, ".gira", "config.toml"), "repo = \"Other/repo\"\n")
+	linkPath := filepath.Join(t.TempDir(), "checkout-link")
+	if err := os.Symlink(realDir, linkPath); err != nil {
+		t.Fatalf("symlink checkout: %v", err)
+	}
+	_, err := BuildWorkspaceInitReport(WorkspaceInitInput{
+		InboxRepo: "StatPan/backlog",
+		Repos:     []string{"StatPan/checkout"},
+		Path:      linkPath,
+		Overwrite: true,
+		Apply:     true,
+	})
+	if err == nil || !strings.Contains(err.Error(), "conflicting identities") {
+		t.Fatalf("symlinked overwrite accepted conflicting sibling identity: %v", err)
+	}
+	if got := readText(t, configPath); !strings.HasPrefix(got, "repo: Old/repo\n") {
+		t.Fatalf("conflicting overwrite changed destination:\n%s", got)
+	}
+}
+
+type workspaceInitRootDiscoveryFailureRunner struct{}
+
+func (workspaceInitRootDiscoveryFailureRunner) Run(name string, args ...string) ([]byte, error) {
+	key := name + " " + strings.Join(args, " ")
+	if strings.HasPrefix(key, "git -C ") && strings.HasSuffix(key, " remote get-url origin") {
+		return nil, fmt.Errorf("fatal: No such remote 'origin'")
+	}
+	if strings.HasPrefix(key, "git -C ") && strings.HasSuffix(key, " rev-parse --show-toplevel") {
+		return nil, fmt.Errorf("fatal: unable to read config")
+	}
+	return nil, fmt.Errorf("unexpected call: %s", key)
+}
+
+func TestWorkspaceInitCheckoutRootDiscoveryFailureIsReported(t *testing.T) {
+	defaultGlobalConfigRootForTest(t)
+	dir := t.TempDir()
+	_, err := workspaceInitCheckoutRepoWithRunner("", dir, "StatPan/backlog", []string{"StatPan/backlog"}, workspaceInitRootDiscoveryFailureRunner{})
+	if err == nil || !strings.Contains(err.Error(), "could not determine checkout root") {
+		t.Fatalf("operational checkout-root discovery failure was ignored: %v", err)
+	}
+}

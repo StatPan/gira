@@ -359,13 +359,22 @@ func canonicalWorkspaceIdentityPath(path string) string {
 		return filepath.Clean(path)
 	}
 	clean := filepath.Clean(abs)
-	if evaluated, err := filepath.EvalSymlinks(clean); err == nil {
-		return filepath.Clean(evaluated)
+	missing := []string{}
+	current := clean
+	for {
+		if evaluated, err := filepath.EvalSymlinks(current); err == nil {
+			for i := len(missing) - 1; i >= 0; i-- {
+				evaluated = filepath.Join(evaluated, missing[i])
+			}
+			return filepath.Clean(evaluated)
+		}
+		parent := filepath.Dir(current)
+		if parent == current {
+			return clean
+		}
+		missing = append(missing, filepath.Base(current))
+		current = parent
 	}
-	if parent, err := filepath.EvalSymlinks(filepath.Dir(clean)); err == nil {
-		return filepath.Join(parent, filepath.Base(clean))
-	}
-	return clean
 }
 
 func resolveWorkspaceConfigFile(path string, source string) (WorkspaceConfigResolved, error) {

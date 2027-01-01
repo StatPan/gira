@@ -2117,3 +2117,78 @@ func TestOpenWorkPRApplyRejectsPostCreateRecordedWorkBranchChange(t *testing.T) 
 		})
 	}
 }
+
+func TestPrepareWorkPRBranchPushPreservesAppliedDetailsWhenTrackingRefUpdateFails(t *testing.T) {
+	repo := ParseRepoRefMust("StatPan/gira")
+	runner := &workRunner{
+		outputs: map[string][]byte{
+			"git branch --show-current":                                []byte("issue-126-work-command\n"),
+			"git remote get-url origin":                                []byte("https://github.com/StatPan/gira.git\n"),
+			"git remote get-url --push --all origin":                   []byte("https://github.com/StatPan/gira.git\n"),
+			"git rev-parse --verify refs/heads/issue-126-work-command": []byte("abc123\n"),
+			"git push --no-follow-tags https://github.com/StatPan/gira.git abc123:refs/heads/issue-126-work-command": nil,
+		},
+		errs: map[string]error{
+			"git rev-parse --abbrev-ref --symbolic-full-name @{u}":             errors.New("fatal: no upstream configured"),
+			"git update-ref refs/remotes/origin/issue-126-work-command abc123": errors.New("update-ref failed"),
+		},
+	}
+	push, err := prepareWorkPRBranchPush(repo, devStartIssue{Number: 126, Title: "Work command"}, 126, "main", false, runner)
+	if err == nil || !strings.Contains(err.Error(), "reconcile remote-tracking ref") {
+		t.Fatalf("expected tracking ref update error, got %v", err)
+	}
+	if push.Status != "applied" || push.Branch != "issue-126-work-command" || push.Commit != "abc123" {
+		t.Fatalf("applied push details were lost after tracking ref update failure: %+v", push)
+	}
+}
+
+func TestPrepareWorkPRBranchPushReconcilesTrackingRefForRetryAfterPublication(t *testing.T) {
+	for _, existingUpstream := range []bool{false, true} {
+		t.Run(fmt.Sprintf("existingUpstream=%t", existingUpstream), func(t *testing.T) {
+			repo := ParseRepoRefMust("StatPan/gira")
+			local, remote := initRealPushTestRepositories(t)
+			t.Chdir(local)
+			ticketBranch := "issue-126-work-command"
+			if existingUpstream {
+				oldHead := gitTestOutput(t, local, "rev-parse", "HEAD")
+				if err := runGitCommand(local, "push", remote, "HEAD:refs/heads/"+ticketBranch); err != nil {
+					t.Fatalf("seed remote ticket branch: %v", err)
+				}
+				if err := runGitCommand(local, "config", "branch."+ticketBranch+".remote", "origin"); err != nil {
+					t.Fatalf("configure upstream remote: %v", err)
+				}
+				if err := runGitCommand(local, "config", "branch."+ticketBranch+".merge", "refs/heads/"+ticketBranch); err != nil {
+					t.Fatalf("configure upstream merge: %v", err)
+				}
+				if err := runGitCommand(local, "update-ref", "refs/remotes/origin/"+ticketBranch, oldHead); err != nil {
+					t.Fatalf("seed local tracking ref: %v", err)
+				}
+				writeTestFile(t, filepath.Join(local, "advance.txt"), "advance\n")
+				if err := runGitCommand(local, "add", "advance.txt"); err != nil {
+					t.Fatalf("git add advance: %v", err)
+				}
+				if err := runGitCommand(local, "commit", "-m", "advance ticket branch"); err != nil {
+					t.Fatalf("git commit advance: %v", err)
+				}
+			}
+			runner := spoofGitHubOriginRunner{CommandRunner: ExecCommandRunner{}}
+			first, err := prepareWorkPRBranchPush(repo, devStartIssue{Number: 126, Title: "Work command"}, 126, "main", false, runner)
+			if err != nil || first.Status != "applied" {
+				t.Fatalf("first publication failed: push=%+v err=%v", first, err)
+			}
+			localHead := gitTestOutput(t, local, "rev-parse", "refs/heads/"+ticketBranch)
+			trackingHead := gitTestOutput(t, local, "rev-parse", "refs/remotes/origin/"+ticketBranch)
+			if trackingHead != localHead || first.Commit != localHead {
+				t.Fatalf("tracking ref %q != published head %q (result commit %q)", trackingHead, localHead, first.Commit)
+			}
+			remoteHead := gitTestOutput(t, "", "--git-dir", remote, "rev-parse", "refs/heads/"+ticketBranch)
+			if remoteHead != localHead {
+				t.Fatalf("remote head %q != local head %q", remoteHead, localHead)
+			}
+			second, err := prepareWorkPRBranchPush(repo, devStartIssue{Number: 126, Title: "Work command"}, 126, "main", false, runner)
+			if err != nil || second.Status != "skipped" || second.Commit != localHead {
+				t.Fatalf("retry after publication was not recognized as current: push=%+v err=%v", second, err)
+			}
+		})
+	}
+}

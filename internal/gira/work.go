@@ -2278,6 +2278,9 @@ func prepareWorkPRBranchPush(repo RepoRef, issue devStartIssue, issueNumber int,
 	if pushedHead != localHead {
 		return published, fmt.Errorf("local branch %s changed during publication; inspect commits and retry", currentBranch)
 	}
+	if _, err := runner.Run("git", "update-ref", "refs/remotes/"+remote+"/"+currentBranch, localHead); err != nil {
+		return published, fmt.Errorf("reconcile remote-tracking ref after ticket branch publication: %w", err)
+	}
 	if _, err := runner.Run("git", "config", "branch."+currentBranch+".remote", remote); err != nil {
 		return published, fmt.Errorf("configure upstream remote after ticket branch publication: %w", err)
 	}

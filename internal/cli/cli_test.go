@@ -1283,6 +1283,7 @@ func stubWorkspaceInitRepos(t *testing.T) {
 }
 
 func TestWorkspaceInitProjectFlagsJSON(t *testing.T) {
+	t.Chdir(t.TempDir())
 	stubWorkspaceInitRepos(t)
 	var stdout, stderr bytes.Buffer
 	code := Run([]string{

@@ -420,6 +420,8 @@ func repoContextPathMatchBase(registeredPath string, workPath string) (string, b
 	if !ok {
 		return "", false
 	}
+	base = canonicalWorkspaceIdentityPath(base)
+	workPath = canonicalWorkspaceIdentityPath(workPath)
 	if samePath(base, workPath) {
 		return base, true
 	}

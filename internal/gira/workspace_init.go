@@ -158,6 +158,11 @@ func BuildWorkspaceInitReport(input WorkspaceInitInput) (WorkspaceInitReport, er
 			return WorkspaceInitReport{}, err
 		}
 	}
+	if scope == "repo" {
+		if err := workspaceInitValidateDestinationOwner(configPath, input.Path); err != nil {
+			return WorkspaceInitReport{}, err
+		}
+	}
 	report := WorkspaceInitReport{
 		Command:    "workspace init",
 		Scope:      scope,
@@ -260,6 +265,43 @@ func normalizeWorkspaceInitScope(value string) (string, error) {
 	default:
 		return "", fmt.Errorf("--scope must be repo or global")
 	}
+}
+
+func workspaceInitValidateDestinationOwner(configPath string, inputPath string) error {
+	canonicalInput := canonicalWorkspaceIdentityPath(inputPath)
+	canonicalDestination := canonicalWorkspaceIdentityPath(configPath)
+	probe, err := nearestExistingCheckoutPath(canonicalInput)
+	if err != nil {
+		return err
+	}
+	checkoutRoot := ""
+	if strings.TrimSpace(probe) != "" {
+		if out, err := (ExecCommandRunner{}).Run("git", "-C", probe, "rev-parse", "--show-toplevel"); err == nil {
+			if top := strings.TrimRight(string(out), "\r\n"); top != "" {
+				checkoutRoot = canonicalWorkspaceIdentityPath(top)
+			}
+		} else if !isGitOriginAbsentError(err, probe) {
+			return fmt.Errorf("workspace init could not determine destination checkout root: %w", err)
+		}
+	}
+	if checkoutRoot != "" {
+		if !workspaceInitPathWithinRoot(canonicalDestination, checkoutRoot) {
+			return fmt.Errorf("workspace init destination %q resolves to %q outside checkout %q; refusing to write another checkout's config", configPath, canonicalDestination, checkoutRoot)
+		}
+		return nil
+	}
+	if !workspaceInitPathWithinRoot(canonicalDestination, canonicalInput) {
+		return fmt.Errorf("workspace init destination %q resolves outside configured path %q; refusing to follow a cross-checkout symlink", configPath, canonicalInput)
+	}
+	return nil
+}
+
+func workspaceInitPathWithinRoot(path string, root string) bool {
+	rel, err := filepath.Rel(filepath.Clean(root), filepath.Clean(path))
+	if err != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return false
+	}
+	return true
 }
 
 func workspaceInitCheckoutRepo(configRoot string, path string, inboxRepo string, repos []string, excludeConfigPaths ...string) (string, error) {

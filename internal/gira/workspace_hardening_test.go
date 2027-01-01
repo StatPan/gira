@@ -1179,3 +1179,97 @@ func TestWorkspaceInitCheckoutRootDiscoveryFailureIsReported(t *testing.T) {
 		t.Fatalf("operational checkout-root discovery failure was ignored: %v", err)
 	}
 }
+
+func TestWorkspaceInitRejectsCrossCheckoutDestinationSymlinkBeforeWrite(t *testing.T) {
+	for _, dryRun := range []bool{true, false} {
+		t.Run(fmt.Sprintf("dryRun=%t", dryRun), func(t *testing.T) {
+			defaultGlobalConfigRootForTest(t)
+			dirA := t.TempDir()
+			dirB := t.TempDir()
+			initCheckoutWithOrigin(t, dirA, "https://github.com/StatPan/a.git")
+			initCheckoutWithOrigin(t, dirB, "https://github.com/StatPan/b.git")
+			targetB := filepath.Join(dirB, ".gira", "config.yaml")
+			originalB := "repo: StatPan/b\nprofiles:\n  default:\n    labels: []\n"
+			writeTestFile(t, targetB, originalB)
+			destinationA := filepath.Join(dirA, ".gira", "config.yaml")
+			writeTestFile(t, filepath.Join(dirA, ".gira", "placeholder"), "x\n")
+			if err := os.Remove(destinationA); err != nil && !os.IsNotExist(err) {
+				t.Fatalf("remove placeholder config: %v", err)
+			}
+			if err := os.Symlink(targetB, destinationA); err != nil {
+				t.Fatalf("symlink cross-checkout destination: %v", err)
+			}
+			_, err := BuildWorkspaceInitReport(WorkspaceInitInput{
+				InboxRepo: "StatPan/backlog",
+				Repos:     []string{"StatPan/a"},
+				Path:      dirA,
+				Overwrite: true,
+				DryRun:    dryRun,
+				Apply:     !dryRun,
+			})
+			if err == nil || !strings.Contains(err.Error(), "outside checkout") {
+				t.Fatalf("cross-checkout destination symlink was accepted: %v", err)
+			}
+			if got := readText(t, targetB); got != originalB {
+				t.Fatalf("cross-checkout destination bytes changed:\n%s", got)
+			}
+		})
+	}
+}
+
+func TestWorkspaceInitRegisteredPathSymlinkAliasConflictsSymmetrically(t *testing.T) {
+	for _, inputUsesRealPath := range []bool{false, true} {
+		t.Run(fmt.Sprintf("realInputPath=%t", inputUsesRealPath), func(t *testing.T) {
+			defaultGlobalConfigRootForTest(t)
+			realDir := t.TempDir()
+			initCheckoutWithOrigin(t, realDir, "https://github.com/StatPan/real.git")
+			linkPath := filepath.Join(t.TempDir(), "checkout-link")
+			if err := os.Symlink(realDir, linkPath); err != nil {
+				t.Fatalf("symlink checkout: %v", err)
+			}
+			root, err := DefaultGlobalConfigRoot()
+			if err != nil {
+				t.Fatalf("resolve global config root: %v", err)
+			}
+			writeTestFile(t, filepath.Join(root, "repos", "Origin", "conflict.yaml"), fmt.Sprintf("repo: Origin/conflict\npath: %s\n", filepath.ToSlash(linkPath)))
+			inputPath := linkPath
+			if inputUsesRealPath {
+				inputPath = realDir
+			}
+			_, err = BuildWorkspaceInitReport(WorkspaceInitInput{
+				InboxRepo: "StatPan/backlog",
+				Repos:     []string{"StatPan/real"},
+				Path:      inputPath,
+				DryRun:    true,
+			})
+			if err == nil || !strings.Contains(err.Error(), "conflicting identities") {
+				t.Fatalf("registered symlink alias conflict was not symmetric: %v", err)
+			}
+		})
+	}
+}
+
+func TestWorkspaceInitRegisteredPathSymlinkAliasRetainsDuplicateDetection(t *testing.T) {
+	defaultGlobalConfigRootForTest(t)
+	realDir := t.TempDir()
+	initCheckoutWithOrigin(t, realDir, "https://github.com/StatPan/real.git")
+	linkPath := filepath.Join(t.TempDir(), "checkout-link")
+	if err := os.Symlink(realDir, linkPath); err != nil {
+		t.Fatalf("symlink checkout: %v", err)
+	}
+	root, err := DefaultGlobalConfigRoot()
+	if err != nil {
+		t.Fatalf("resolve global config root: %v", err)
+	}
+	writeTestFile(t, filepath.Join(root, "repos", "Origin", "one.yaml"), fmt.Sprintf("repo: Origin/one\npath: %s\n", filepath.ToSlash(linkPath)))
+	writeTestFile(t, filepath.Join(root, "repos", "Origin", "two.yaml"), fmt.Sprintf("repo: Origin/two\npath: %s\n", filepath.ToSlash(realDir)))
+	_, err = BuildWorkspaceInitReport(WorkspaceInitInput{
+		InboxRepo: "StatPan/backlog",
+		Repos:     []string{"StatPan/real"},
+		Path:      realDir,
+		DryRun:    true,
+	})
+	if err == nil || !strings.Contains(err.Error(), "global repo paths match multiple repos") {
+		t.Fatalf("duplicate canonical registered paths were not detected: %v", err)
+	}
+}

@@ -54,6 +54,9 @@ func (r *workRunner) Run(name string, args ...string) ([]byte, error) {
 		}
 		return out, nil
 	}
+	if strings.HasPrefix(key, "git update-ref refs/remotes/origin/") {
+		return nil, nil
+	}
 	if out, err, handled := finishReviewPolicyFixtureResponse(key); handled {
 		return out, err
 	}

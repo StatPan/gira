@@ -120,7 +120,11 @@ func BuildReviewReceiptReport(input ReviewReceiptInput, status *DevPRStatusResul
 	if !strings.EqualFold(strings.TrimSpace(manifest.Role), "reviewer") {
 		return ReviewReceiptReport{}, fmt.Errorf("run %q role is %q; a reviewer run is required", runID, manifest.Role)
 	}
-	if !strings.EqualFold(strings.TrimSpace(manifest.Status), "completed") {
+	runStatus := strings.ToLower(strings.TrimSpace(manifest.Status))
+	if runStatus == RunStatusNotReviewed {
+		return ReviewReceiptReport{}, fmt.Errorf("run %q status is %q; no tool execution was recorded, so the review was not performed and cannot produce a receipt; start a new reviewer run", runID, manifest.Status)
+	}
+	if runStatus != "completed" {
 		return ReviewReceiptReport{}, fmt.Errorf("run %q status is %q; a completed reviewer run is required", runID, manifest.Status)
 	}
 	if manifest.PullRequest <= 0 || !isFullCommitSHA(manifest.HeadSHA) || !isFullCommitSHA(manifest.BaseSHA) || trimASCIIWhitespace(manifest.BaseRef) == "" {

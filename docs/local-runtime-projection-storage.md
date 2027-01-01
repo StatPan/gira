@@ -313,7 +313,15 @@ and completion refuse a result pathname whose identity or persisted digest
 differs, so replacement regular files or same-inode rewrites cannot be
 consumed. Refresh checks executor liveness before inspecting the result, keeps
 partial nonempty output in running state while the process lives, and records
-the final digest and a missing result identity only after exit. The launcher
+the final digest and a missing result identity only after exit. For reviewer
+runs, refresh and external completion also inspect an existing `events.jsonl`
+and mark the run `not_reviewed` instead of `completed` when it contains no tool
+execution item; already completed reviewer manifests are downgraded on the
+next refresh, and receipt generation refuses `not_reviewed` runs. A missing
+event log does not trigger this downgrade because external completion has no
+local tool trace to inspect. The run status next step directs the operator to
+start a new reviewer run, without changing the recorded verdict or retrying
+automatically. The launcher
 records a platform process-instance identity with the running PID, and liveness
 checks compare that identity so a zombie process (including one under an init
 that does not reap) or a reused PID is treated as exited instead of blocking

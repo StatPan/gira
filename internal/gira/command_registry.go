@@ -1774,7 +1774,7 @@ func CoreCommandSpecs() []CommandSpec {
 		},
 		{
 			Path:    []string{"run", "complete"},
-			Summary: "Store an externally executed run result and mark the run completed.",
+			Summary: "Store an externally executed run result and mark the run completed or not reviewed.",
 			Usage:   "gira run complete --id RUN_ID --result-file PATH|- [--ticket N] [--repo OWNER/REPO] [--state-root PATH] --dry-run|--apply [--json]",
 			Flags: []FlagSpec{
 				{Name: "--id", Summary: "Local run id to complete."},

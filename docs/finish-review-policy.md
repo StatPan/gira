@@ -286,6 +286,17 @@ ambiguous or untrusted linked-PR binding is refused. It requires
 `--implementer-id` and `--implementer-run-ref` so the implementer execution is
 inspectable and distinct from the reviewer run rather than inferred.
 
+A reviewer run whose event log exists but records no tool execution item is
+marked `not_reviewed` rather than `completed`, including when an existing
+completed manifest is refreshed. Text messages, reasoning items, and todo-list
+updates do not count as tool execution. `gira run receipt` refuses a
+`not_reviewed` run without reading provider state or posting a receipt, and
+`gira run complete` preserves the result while refusing to overwrite a
+`not_reviewed` run. A reviewer run without an event log keeps its current
+external-completion behavior because there is no local evidence of zero tool
+activity. The status change is observational: Gira does not alter the verdict,
+retry automatically, or promote the run.
+
 The result may contain a fenced JSON document, a whole-document JSON object, or a
 key-value verdict. Conflicting verdicts are rejected. `--verdict` may confirm a
 verdict when the result has none, but it cannot contradict the reviewer result.

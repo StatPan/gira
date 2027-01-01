@@ -326,7 +326,12 @@ the physical run directory handle and its launch-time identity, locks and
 reloads through that same anchored directory, and opens the prompt, event log,
 stderr log, and published manifest through that pinned handle. Run paths and
 executor command arguments are rebound to the physical directory so symlink
-retargeting cannot redirect result output, and manifest publication revalidates
+retargeting cannot redirect result output. Where the platform exposes
+`/proc/self/fd`, the launcher also creates the ordinary executor's result file
+exclusively through that pinned directory handle and passes the inherited result
+descriptor path to the executor, so renaming the physical run directory and
+installing a replacement cannot redirect result writes; platforms without
+descriptor paths retain the rebound pathname. Manifest publication revalidates
 the bound path and identity before rename; a binding mismatch aborts before the
 executor starts or the manifest is published. After publication the launcher
 starts a detached internal exit watcher bound to the physical manifest path,

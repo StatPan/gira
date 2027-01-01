@@ -9,6 +9,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/StatPan/gira/pkg/runbinding"
 )
 
 func directoryEntryNames(t *testing.T, dir string) []string {
@@ -157,7 +159,11 @@ func TestRunExitWatcherUsesRecordedManifestPathForSymlinkedRunsDirectory(t *test
 	}
 	bound := binding.BindManifest(manifest)
 	_ = binding.Close()
-	prefix := physicalRuns + string(os.PathSeparator)
+	expectedPhysicalRuns, err := runbinding.ResolveTargetPath(physicalRuns)
+	if err != nil {
+		t.Fatal(err)
+	}
+	prefix := expectedPhysicalRuns + string(os.PathSeparator)
 	if !strings.HasPrefix(bound.ManifestPath, prefix) || !strings.HasPrefix(bound.ResultPath, prefix) {
 		t.Fatalf("bound manifest did not move to the physical run directory: manifest=%q result=%q", bound.ManifestPath, bound.ResultPath)
 	}

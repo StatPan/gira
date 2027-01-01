@@ -204,10 +204,13 @@ Fixed:
 - Local runs started with `--exec` now bind the physical run-directory handle
   and identity before taking the transition lock and executor startup, lock and
   reload through that anchor, rebind run paths and executor result arguments to
-  the physical directory, and open prompt/log files and publish the running
-  manifest through the pinned handle with pre-start, pre-rename path and
-  identity revalidation; binding mismatches abort before startup or
-  publication. They then start a detached exit watcher bound to the physical
+  the physical directory, and open prompt/log/result handles and publish the
+  running manifest through the pinned handle with pre-start, pre-rename path
+  and identity revalidation; binding mismatches abort before startup or
+  publication. Where `/proc/self/fd` is available, ordinary executors receive
+  the inherited result-file descriptor path instead of a replaceable pathname,
+  so renaming and replacing the physical run directory cannot redirect result
+  writes. They then start a detached exit watcher bound to the physical
   manifest path, run-directory identity, run ID, repository, ticket, PID, and
   process identity resolved at launch. The watcher refreshes and persists the
   exact manifest after the executor process exits, so completed runs and

@@ -252,6 +252,65 @@ func ResolveRunExecutorExecutable(name string) (string, error) {
 	return resolved, nil
 }
 
+const ordinaryResultFD = 3
+
+// prepareOrdinaryRunExecutor reserves the result file through the pinned launch
+// directory handle and passes its descriptor path to the executor when the
+// platform supports it. The executor therefore keeps writing to the original
+// directory inode even if the physical directory path is renamed and replaced,
+// while platforms without descriptor paths retain the rebound pathname.
+func prepareOrdinaryRunExecutor(manifest RunManifest, command []string) (*PreparedExecutor, error) {
+	plain := &PreparedExecutor{Executable: command[0], Args: append([]string(nil), command[1:]...)}
+	anchor := manifest.launchAnchor
+	if anchor == nil || anchor.dir == nil || !verifiedExecutorBindingSupported() {
+		return plain, nil
+	}
+	expected := filepath.Join(anchor.physicalDir, "result.md")
+	if manifest.ResultPath != expected {
+		return nil, fmt.Errorf("run result path %q does not match %q", manifest.ResultPath, expected)
+	}
+	referencesResult := false
+	for _, arg := range command {
+		if arg == manifest.ResultPath {
+			referencesResult = true
+			break
+		}
+	}
+	if !referencesResult {
+		return plain, nil
+	}
+	if err := anchor.verify(); err != nil {
+		return nil, fmt.Errorf("verify run launch directory for result binding: %w", err)
+	}
+	resultFile, err := anchor.dir.createExclusive("result.md")
+	if err != nil {
+		return nil, fmt.Errorf("create anchored run result: %w", err)
+	}
+	resultInfo, err := resultFile.Stat()
+	if err != nil {
+		_ = resultFile.Close()
+		return nil, fmt.Errorf("inspect anchored run result: %w", err)
+	}
+	resultPath := fmt.Sprintf("/proc/self/fd/%d", ordinaryResultFD)
+	args := make([]string, len(command)-1)
+	for i, arg := range command[1:] {
+		if arg == manifest.ResultPath {
+			args[i] = resultPath
+		} else {
+			args[i] = arg
+		}
+	}
+	return &PreparedExecutor{
+		Executable:  command[0],
+		Args:        args,
+		ExtraFiles:  []*os.File{resultFile},
+		parentFiles: []*os.File{resultFile},
+		resultInfo:  resultInfo,
+		dir:         anchor.dir,
+		keepResult:  resultFile,
+	}, nil
+}
+
 // PrepareRunExecutor prepares an executor launch. For a verified run it
 // creates the result reservation exclusively, starts a small supervisor
 // process that keeps the result descriptor open while launching the resolved
@@ -261,7 +320,7 @@ func PrepareRunExecutor(manifest RunManifest, command []string) (*PreparedExecut
 		return nil, fmt.Errorf("run command is empty")
 	}
 	if manifest.storage == nil {
-		return &PreparedExecutor{Executable: command[0], Args: append([]string(nil), command[1:]...)}, nil
+		return prepareOrdinaryRunExecutor(manifest, command)
 	}
 	if manifest.storage.dir == nil {
 		return nil, fmt.Errorf("verified run storage is closed")

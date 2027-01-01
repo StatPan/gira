@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/StatPan/gira/internal/gira"
+	"github.com/StatPan/gira/pkg/runbinding"
 )
 
 func TestStartRunProcessUpdatesManifestAfterExitWithoutStatusCommand(t *testing.T) {
@@ -112,7 +113,11 @@ exit 0
 				t.Fatalf("watched manifest missing completion metadata: %+v", persisted)
 			}
 			if tc.symlinkRuns {
-				prefix := physicalRuns + string(os.PathSeparator)
+				expectedPhysicalRuns, err := runbinding.ResolveTargetPath(physicalRuns)
+				if err != nil {
+					t.Fatal(err)
+				}
+				prefix := expectedPhysicalRuns + string(os.PathSeparator)
 				if !strings.HasPrefix(persisted.ManifestPath, prefix) || !strings.HasPrefix(persisted.ResultPath, prefix) {
 					t.Fatalf("symlinked run paths were not rebound to the physical launch directory: manifest=%q result=%q", persisted.ManifestPath, persisted.ResultPath)
 				}
@@ -127,5 +132,101 @@ exit 0
 				}
 			}
 		})
+	}
+}
+
+func TestStartRunProcessPinsOrdinaryResultAgainstRunDirectoryReplacement(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("test uses a shell fake codex executable")
+	}
+	if !gira.VerifiedExecutorSupported() {
+		t.Skip("ordinary result descriptor binding requires /proc fd path support")
+	}
+	if gira.RunProcessIdentity(os.Getpid()) == "" {
+		t.Skip("process identity capture is not available on this platform")
+	}
+	fakeBin := t.TempDir()
+	trigger := filepath.Join(t.TempDir(), "trigger")
+	done := filepath.Join(t.TempDir(), "done")
+	script := `#!/bin/sh
+out=""
+prev=""
+for arg in "$@"; do
+  if [ "$prev" = "-o" ]; then out="$arg"; fi
+  prev="$arg"
+done
+while [ ! -f "$GIRA_TEST_TRIGGER" ]; do sleep 0.02; done
+printf 'bound result\n' > "$out"
+printf 'done\n' > "$GIRA_TEST_DONE"
+exit 0
+`
+	if err := os.WriteFile(filepath.Join(fakeBin, "codex"), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", fakeBin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	t.Setenv("GIRA_TEST_TRIGGER", trigger)
+	t.Setenv("GIRA_TEST_DONE", done)
+	t.Cleanup(func() {
+		_ = os.WriteFile(trigger, []byte("release\n"), 0o600)
+	})
+	stateRoot := t.TempDir()
+	start, err := gira.BuildRunStartReport(gira.RunStartInput{
+		Repo:      gira.RepoRef{Owner: "StatPan", Name: "gira"},
+		Ticket:    1082,
+		Role:      "",
+		RunID:     "watch-pinned-result",
+		StateRoot: stateRoot,
+		WorkDir:   t.TempDir(),
+		Apply:     true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	manifest := start.Manifest
+	if err := os.WriteFile(manifest.PromptPath, []byte("{}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var published gira.RunManifest
+	_, err = startRunProcessImpl(manifest, func(pid int, started gira.RunManifest) error {
+		started.Status = "running"
+		started.PID = pid
+		started.ResultSealRequired = gira.HasVerifiedRunStorage(started)
+		started.FillStoredResultIdentity()
+		published = started
+		return gira.WriteRunManifest(started)
+	}, io.Discard)
+	if err != nil {
+		t.Fatalf("startRunProcessImpl returned error: %v", err)
+	}
+	physicalRunDir := filepath.Dir(published.ManifestPath)
+	movedRunDir := physicalRunDir + "-moved"
+	if err := os.Rename(physicalRunDir, movedRunDir); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(physicalRunDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(trigger, []byte("release\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(4 * time.Second)
+	for {
+		if data, readErr := os.ReadFile(done); readErr == nil && string(data) == "done\n" {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("ordinary executor did not finish after release")
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if _, err := os.Stat(filepath.Join(physicalRunDir, "result.md")); !os.IsNotExist(err) {
+		t.Fatalf("replacement run directory received executor result: stat err=%v", err)
+	}
+	result, err := os.ReadFile(filepath.Join(movedRunDir, "result.md"))
+	if err != nil {
+		t.Fatalf("original run directory did not receive executor result: %v", err)
+	}
+	if string(result) != "bound result\n" {
+		t.Fatalf("original run directory result = %q, want pinned executor result", result)
 	}
 }

@@ -5304,6 +5304,7 @@ func startRunProcessImpl(manifest gira.RunManifest, publish runProcessPublisher,
 		return 0, err
 	}
 	if err := manifest.VerifyRunLaunchBinding(); err != nil {
+		releaseRunProcessTree(cmd)
 		if abortErr := launch.Abort(); abortErr != nil {
 			return 0, fmt.Errorf("%v; release verified result: %w", err, abortErr)
 		}

@@ -468,3 +468,37 @@ func TestImplicitWorkspaceResolutionRejectsConflictingTOMLRepoClaim(t *testing.T
 		t.Fatalf("implicit projects sync accepted conflicting TOML repo claim: %v", err)
 	}
 }
+
+func TestImplicitWorkspaceResolversRejectRootClaimMismatchFromCheckoutSubdirectory(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		fileName string
+		content  string
+	}{
+		{name: "yaml", fileName: "config.yaml", content: "repo: Claim/repo\n"},
+		{name: "toml", fileName: "config.toml", content: "repo = \"Claim/repo\"\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			checkout := t.TempDir()
+			subdir := filepath.Join(checkout, "nested")
+			if err := os.MkdirAll(subdir, 0o755); err != nil {
+				t.Fatalf("mkdir subdir: %v", err)
+			}
+			root := defaultGlobalConfigRootForTest(t)
+			writeTestFile(t, filepath.Join(root, "config.yaml"), "default_workspace: other\n")
+			writeTestFile(t, filepath.Join(root, "workspaces", "other.yaml"), "workspace:\n  name: other\n  owner: Origin\n  inbox_repo: Origin/backlog\n  repos:\n    - Origin/repo\n")
+			writeTestFile(t, filepath.Join(root, "workspaces", "registered.yaml"), "workspace:\n  name: registered\n  owner: Origin\n  inbox_repo: Origin/backlog\n  repos:\n    - Origin/repo\n")
+			writeTestFile(t, filepath.Join(root, "repos", "Origin", "repo.yaml"), fmt.Sprintf("repo: Origin/repo\npath: %s\nworkspace:\n  name: registered\n", filepath.ToSlash(checkout)))
+			writeTestFile(t, filepath.Join(checkout, ".gira", tc.fileName), tc.content)
+			initCheckoutWithOrigin(t, checkout, "https://github.com/Origin/repo.git")
+			t.Chdir(subdir)
+
+			if _, err := ResolveWorkspaceConfig(""); err == nil || !strings.Contains(err.Error(), "declares repo Claim/repo but checkout origin is Origin/repo") {
+				t.Fatalf("ResolveWorkspaceConfig from subdir accepted root %s claim mismatch: %v", tc.name, err)
+			}
+			if _, err := ResolveProjectsSyncWorkspaceConfig(""); err == nil || !strings.Contains(err.Error(), "declares repo Claim/repo but checkout origin is Origin/repo") {
+				t.Fatalf("ResolveProjectsSyncWorkspaceConfig from subdir accepted root %s claim mismatch: %v", tc.name, err)
+			}
+		})
+	}
+}

@@ -458,3 +458,101 @@ func TestOpenWorkPRApplyRejectsChangedAllowedBaseEqualToCurrentBranchOrMissingRe
 		})
 	}
 }
+
+func TestOpenWorkPRApplyPrePushRevalidatesTicketStateAndBaseGuard(t *testing.T) {
+	t.Run("closed ticket before push", func(t *testing.T) {
+		t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+		t.Chdir(t.TempDir())
+		repo := ParseRepoRefMust("StatPan/gira")
+		issueCall := "gh api repos/StatPan/gira/issues/126"
+		prCall := "gh pr list --repo StatPan/gira --state all --search repo:StatPan/gira is:pr 126 --json number,title,body,state,url,author,reviewDecision,isDraft,mergeStateStatus,statusCheckRollup,headRefName,baseRefName,headRefOid,baseRefOid --limit 20"
+		openIssue := []byte(`{"number":126,"title":"Work command","state":"open","labels":[{"name":"status:in-progress"}]}`)
+		closedIssue := []byte(`{"number":126,"title":"Work command","state":"closed","labels":[{"name":"status:done"}]}`)
+		runner := &workRunner{
+			outputs: map[string][]byte{
+				"gh api repos/StatPan/gira/issues/126/timeline --paginate":                                              []byte(`[]`),
+				"gh api repos/StatPan/gira/pulls -X GET -f state=all -f sort=updated -f direction=desc -f per_page=100": []byte(`[]`),
+				prCall: []byte(`[]`),
+			},
+			queues: map[string][][]byte{issueCall: {openIssue, closedIssue}},
+		}
+		_, err := OpenWorkPR(repo, 126, false, false, runner)
+		if err == nil || !strings.Contains(err.Error(), "terminal_state_mismatch") {
+			t.Fatalf("expected terminal_state_mismatch after close, got %v", err)
+		}
+		for _, call := range runner.calls {
+			if strings.HasPrefix(call, "git push ") || strings.HasPrefix(call, "gh pr create ") {
+				t.Fatalf("closed ticket must not push or create PR: %v", runner.calls)
+			}
+		}
+	})
+
+	t.Run("workflow transition invalidated before push", func(t *testing.T) {
+		t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+		chdirDeclaredWorkflow(t, `  statuses:
+    - { name: ready, category: to_do }
+    - { name: doing, label: "status:doing", category: in_progress }
+    - { name: in-review, category: in_progress }
+    - { name: done, category: done }
+  transitions:
+    - { name: start, from: ready, to: doing }
+    - { name: review, from: doing, to: in-review }
+    - { name: finish, from: in-review, to: done }
+  finish_target: done
+`)
+		repo := ParseRepoRefMust("StatPan/gira")
+		issueCall := "gh api repos/StatPan/gira/issues/126"
+		prCall := "gh pr list --repo StatPan/gira --state all --search repo:StatPan/gira is:pr 126 --json number,title,body,state,url,author,reviewDecision,isDraft,mergeStateStatus,statusCheckRollup,headRefName,baseRefName,headRefOid,baseRefOid --limit 20"
+		doingIssue := []byte(`{"number":126,"title":"Work command","state":"open","labels":[{"name":"status:doing"}]}`)
+		doneIssue := []byte(`{"number":126,"title":"Work command","state":"open","labels":[{"name":"status:done"}]}`)
+		runner := &workRunner{
+			outputs: map[string][]byte{
+				"gh api repos/StatPan/gira/issues/126/timeline --paginate":                                              []byte(`[]`),
+				"gh api repos/StatPan/gira/pulls -X GET -f state=all -f sort=updated -f direction=desc -f per_page=100": []byte(`[]`),
+				prCall: []byte(`[]`),
+			},
+			queues: map[string][][]byte{issueCall: {doingIssue, doneIssue}},
+		}
+		_, err := OpenWorkPR(repo, 126, false, false, runner)
+		if err == nil || !strings.Contains(err.Error(), "missing_transition") {
+			t.Fatalf("expected missing_transition after fresh label change, got %v", err)
+		}
+		for _, call := range runner.calls {
+			if strings.HasPrefix(call, "git push ") || strings.HasPrefix(call, "gh pr create ") {
+				t.Fatalf("invalidated workflow transition must not push or create PR: %v", runner.calls)
+			}
+		}
+	})
+}
+
+func TestOpenWorkPRApplyRejectsChangedAllowedBaseThatIsOriginalWorkBranch(t *testing.T) {
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	root := t.TempDir()
+	writeTestFile(t, filepath.Join(root, ".gira", "config.yaml"), "repo: StatPan/gira\nbranch_policy:\n  mode: custom\n  default_base: main\n  targets:\n    default: main\n    develop: develop\nprofiles:\n  default:\n    labels: []\n")
+	t.Chdir(root)
+	repo := ParseRepoRefMust("StatPan/gira")
+	initialBody := RenderTicketLifecycleBlock(TicketLifecycleState{BaseBranch: "main", BaseSource: "branch_policy.default", BranchPolicyMode: BranchPolicyModeCustom, Target: "default"})
+	changedBody := RenderTicketLifecycleBlock(TicketLifecycleState{BaseBranch: "develop", BaseSource: "branch_policy.develop", BranchPolicyMode: BranchPolicyModeCustom, Target: "develop"})
+	issueCall := "gh api repos/StatPan/gira/issues/126"
+	prCall := "gh pr list --repo StatPan/gira --state all --search repo:StatPan/gira is:pr 126 --json number,title,body,state,url,author,reviewDecision,isDraft,mergeStateStatus,statusCheckRollup,headRefName,baseRefName,headRefOid,baseRefOid --limit 20"
+	initialIssue := []byte(`{"number":126,"title":"Work command","state":"open","body":` + strconv.Quote(initialBody) + `,"labels":[{"name":"status:in-progress"}]}`)
+	changedIssue := []byte(`{"number":126,"title":"Work command","state":"open","body":` + strconv.Quote(changedBody) + `,"labels":[{"name":"status:in-progress"}]}`)
+	runner := &workRunner{
+		outputs: map[string][]byte{
+			"git branch --show-current": []byte("main\n"),
+		},
+		queues: map[string][][]byte{
+			issueCall: {initialIssue, changedIssue},
+			prCall:    {[]byte(`[]`)},
+		},
+	}
+	_, err := OpenWorkPR(repo, 126, false, false, runner)
+	if err == nil || !strings.Contains(err.Error(), "refusing to create ticket PR from resolved base branch main") {
+		t.Fatalf("expected original work branch refusal, got %v", err)
+	}
+	for _, call := range runner.calls {
+		if strings.HasPrefix(call, "git push ") || strings.HasPrefix(call, "gh pr create ") {
+			t.Fatalf("changed base must not push original base branch or create PR: %v", runner.calls)
+		}
+	}
+}

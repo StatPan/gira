@@ -460,9 +460,23 @@ func validateRepoLocalConfigRepo(path string) error {
 }
 
 func validateRepoLocalConfigClaims() error {
-	for _, path := range []string{DefaultInitConfigPath("."), filepath.Join(".gira", "config.toml")} {
-		if err := validateRepoLocalConfigRepo(path); err != nil {
-			return err
+	bases := []string{"."}
+	if output, err := (ExecCommandRunner{}).Run("git", "rev-parse", "--show-toplevel"); err == nil {
+		if root := strings.TrimSpace(string(output)); root != "" && root != "." {
+			bases = append(bases, root)
+		}
+	}
+	seen := map[string]struct{}{}
+	for _, base := range bases {
+		for _, path := range []string{DefaultInitConfigPath(base), filepath.Join(base, ".gira", "config.toml")} {
+			clean := filepath.Clean(path)
+			if _, ok := seen[clean]; ok {
+				continue
+			}
+			seen[clean] = struct{}{}
+			if err := validateRepoLocalConfigRepo(clean); err != nil {
+				return err
+			}
 		}
 	}
 	return nil

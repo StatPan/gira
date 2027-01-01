@@ -1246,6 +1246,16 @@ func OpenWorkPRWithOptions(repo RepoRef, issueNumber int, options WorkPROptions,
 	if err != nil {
 		return result, err
 	}
+	if _, terminalErr := classifyWorkPRProviderPair(prePushIssue, prStatus); terminalErr != nil {
+		result.Blockers = appendUniqueStrings(result.Blockers, workPRTerminalBlocker(terminalErr))
+		return result, terminalErr
+	}
+	if gate.declared {
+		if _, err := gate.move(workPRTransitionName(draft), prePushIssue.Labels); err != nil {
+			result.Blockers = appendUniqueStrings(result.Blockers, workflowBlockerCode(err))
+			return result, err
+		}
+	}
 	prePushBase, err := resolveTicketPRBase(repo, prePushIssue, runner)
 	if err != nil {
 		return result, err
@@ -1259,8 +1269,8 @@ func OpenWorkPRWithOptions(repo RepoRef, issueNumber int, options WorkPROptions,
 		if currentBranch == "" {
 			return result, fmt.Errorf("cannot create PR from detached HEAD; checkout the ticket branch, then run `gira ticket pr --apply`")
 		}
-		if currentBranch == strings.TrimSpace(prePushBase.BaseBranch) {
-			return result, fmt.Errorf("refusing to create ticket PR from resolved base branch %s; choose a work branch before opening the PR", prePushBase.BaseBranch)
+		if currentBranch == strings.TrimSpace(base.BaseBranch) || currentBranch == strings.TrimSpace(prePushBase.BaseBranch) {
+			return result, fmt.Errorf("refusing to create ticket PR from resolved base branch %s; choose a work branch before opening the PR", currentBranch)
 		}
 		if err := validateRemoteBranchExists("origin", prePushBase.BaseBranch, runner); err != nil {
 			return result, err

@@ -405,6 +405,28 @@ func cleanupVerifiedResultDescriptors(resultFile, dirFile *os.File, exitCode int
 	return cleanupErr
 }
 
+func cleanupHeldResultDescriptor(resultFile, dirFile *os.File) error {
+	var cleanupErr error
+	if resultFile != nil && dirFile != nil {
+		info, statErr := resultFile.Stat()
+		if statErr != nil {
+			cleanupErr = fmt.Errorf("inspect held result descriptor: %w", statErr)
+		} else if info.Size() == 0 {
+			dir := &anchoredDir{file: dirFile}
+			cleanupErr = dir.removeIfMatches("result.md", info)
+			_ = dir.close()
+			dirFile = nil
+		}
+	}
+	if dirFile != nil {
+		_ = dirFile.Close()
+	}
+	if resultFile != nil {
+		_ = resultFile.Close()
+	}
+	return cleanupErr
+}
+
 func writeVerifiedResultSeal(dir *anchoredDir, resultFile *os.File, resultInfo os.FileInfo, exitCode int) error {
 	entry, err := dir.openRead("result.md")
 	if err != nil {

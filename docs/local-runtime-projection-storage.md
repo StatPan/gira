@@ -329,30 +329,40 @@ executor command arguments are rebound to the physical directory so symlink
 retargeting cannot redirect result output. Where descriptor path support is
 available, the launcher reserves the ordinary executor's result file
 exclusively through that pinned directory handle, records its identity in the
-manifest, and launches the executor through the supervisor that keeps the
-result descriptor open for the executor lifetime, so wrapper processes that
-drop inherited descriptors cannot break result delivery. Renaming the physical
-run directory and installing a replacement cannot redirect result writes;
-empty reservations are removed after no-output exits so external completion
-remains available, while replacement result entries fail the recorded identity
-check instead of being finalized. Platforms without descriptor paths retain the
-rebound pathname. Manifest publication revalidates
+manifest, and launches the executor through a supervisor that keeps the result
+descriptor open for the executor lifetime without writing a verified result
+seal, preserving ordinary completion classification while wrapper processes
+that drop inherited descriptors cannot break result delivery. The supervisor
+reports the actual executor PID and process identity in its startup
+acknowledgement, and that executor PID is published and watched instead of the
+supervisor PID so termination and process-tree behavior stay on the executor.
+Renaming the physical run directory and installing a replacement cannot
+redirect result writes; empty reservations are removed by the supervisor or,
+after an abrupt termination, by the watcher under the run lock only when the
+entry still matches the reserved identity and zero size, so external
+completion remains available, while replacement result entries fail the
+recorded identity check instead of being finalized. Platforms without
+descriptor paths retain the rebound pathname. Manifest publication revalidates
 the bound path and identity before rename; a binding mismatch aborts before the
 executor starts or the manifest is published. After publication the launcher
 starts a detached internal exit watcher bound to the physical manifest path,
-run-directory identity, run ID, repository, ticket, PID, and process-instance
-identity. When that executor exits, the watcher refreshes and persists the
+run-directory identity, run ID, repository, ticket, executor PID, process-instance
+identity, and launch-time reserved result identity. When that executor exits,
+the watcher refreshes and persists the
 exact manifest without requiring a later status, receipt, or finish command, so
 completed and zero-tool reviewer runs leave `running` promptly and runs
 directories symlinked at launch still resolve to the bound physical directory;
 existing lazy refresh remains available. The watcher writes only while the
 directory identity and freshly reloaded run binding still match the launch
-binding and the run remains running, so it leaves already completed, externally
-completed, replaced, or rebound runs untouched; immediately before the manifest
-rename it revalidates the bound path and identity, rejects a manifest whose
-recorded manifest or result destination no longer resolves to the bound run
-directory, rejects a result entry that no longer matches the reserved identity,
-and rejects a manifest whose bytes changed during refresh. An
+binding, including the launch-time reserved result identity, and the run remains
+running, so it leaves already completed, externally completed, replaced, or
+rebound runs untouched; immediately before the manifest rename it revalidates
+the bound path and identity, rejects a manifest whose recorded manifest or
+result destination no longer resolves to the bound run directory, rejects a
+manifest whose result identity was dropped or changed, rejects a manifest whose
+bytes changed during refresh, and for terminal status revalidates result
+presence, identity, exit state, and content digest so a replacement or deletion
+between inspection and publication is refused. An
 indeterminate process probe is treated as still running so transient inspection
 failures cannot finalize a live executor,
 while a Darwin zero-length process lookup reported as EIO counts as exited only

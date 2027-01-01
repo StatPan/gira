@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -217,15 +218,35 @@ const (
 )
 
 type PreparedExecutor struct {
-	Executable  string
-	Args        []string
-	InitialDir  string
-	ExtraFiles  []*os.File
-	ackRead     *os.File
-	parentFiles []*os.File
-	resultInfo  os.FileInfo
-	dir         *anchoredDir
-	keepResult  *os.File
+	Executable       string
+	Args             []string
+	InitialDir       string
+	ExtraFiles       []*os.File
+	ackRead          *os.File
+	parentFiles      []*os.File
+	resultInfo       os.FileInfo
+	dir              *anchoredDir
+	keepResult       *os.File
+	executorPID      int
+	executorIdentity string
+}
+
+// ExecutorPID returns the launched executor process id reported by the
+// supervisor, or zero for a direct unsandboxed launch without a supervisor.
+func (p *PreparedExecutor) ExecutorPID() int {
+	if p == nil {
+		return 0
+	}
+	return p.executorPID
+}
+
+// ExecutorIdentity returns the process-instance identity captured by the
+// supervisor for the launched executor.
+func (p *PreparedExecutor) ExecutorIdentity() string {
+	if p == nil {
+		return ""
+	}
+	return p.executorIdentity
 }
 
 // ResolveRunExecutorExecutable resolves an executor command name through
@@ -336,7 +357,15 @@ func PrepareRunExecutor(manifest RunManifest, command []string) (*PreparedExecut
 			return nil, fmt.Errorf("run workdir %q no longer matches the verified directory", manifest.WorkDir)
 		}
 	}
-	resolvedExecutable, err := ResolveRunExecutorExecutable(command[0])
+	executableToResolve := command[0]
+	if !verifiedStorage && !filepath.IsAbs(executableToResolve) && strings.ContainsAny(executableToResolve, `/\`) && strings.TrimSpace(manifest.WorkDir) != "" {
+		baseDir := manifest.WorkDir
+		if absoluteBase, absErr := filepath.Abs(baseDir); absErr == nil {
+			baseDir = absoluteBase
+		}
+		executableToResolve = filepath.Join(baseDir, executableToResolve)
+	}
+	resolvedExecutable, err := ResolveRunExecutorExecutable(executableToResolve)
 	if err != nil {
 		return nil, err
 	}
@@ -415,6 +444,9 @@ func PrepareRunExecutor(manifest RunManifest, command []string) (*PreparedExecut
 		}
 	}
 	supervisorArgs := []string{"__verified-run-supervisor"}
+	if !verifiedStorage {
+		supervisorArgs = append(supervisorArgs, "--hold-result-only")
+	}
 	if hasWorkDir {
 		supervisorArgs = append(supervisorArgs, "--workdir-fd=6", "--workdir-check="+manifest.WorkDir)
 	}
@@ -503,6 +535,21 @@ func (p *PreparedExecutor) WaitStarted() error {
 	if message == "OK" {
 		return nil
 	}
+	if strings.HasPrefix(message, "OK ") {
+		fields := strings.Fields(strings.TrimSpace(message))
+		if len(fields) < 2 || len(fields) > 3 {
+			return fmt.Errorf("executor launch acknowledgement %q", message)
+		}
+		pid, parseErr := strconv.Atoi(fields[1])
+		if parseErr != nil || pid <= 0 {
+			return fmt.Errorf("executor launch acknowledgement %q", message)
+		}
+		if len(fields) == 3 {
+			p.executorIdentity = fields[2]
+		}
+		p.executorPID = pid
+		return nil
+	}
 	if strings.HasPrefix(message, "ERR:") {
 		return fmt.Errorf("start executor: %s", strings.TrimPrefix(message, "ERR:"))
 	}
@@ -525,6 +572,14 @@ func RunVerifiedExecutorSupervisor(args []string) int {
 		_, _ = fmt.Fprintf(ack, "ERR:%v", err)
 		_ = ack.Close()
 		return 1
+	}
+	holdResultOnly := false
+	if args[0] == "--hold-result-only" {
+		holdResultOnly = true
+		args = args[1:]
+		if len(args) == 0 {
+			return reportFailure(fmt.Errorf("missing executor command"))
+		}
 	}
 	hasWorkDir := false
 	workDirCheck := ""
@@ -585,7 +640,8 @@ func RunVerifiedExecutorSupervisor(args []string) int {
 	if err := cmd.Start(); err != nil {
 		return reportFailure(err)
 	}
-	if _, err := io.WriteString(ack, "OK"); err != nil {
+	executorIdentity := RunProcessIdentity(cmd.Process.Pid)
+	if _, err := fmt.Fprintf(ack, "OK %d %s", cmd.Process.Pid, executorIdentity); err != nil {
 		_ = cmd.Process.Kill()
 		_ = cmd.Wait()
 		_ = ack.Close()
@@ -594,7 +650,14 @@ func RunVerifiedExecutorSupervisor(args []string) int {
 	_ = ack.Close()
 	waitErr := cmd.Wait()
 	exitCode := supervisorResultExitCode(waitErr)
-	if err := cleanupVerifiedResultDescriptors(
+	if holdResultOnly {
+		if err := cleanupHeldResultDescriptor(
+			os.NewFile(3, "gira-held-result"),
+			os.NewFile(5, "gira-run-dir"),
+		); err != nil {
+			_, _ = fmt.Fprintf(os.Stderr, "gira held result cleanup: %v\n", err)
+		}
+	} else if err := cleanupVerifiedResultDescriptors(
 		os.NewFile(3, "gira-verified-result"),
 		os.NewFile(5, "gira-verified-run-dir"),
 		exitCode,

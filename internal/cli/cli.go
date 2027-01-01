@@ -5348,6 +5348,14 @@ func startRunProcessImpl(manifest gira.RunManifest, publish runProcessPublisher,
 		return 0, err
 	}
 	pid := cmd.Process.Pid
+	if executorPID := launch.ExecutorPID(); executorPID > 0 {
+		pid = executorPID
+		if identity := launch.ExecutorIdentity(); identity != "" {
+			manifest.PIDIdentity = identity
+		} else {
+			manifest.PIDIdentity = gira.RunProcessIdentity(pid)
+		}
+	}
 	if err := publish(pid, manifest); err != nil {
 		killRunProcessTree(cmd)
 		_ = cmd.Wait()
@@ -5377,6 +5385,9 @@ func startRunExitWatcherImpl(binding gira.RunExitWatcherBinding, manifest gira.R
 	if strings.TrimSpace(manifest.PIDIdentity) == "" {
 		return fmt.Errorf("run exit watcher requires the launched process identity")
 	}
+	if gira.VerifiedExecutorSupported() && strings.TrimSpace(manifest.ResultIdentity) == "" {
+		return fmt.Errorf("run exit watcher requires the launched result identity")
+	}
 	executable, err := os.Executable()
 	if err != nil {
 		return fmt.Errorf("resolve Gira executable: %w", err)
@@ -5391,6 +5402,7 @@ func startRunExitWatcherImpl(binding gira.RunExitWatcherBinding, manifest gira.R
 		"--ticket", strconv.Itoa(binding.Ticket),
 		"--pid", strconv.Itoa(pid),
 		"--pid-identity", manifest.PIDIdentity,
+		"--result-identity", manifest.ResultIdentity,
 		"--poll-interval", time.Second.String(),
 	)
 	if err := detachRunExitWatcher(watcher); err != nil {

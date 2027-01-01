@@ -34,14 +34,15 @@ func exitWatchInput(t *testing.T, manifest RunManifest, pid int, identity string
 	}
 	defer func() { _ = binding.Close() }()
 	return runExitWatchInput{
-		ManifestPath: binding.ManifestPath,
-		DirectoryID:  binding.DirectoryID,
-		RunID:        binding.RunID,
-		Repo:         binding.Repo,
-		Ticket:       binding.Ticket,
-		PID:          pid,
-		PIDIdentity:  identity,
-		PollInterval: interval,
+		ManifestPath:   binding.ManifestPath,
+		DirectoryID:    binding.DirectoryID,
+		RunID:          binding.RunID,
+		Repo:           binding.Repo,
+		Ticket:         binding.Ticket,
+		PID:            pid,
+		PIDIdentity:    identity,
+		ResultIdentity: manifest.ResultIdentity,
+		PollInterval:   interval,
 	}
 }
 
@@ -744,6 +745,164 @@ func TestRunExitWatcherRejectsReplacedReservedOrdinaryResult(t *testing.T) {
 	}
 }
 
+func TestRunExitWatcherRejectsResultChangeBeforeTerminalManifestWrite(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		mutate func(t *testing.T, resultPath string) error
+	}{
+		{
+			name: "replace",
+			mutate: func(t *testing.T, resultPath string) error {
+				if err := os.Remove(resultPath); err != nil {
+					return err
+				}
+				return os.WriteFile(resultPath, []byte("replacement\n"), 0o600)
+			},
+		},
+		{
+			name: "delete",
+			mutate: func(t *testing.T, resultPath string) error {
+				return os.Remove(resultPath)
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			stateRoot := t.TempDir()
+			start, err := BuildRunStartReport(RunStartInput{
+				Repo:      RepoRef{Owner: "StatPan", Name: "gira"},
+				Ticket:    1082,
+				RunID:     "watch-result-race-" + tc.name,
+				StateRoot: stateRoot,
+				WorkDir:   t.TempDir(),
+				Apply:     true,
+				Exec:      true,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			manifest := start.Manifest
+			manifest.PID = 999999
+			manifest.PIDIdentity = "test-identity"
+			writeRunTestFile(t, manifest.ResultPath, "done\n")
+			guard, err := os.Open(manifest.ResultPath)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer guard.Close()
+			info, err := guard.Stat()
+			if err != nil {
+				t.Fatal(err)
+			}
+			manifest.ResultIdentity = fileSystemIdentity(guard, info)
+			if manifest.ResultIdentity == "" {
+				t.Fatal("result identity is unavailable")
+			}
+			encoded, err := json.MarshalIndent(manifest, "", "  ")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(manifest.ManifestPath, append(encoded, '\n'), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			input := exitWatchInput(t, manifest, manifest.PID, manifest.PIDIdentity, 10*time.Millisecond)
+			originalHook := afterRunResultInspect
+			defer func() { afterRunResultInspect = originalHook }()
+			var hookErr error
+			afterRunResultInspect = func() {
+				afterRunResultInspect = originalHook
+				hookErr = tc.mutate(t, manifest.ResultPath)
+			}
+			err = waitForRunExit(input)
+			afterRunResultInspect = originalHook
+			if hookErr != nil {
+				t.Fatalf("mutate result after inspection: %v", hookErr)
+			}
+			if err == nil || !strings.Contains(err.Error(), "before manifest write") {
+				t.Fatalf("waitForRunExit result race error = %v, want pre-write validation refusal", err)
+			}
+			data, readErr := os.ReadFile(manifest.ManifestPath)
+			if readErr != nil {
+				t.Fatal(readErr)
+			}
+			var persisted RunManifest
+			if unmarshalErr := json.Unmarshal(data, &persisted); unmarshalErr != nil {
+				t.Fatal(unmarshalErr)
+			}
+			if persisted.Status != "running" || persisted.FinishedAt != "" || persisted.ResultSHA256 != "" {
+				t.Fatalf("watcher published terminal state after result changed: %+v", persisted)
+			}
+		})
+	}
+}
+
+func TestRunExitWatcherRejectsChangedResultIdentityBinding(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		mutate func(*string)
+	}{
+		{name: "dropped", mutate: func(identity *string) { *identity = "" }},
+		{name: "changed", mutate: func(identity *string) { *identity = "replacement-identity" }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			stateRoot := t.TempDir()
+			start, err := BuildRunStartReport(RunStartInput{
+				Repo:      RepoRef{Owner: "StatPan", Name: "gira"},
+				Ticket:    1082,
+				RunID:     "watch-result-binding-" + tc.name,
+				StateRoot: stateRoot,
+				WorkDir:   t.TempDir(),
+				Apply:     true,
+				Exec:      true,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			manifest := start.Manifest
+			manifest.PID = 999999
+			manifest.PIDIdentity = "test-identity"
+			writeRunTestFile(t, manifest.ResultPath, "done\n")
+			file, err := os.Open(manifest.ResultPath)
+			if err != nil {
+				t.Fatal(err)
+			}
+			info, err := file.Stat()
+			if err != nil {
+				_ = file.Close()
+				t.Fatal(err)
+			}
+			manifest.ResultIdentity = fileSystemIdentity(file, info)
+			_ = file.Close()
+			if manifest.ResultIdentity == "" {
+				t.Fatal("result identity is unavailable")
+			}
+			input := exitWatchInput(t, manifest, manifest.PID, manifest.PIDIdentity, 10*time.Millisecond)
+			changed := manifest
+			tc.mutate(&changed.ResultIdentity)
+			encoded, err := json.MarshalIndent(changed, "", "  ")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(manifest.ManifestPath, append(encoded, '\n'), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if err := waitForRunExit(input); err == nil || !strings.Contains(err.Error(), "run manifest result binding changed after launch") {
+				t.Fatalf("waitForRunExit changed result identity error = %v, want result binding refusal", err)
+			}
+			data, err := os.ReadFile(manifest.ManifestPath)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var persisted RunManifest
+			if err := json.Unmarshal(data, &persisted); err != nil {
+				t.Fatal(err)
+			}
+			if persisted.Status != "running" || persisted.ResultIdentity != changed.ResultIdentity || persisted.ResultSHA256 != "" {
+				t.Fatalf("watcher accepted changed result identity binding: %+v", persisted)
+			}
+		})
+	}
+}
+
 func TestBindManifestDoesNotMutateSourceCommand(t *testing.T) {
 	stateRoot := t.TempDir()
 	physicalRuns := filepath.Join(t.TempDir(), "reviews")
@@ -920,6 +1079,7 @@ func TestRunExitWatcherCommandRejectsMissingInputs(t *testing.T) {
 		"--ticket", "1082",
 		"--pid", "999999",
 		"--pid-identity", "test-process-identity",
+		"--result-identity", "test-result-identity",
 		"--poll-interval", "1ms",
 	}
 	without := func(flagName string) []string {
@@ -944,6 +1104,9 @@ func TestRunExitWatcherCommandRejectsMissingInputs(t *testing.T) {
 		without("--ticket"),
 		without("--pid-identity"),
 	}
+	if VerifiedExecutorSupported() {
+		cases = append(cases, without("--result-identity"))
+	}
 	for _, args := range cases {
 		if code := RunExitWatcher(args); code != 2 {
 			t.Fatalf("RunExitWatcher(%v) = %d, want 2", args, code)
@@ -958,6 +1121,7 @@ func TestRunExitWatcherCommandRejectsMissingInputs(t *testing.T) {
 		"--ticket", "1082",
 		"--pid", "999999",
 		"--pid-identity", "test-process-identity",
+		"--result-identity", "test-result-identity",
 		"--poll-interval", "1ms",
 	}); code != 1 {
 		t.Fatalf("RunExitWatcher missing run = %d, want 1", code)

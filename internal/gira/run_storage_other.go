@@ -423,6 +423,16 @@ func cleanupVerifiedResultDescriptors(resultFile, dirFile *os.File, _ int) error
 	return nil
 }
 
+func cleanupHeldResultDescriptor(resultFile, dirFile *os.File) error {
+	if dirFile != nil {
+		_ = dirFile.Close()
+	}
+	if resultFile != nil {
+		_ = resultFile.Close()
+	}
+	return nil
+}
+
 func (d *anchoredDir) resultEntryState(name string) (bool, bool, error) {
 	file, err := d.openRead(name)
 	if err != nil {

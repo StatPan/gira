@@ -3,9 +3,11 @@ package gira
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -15,14 +17,15 @@ import (
 )
 
 type runExitWatchInput struct {
-	ManifestPath string
-	DirectoryID  string
-	RunID        string
-	Repo         string
-	Ticket       int
-	PID          int
-	PIDIdentity  string
-	PollInterval time.Duration
+	ManifestPath   string
+	DirectoryID    string
+	RunID          string
+	Repo           string
+	Ticket         int
+	PID            int
+	PIDIdentity    string
+	ResultIdentity string
+	PollInterval   time.Duration
 }
 
 // RunExitWatcherBinding captures the launch-time run directory handle and
@@ -305,21 +308,26 @@ func RunExitWatcher(args []string) int {
 	ticket := fs.Int("ticket", 0, "run ticket number")
 	pid := fs.Int("pid", 0, "launched executor process id")
 	identity := fs.String("pid-identity", "", "launched executor process identity")
+	resultIdentity := fs.String("result-identity", "", "launch-time reserved result identity")
 	pollInterval := fs.Duration("poll-interval", time.Second, "process liveness poll interval")
 	if err := fs.Parse(args); err != nil || fs.NArg() > 0 {
 		return 2
 	}
 	input := runExitWatchInput{
-		ManifestPath: strings.TrimSpace(*manifestPath),
-		DirectoryID:  strings.TrimSpace(*dirIdentity),
-		RunID:        strings.TrimSpace(*runID),
-		Repo:         strings.TrimSpace(*repo),
-		Ticket:       *ticket,
-		PID:          *pid,
-		PIDIdentity:  strings.TrimSpace(*identity),
-		PollInterval: *pollInterval,
+		ManifestPath:   strings.TrimSpace(*manifestPath),
+		DirectoryID:    strings.TrimSpace(*dirIdentity),
+		RunID:          strings.TrimSpace(*runID),
+		Repo:           strings.TrimSpace(*repo),
+		Ticket:         *ticket,
+		PID:            *pid,
+		PIDIdentity:    strings.TrimSpace(*identity),
+		ResultIdentity: strings.TrimSpace(*resultIdentity),
+		PollInterval:   *pollInterval,
 	}
 	if input.ManifestPath == "" || input.DirectoryID == "" || input.RunID == "" || input.Repo == "" || input.Ticket <= 0 || input.PID <= 0 || input.PIDIdentity == "" || input.PollInterval <= 0 {
+		return 2
+	}
+	if input.ResultIdentity == "" && VerifiedExecutorSupported() {
 		return 2
 	}
 	if err := waitForRunExit(input); err != nil {
@@ -349,6 +357,7 @@ func waitForRunExit(input runExitWatchInput) error {
 			input.Ticket,
 			input.PID,
 			input.PIDIdentity,
+			input.ResultIdentity,
 			time.Now().UTC(),
 		)
 		if err != nil {
@@ -413,19 +422,93 @@ func manifestPathsMatchRunDir(manifestPath, resultPath, physicalRunDir string) b
 	return true
 }
 
+func verifyTerminalResultForPublish(runDir *anchoredDir, manifest RunManifest) error {
+	status := strings.ToLower(strings.TrimSpace(manifest.Status))
+	if status == "running" {
+		return nil
+	}
+	exists, hasContent, digest, identity, exitCode, err := inspectRunResultInDir(manifest, runDir, manifest.ResultSealRequired, true)
+	if err != nil {
+		return fmt.Errorf("revalidate run result before manifest write: %w", err)
+	}
+	switch status {
+	case "completed", RunStatusNotReviewed:
+		if !exists || !hasContent {
+			return fmt.Errorf("run result disappeared before manifest write")
+		}
+		if exitCode != 0 {
+			return fmt.Errorf("run result exit code changed before manifest write")
+		}
+		if manifest.ResultSHA256 == "" || digest != manifest.ResultSHA256 {
+			return fmt.Errorf("run result content changed before manifest write")
+		}
+		if manifest.ResultIdentity != "" && identity != manifest.ResultIdentity {
+			return fmt.Errorf("run result identity changed before manifest write")
+		}
+	case "exited":
+		if exists && hasContent && exitCode == 0 {
+			return fmt.Errorf("run result became completable before manifest write")
+		}
+	}
+	return nil
+}
+
+func reconcileEmptyOrdinaryReservation(runDir *anchoredDir, manifest RunManifest) error {
+	if manifest.ResultSealRequired || manifest.ResultIdentity == "" {
+		return nil
+	}
+	file, err := runDir.openRead("result.md")
+	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) || os.IsNotExist(err) {
+			return nil
+		}
+		return fmt.Errorf("inspect empty result reservation: %w", err)
+	}
+	info, statErr := file.Stat()
+	if statErr != nil {
+		_ = file.Close()
+		return fmt.Errorf("inspect empty result reservation entry: %w", statErr)
+	}
+	identity := fileSystemIdentity(file, info)
+	_ = file.Close()
+	if info.Size() != 0 {
+		return fmt.Errorf("run result changed before empty reservation cleanup")
+	}
+	if identity == "" || identity != manifest.ResultIdentity {
+		return fmt.Errorf("run result identity changed before empty reservation cleanup")
+	}
+	if err := runDir.removeIfMatches("result.md", info); err != nil {
+		return fmt.Errorf("remove empty result reservation: %w", err)
+	}
+	remaining, openErr := runDir.openRead("result.md")
+	if openErr != nil {
+		if errors.Is(openErr, fs.ErrNotExist) || os.IsNotExist(openErr) {
+			return nil
+		}
+		return fmt.Errorf("verify empty result reservation cleanup: %w", openErr)
+	}
+	remainingInfo, remainingStatErr := remaining.Stat()
+	_ = remaining.Close()
+	if remainingStatErr != nil {
+		return fmt.Errorf("verify empty result reservation cleanup entry: %w", remainingStatErr)
+	}
+	return fmt.Errorf("run result entry changed during empty reservation cleanup (size %d)", remainingInfo.Size())
+}
+
 // refreshExitedRunAtManifestPath refreshes the exact physical manifest bound
 // at launch. It only writes when the directory identity and freshly reloaded
 // run binding still match the launch-time binding and the run is still running
 // with the recorded process identity, so it cannot overwrite a completed run,
 // a replaced run directory, a changed task binding, or a different process
 // that reused the run id.
-func refreshExitedRunAtManifestPath(manifestPath, dirIdentity, runID, repo string, ticket, pid int, identity string, now time.Time) (RunManifest, bool, error) {
+func refreshExitedRunAtManifestPath(manifestPath, dirIdentity, runID, repo string, ticket, pid int, identity, expectedResultIdentity string, now time.Time) (RunManifest, bool, error) {
 	manifestPath = strings.TrimSpace(manifestPath)
 	if manifestPath == "" || !filepath.IsAbs(manifestPath) || filepath.Base(manifestPath) != "manifest.json" {
 		return RunManifest{}, false, fmt.Errorf("run manifest path must be an absolute path to manifest.json")
 	}
 	dirIdentity = strings.TrimSpace(dirIdentity)
 	repo = strings.TrimSpace(repo)
+	expectedResultIdentity = strings.TrimSpace(expectedResultIdentity)
 	if dirIdentity == "" || strings.TrimSpace(runID) == "" || repo == "" || ticket <= 0 || pid <= 0 || strings.TrimSpace(identity) == "" {
 		return RunManifest{}, false, fmt.Errorf("directory identity, run binding, process id, and process identity are required")
 	}
@@ -462,6 +545,9 @@ func refreshExitedRunAtManifestPath(manifestPath, dirIdentity, runID, repo strin
 	if !manifestPathsMatchRunDir(current.ManifestPath, current.ResultPath, runDirPath) {
 		return RunManifest{}, false, fmt.Errorf("run manifest binding changed after launch")
 	}
+	if strings.TrimSpace(current.ResultIdentity) != expectedResultIdentity {
+		return RunManifest{}, false, fmt.Errorf("run manifest result binding changed after launch")
+	}
 	current.ManifestPath = manifestPath
 	current.ResultPath = filepath.Join(runDirPath, "result.md")
 	if strings.ToLower(strings.TrimSpace(current.Status)) != "running" || current.PID != pid || current.PIDIdentity != identity {
@@ -477,8 +563,16 @@ func refreshExitedRunAtManifestPath(manifestPath, dirIdentity, runID, repo strin
 		updated.runDir = nil
 		return updated, true, nil
 	}
+	if strings.EqualFold(strings.TrimSpace(updated.Status), "exited") && !updated.ResultSealRequired {
+		if err := reconcileEmptyOrdinaryReservation(runDir, updated); err != nil {
+			updated.runDir = nil
+			return RunManifest{}, false, err
+		}
+	}
+	terminal := !strings.EqualFold(strings.TrimSpace(updated.Status), "running")
 	encoded, err := json.MarshalIndent(updated, "", "  ")
 	if err != nil {
+		updated.runDir = nil
 		return RunManifest{}, false, fmt.Errorf("encode run manifest: %w", err)
 	}
 	encoded = append(encoded, '\n')
@@ -496,8 +590,14 @@ func refreshExitedRunAtManifestPath(manifestPath, dirIdentity, runID, repo strin
 		if !bytes.Equal(latestData, manifestData) {
 			return fmt.Errorf("run manifest changed during watcher refresh")
 		}
+		if terminal {
+			if err := verifyTerminalResultForPublish(runDir, updated); err != nil {
+				return err
+			}
+		}
 		return nil
 	}); err != nil {
+		updated.runDir = nil
 		return RunManifest{}, false, fmt.Errorf("write run manifest: %w", err)
 	}
 	updated.runDir = nil

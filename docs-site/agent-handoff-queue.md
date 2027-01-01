@@ -32,7 +32,7 @@ Stop reasons are policy gates, not noise.
 | Stop reason family | Meaning | Usual next step |
 | --- | --- | --- |
 | `no_agent_ready_item` | No item is eligible for automatic handoff. | Inspect `queue list`. |
-| `workspace_partial_read_failure` | A workspace summary, inbox, or queue-detail read was incomplete, so automatic take is unsafe. | Retry `gira workspace status --refresh`. |
+| `workspace_partial_read_failure` | A workspace summary, inbox, or queue-detail read was incomplete, so automatic take is unsafe. | Retry `gira workspace status --refresh` (add `--queue-detail` when detail failed). |
 | `queue_not_handoff_safe` | The ticket is in review, finish, blocked, failed, or human-decision state. | Run the item's `next_safe_command`. |
 | `worker_handoff_not_ready` | `worker-handoff/v1` found weak or missing ticket context. | Refine or view the ticket. |
 | `readiness_needs_refinement`, `finding_*`, `next_refine_ticket` | Ticket readiness named concrete missing evidence. | Add scope, acceptance, doctor impact, or evidence expectations. |

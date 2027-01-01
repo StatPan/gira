@@ -2786,6 +2786,7 @@ func TestQueueTakeApplyStopsOnQueueDetailFailure(t *testing.T) {
 	for _, want := range []string{
 		`"workspace_partial_read_failure"`,
 		`"next_action": "inspect_workspace"`,
+		`--queue-detail`,
 		`"` + warning + `"`,
 		`"start_result": null`,
 	} {
@@ -2793,6 +2794,75 @@ func TestQueueTakeApplyStopsOnQueueDetailFailure(t *testing.T) {
 			t.Fatalf("detail partial workspace queue take JSON missing %q:\n%s", want, stdout.String())
 		}
 	}
+}
+
+func TestQueueTakeApplyReportsPartialReadBeforeNoCandidate(t *testing.T) {
+	restoreWorkspace := newWorkspaceStatusReportWithOptions
+	restoreHandoff := newTicketHandoffReport
+	restoreStart := newWorkStartResultWithOptions
+	t.Cleanup(func() {
+		newWorkspaceStatusReportWithOptions = restoreWorkspace
+		newTicketHandoffReport = restoreHandoff
+		newWorkStartResultWithOptions = restoreStart
+	})
+	warning := "workspace queue detail unavailable for StatPan/app-a: ticket boom"
+	newWorkspaceStatusReportWithOptions = func(configPath string, options gira.WorkspaceStatusOptions) (gira.WorkspaceReport, error) {
+		workspace := gira.WorkspaceSummary{Name: "personal", Owner: "StatPan"}
+		return gira.WorkspaceReport{
+			Workspace:      workspace,
+			ConfigPath:     ".gira/config.yaml",
+			DetailFailures: []gira.WorkspaceDetailFailure{{Repo: "StatPan/app-a", Warning: warning}},
+			Warnings:       []string{warning},
+			Queues:         gira.BuildWorkspaceQueues(workspace, nil),
+		}, nil
+	}
+	newTicketHandoffReport = func(input gira.TicketHandoffInput) (gira.TicketHandoffReport, error) {
+		t.Fatalf("handoff builder should not be called without a selected candidate")
+		return gira.TicketHandoffReport{}, nil
+	}
+	newWorkStartResultWithOptions = func(repo gira.RepoRef, issue int, options gira.WorkStartOptions) (gira.WorkStartResult, error) {
+		t.Fatalf("ticket start builder must not be called after partial workspace read failure")
+		return gira.WorkStartResult{}, nil
+	}
+
+	var stdout, stderr bytes.Buffer
+	code := Run([]string{"queue", "take", "--apply", "--json"}, &stdout, &stderr)
+	if code != 1 {
+		t.Fatalf("exit code = %d, want 1; stderr: %s stdout: %s", code, stderr.String(), stdout.String())
+	}
+	for _, want := range []string{
+		`"workspace_partial_read_failure"`,
+		`"next_action": "inspect_workspace"`,
+		`--queue-detail`,
+		`"` + warning + `"`,
+		`"start_result": null`,
+	} {
+		if !strings.Contains(stdout.String(), want) {
+			t.Fatalf("no-candidate partial workspace take JSON missing %q:\n%s", want, stdout.String())
+		}
+	}
+	var report gira.QueueTakeReport
+	if err := json.Unmarshal(stdout.Bytes(), &report); err != nil {
+		t.Fatalf("decode no-candidate partial take JSON: %v", err)
+	}
+	if !containsExactString(report.StopReasons, "workspace_partial_read_failure") {
+		t.Fatalf("top-level stop reasons = %+v, want workspace_partial_read_failure", report.StopReasons)
+	}
+	if containsExactString(report.StopReasons, "no_agent_ready_item") || containsExactString(report.StopReasons, "no_queue_items") {
+		t.Fatalf("ordinary selection stop reasons must not precede partial read failure: %+v", report.StopReasons)
+	}
+	if report.NextAction != "inspect_workspace" {
+		t.Fatalf("next action = %q, want inspect_workspace", report.NextAction)
+	}
+}
+
+func containsExactString(values []string, want string) bool {
+	for _, value := range values {
+		if value == want {
+			return true
+		}
+	}
+	return false
 }
 
 func TestQueueNextTextSurfacesPartialWorkspaceWarnings(t *testing.T) {

@@ -69,7 +69,7 @@ Stop reasons are deliberate output, not errors to ignore.
 | Stop reason family | Meaning | Usual next step |
 | --- | --- | --- |
 | `no_agent_ready_item` | No item is eligible for automatic handoff. | Inspect `queue list`. |
-| `workspace_partial_read_failure` | A workspace summary, inbox, or queue-detail read was incomplete, so automatic take is unsafe. | Retry `gira workspace status --refresh` and inspect warnings. |
+| `workspace_partial_read_failure` | A workspace summary, inbox, or queue-detail read was incomplete, so automatic take is unsafe. | Retry `gira workspace status --refresh` (add `--queue-detail` when detail failed) and inspect warnings. |
 | `queue_not_handoff_safe` | The explicit ticket is in review, finish, blocked, failed, or human-decision state. | Run the item's `next_safe_command`. |
 | `queue_blocked`, `queue_failed_check`, `queue_review_needed`, `queue_finish_ready`, `queue_human_decision` | The item belongs to a non-start queue. | Review, fix checks, finish, or ask a human instead of starting work. |
 | `worker_handoff_not_ready` | The queue item looks ready, but `worker-handoff/v1` readiness found weak or missing ticket context. | Refine or view the ticket. |

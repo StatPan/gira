@@ -289,7 +289,7 @@ func fetchEpicChildren(repo RepoRef, epic epicRawIssue, runner CommandRunner) ([
 	if err != nil {
 		return nil, err
 	}
-	referenced := extractIssueRefs(epic.Body)
+	referenced := extractEpicBodyIssueRefs(repo, epic.Body)
 	childrenByKey := map[string]EpicChild{}
 	childKey := func(repoName string, number int) string {
 		return strings.ToLower(repoName) + "#" + strconv.Itoa(number)
@@ -516,6 +516,25 @@ func extractIssueRefs(body string) map[int]struct{} {
 	re := regexp.MustCompile(`#([1-9][0-9]*)`)
 	for _, match := range re.FindAllStringSubmatch(body, -1) {
 		n, _ := strconv.Atoi(match[1])
+		if n > 0 {
+			refs[n] = struct{}{}
+		}
+	}
+	return refs
+}
+
+func extractEpicBodyIssueRefs(repo RepoRef, body string) map[int]struct{} {
+	refs := map[int]struct{}{}
+	re := regexp.MustCompile(`(?:([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+))?#([1-9][0-9]*)`)
+	for _, match := range re.FindAllStringSubmatch(body, -1) {
+		owner, name := match[1], match[2]
+		if owner != "" || name != "" {
+			refRepo := RepoRef{Owner: owner, Name: name}
+			if !sameRepoRef(refRepo, repo) {
+				continue
+			}
+		}
+		n, _ := strconv.Atoi(match[3])
 		if n > 0 {
 			refs[n] = struct{}{}
 		}

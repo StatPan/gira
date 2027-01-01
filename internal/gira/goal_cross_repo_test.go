@@ -125,8 +125,8 @@ func TestGoalStatusReadsRepositoryFromAPIURLWhenHTMLURLIsAbsent(t *testing.T) {
 func TestEpicStatusPreservesNativeCrossRepositoryChildIdentity(t *testing.T) {
 	repo := RepoRef{Owner: "StatPan", Name: "gira"}
 	runner := &epicRunner{outputs: map[string][]byte{
-		"gh api repos/StatPan/gira/issues/100":                                                    []byte(`{"number":100,"title":"[Epic] Cross repo","state":"open","body":"","labels":[{"name":"type:epic"}],"milestone":null,"html_url":"https://github.com/StatPan/gira/issues/100"}`),
-		"gh api repos/StatPan/gira/issues --paginate --slurp -X GET -f state=all -f per_page=100": []byte(`[[{"number":100,"title":"[Epic] Cross repo","state":"open","body":"","labels":[{"name":"type:epic"}],"milestone":null,"html_url":"https://github.com/StatPan/gira/issues/100"},{"number":101,"title":"Parent repo lookalike","state":"open","labels":[{"name":"type:task"}],"milestone":null,"html_url":"https://github.com/StatPan/gira/issues/101"}]]`),
+		"gh api repos/StatPan/gira/issues/100":                                                    []byte(`{"number":100,"title":"[Epic] Cross repo","state":"open","body":"Tracks StatPan/backlog#101","labels":[{"name":"type:epic"}],"milestone":null,"html_url":"https://github.com/StatPan/gira/issues/100"}`),
+		"gh api repos/StatPan/gira/issues --paginate --slurp -X GET -f state=all -f per_page=100": []byte(`[[{"number":100,"title":"[Epic] Cross repo","state":"open","body":"Tracks StatPan/backlog#101","labels":[{"name":"type:epic"}],"milestone":null,"html_url":"https://github.com/StatPan/gira/issues/100"},{"number":101,"title":"Parent repo lookalike","state":"open","labels":[{"name":"type:task"}],"milestone":null,"html_url":"https://github.com/StatPan/gira/issues/101"}]]`),
 		"gh api repos/StatPan/gira/issues/100/sub_issues -X GET -H Accept: application/vnd.github+json -H X-GitHub-Api-Version: 2026-03-10 -f per_page=100": []byte(`[{"number":100,"title":"Cross repo child","state":"open","labels":[{"name":"type:task"}],"html_url":"https://github.com/StatPan/backlog/issues/100"},{"number":101,"title":"Cross repo child 101","state":"open","labels":[{"name":"type:task"}],"html_url":"https://github.com/StatPan/backlog/issues/101"}]`),
 	}}
 	report, err := BuildEpicStatusReport(EpicInput{Repo: repo, Ticket: 100}, runner)
@@ -190,6 +190,62 @@ func TestGoalStatusKeepsCrossRepoChildNumberEqualToParentGoal(t *testing.T) {
 	}
 	if !report.DiscoveryComplete || len(report.Children) != 1 || report.Children[0].Repo != other.FullName() || report.Children[0].Number != 100 || report.Children[0].Category != "ready" {
 		t.Fatalf("cross-repo child with parent goal number was skipped or mixed: %+v", report)
+	}
+}
+
+func TestGoalNextKeepsSameNumberChildrenInDifferentRepositories(t *testing.T) {
+	parent := RepoRef{Owner: "StatPan", Name: "backlog"}
+	gira := RepoRef{Owner: "StatPan", Name: "gira"}
+	agentree := RepoRef{Owner: "StatPan", Name: "agentree"}
+	runner := &goalStatusCountingRunner{
+		responses: map[string]string{
+			"gh api repos/StatPan/backlog/issues/100":                  `{"number":100,"title":"Cross-repo goal","state":"open","body":"","labels":[{"name":"type:epic"},{"name":"status:ready"}]}`,
+			"gh issue view 100 --repo StatPan/backlog --json comments": `{"comments":[]}`,
+			"gh api repos/StatPan/backlog/issues/100/sub_issues -X GET -H Accept: application/vnd.github+json -H X-GitHub-Api-Version: 2026-03-10 -f per_page=100": `[{"number":201,"title":"Gira child","state":"open","html_url":"https://github.com/StatPan/gira/issues/201"},{"number":201,"title":"Agentree child","state":"closed","html_url":"https://github.com/StatPan/agentree/issues/201"}]`,
+		},
+		graphql: map[string]string{
+			gira.FullName():     goalCrossRepoSnapshot(201, "ready", "OPEN", "Gira child"),
+			agentree.FullName(): goalCrossRepoSnapshot(201, "done", "CLOSED", "Agentree child"),
+		},
+	}
+	status, err := BuildGoalStatusReport(GoalStatusInput{Repo: parent, Goal: 100}, runner)
+	if err != nil {
+		t.Fatalf("BuildGoalStatusReport error: %v", err)
+	}
+	if !status.DiscoveryComplete || !status.StatusComplete || len(status.Children) != 2 {
+		t.Fatalf("unexpected cross-repo status: complete=%v/%v children=%+v", status.DiscoveryComplete, status.StatusComplete, status.Children)
+	}
+	next, err := BuildGoalNextReport(GoalNextInput{Repo: parent, Goal: 100}, runner)
+	if err != nil {
+		t.Fatalf("BuildGoalNextReport error: %v", err)
+	}
+	if next.SelectedTicket == nil || next.SelectedTicket.Repo != gira.FullName() || next.SelectedTicket.Number != 201 {
+		t.Fatalf("goal next selected wrong same-number child: %+v", next.SelectedTicket)
+	}
+	if len(next.SkippedCandidates) != 1 || next.SkippedCandidates[0].Repo != agentree.FullName() || next.SkippedCandidates[0].Number != 201 || next.SkippedCandidates[0].Reason != "done" {
+		t.Fatalf("same-number child in another repository was dropped from skipped candidates: %+v", next.SkippedCandidates)
+	}
+}
+
+func TestEpicStatusBodyRefsRespectRepositoryQualification(t *testing.T) {
+	repo := RepoRef{Owner: "StatPan", Name: "gira"}
+	issues := `[[{"number":100,"title":"[Epic] Body refs","state":"open","body":"Tracks #101, StatPan/gira#102, statpan/gira#103, StatPan/backlog#104","labels":[{"name":"type:epic"}],"milestone":null,"html_url":"https://github.com/StatPan/gira/issues/100"},{"number":101,"title":"Local unqualified","state":"open","labels":[{"name":"type:task"}],"milestone":null,"html_url":"https://github.com/StatPan/gira/issues/101"},{"number":102,"title":"Local qualified","state":"open","labels":[{"name":"type:task"}],"milestone":null,"html_url":"https://github.com/StatPan/gira/issues/102"},{"number":103,"title":"Local qualified mixed case","state":"open","labels":[{"name":"type:task"}],"milestone":null,"html_url":"https://github.com/StatPan/gira/issues/103"},{"number":104,"title":"Other repo lookalike","state":"open","labels":[{"name":"type:task"}],"milestone":null,"html_url":"https://github.com/StatPan/gira/issues/104"}]]`
+	runner := &epicRunner{outputs: map[string][]byte{
+		"gh api repos/StatPan/gira/issues/100":                                                    []byte(`{"number":100,"title":"[Epic] Body refs","state":"open","body":"Tracks #101, StatPan/gira#102, statpan/gira#103, StatPan/backlog#104","labels":[{"name":"type:epic"}],"milestone":null,"html_url":"https://github.com/StatPan/gira/issues/100"}`),
+		"gh api repos/StatPan/gira/issues --paginate --slurp -X GET -f state=all -f per_page=100": []byte(issues),
+		"gh api repos/StatPan/gira/issues/100/sub_issues -X GET -H Accept: application/vnd.github+json -H X-GitHub-Api-Version: 2026-03-10 -f per_page=100": []byte(`[]`),
+	}}
+	report, err := BuildEpicStatusReport(EpicInput{Repo: repo, Ticket: 100}, runner)
+	if err != nil {
+		t.Fatalf("BuildEpicStatusReport error: %v", err)
+	}
+	if report.ChildCount.Total != 3 || len(report.Children) != 3 {
+		t.Fatalf("unexpected local body children: count=%+v children=%+v", report.ChildCount, report.Children)
+	}
+	for i, want := range []int{101, 102, 103} {
+		if report.Children[i].Number != want || report.Children[i].Repo != "" || !strings.Contains(report.Children[i].Source, "body") {
+			t.Fatalf("child %d = %+v, want local body child #%d", i, report.Children[i], want)
+		}
 	}
 }
 

@@ -392,11 +392,20 @@ func normalizeGoalChildRefRepos(refs []goalChildRef) {
 	native := map[string]bool{}
 	for _, ref := range refs {
 		key := strings.ToLower(ref.Repo.FullName())
-		_, found := chosen[key]
+		existing, found := chosen[key]
 		isNative := ref.RelationSource == GoalChildRelationSourceGitHubSubIssue
-		if !found || (isNative && !native[key]) {
+		if !found {
 			chosen[key] = ref.Repo
 			native[key] = isNative
+			continue
+		}
+		if isNative && !native[key] {
+			chosen[key] = ref.Repo
+			native[key] = true
+			continue
+		}
+		if isNative == native[key] && strings.Compare(ref.Repo.FullName(), existing.FullName()) < 0 {
+			chosen[key] = ref.Repo
 		}
 	}
 	for i := range refs {

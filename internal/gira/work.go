@@ -1265,6 +1265,14 @@ func OpenWorkPRWithOptions(repo RepoRef, issueNumber int, options WorkPROptions,
 		if err != nil {
 			return DevPRCreateOptions{}, err
 		}
+		if strings.TrimSpace(freshBase.BaseBranch) != strings.TrimSpace(base.BaseBranch) {
+			if strings.TrimSpace(push.Branch) == strings.TrimSpace(freshBase.BaseBranch) {
+				return DevPRCreateOptions{}, fmt.Errorf("refusing to create ticket PR from resolved base branch %s; choose a work branch before opening the PR", freshBase.BaseBranch)
+			}
+			if err := validateRemoteBranchExists("origin", freshBase.BaseBranch, runner); err != nil {
+				return DevPRCreateOptions{}, err
+			}
+		}
 		createdBase = freshBase
 		return DevPRCreateOptions{Draft: draft, Base: freshBase.BaseBranch, Title: createTitle, Body: createBody}, nil
 	})

@@ -438,3 +438,15 @@ func TestRegisteredPathWorkspaceResolutionRejectsStaleCheckoutRegistration(t *te
 		t.Fatalf("projects sync registered path resolution accepted stale checkout registration: %v", err)
 	}
 }
+
+func TestResolveWorkspaceConfigRejectsStaleRegisteredCheckoutWithoutWorkspaceName(t *testing.T) {
+	dir := chdirTemp(t)
+	root := defaultGlobalConfigRootForTest(t)
+	writeTestFile(t, filepath.Join(root, "workspaces", "stale.yaml"), "workspace:\n  name: stale\n  owner: Stale\n  inbox_repo: Stale/backlog\n  repos:\n    - Stale/repo\n")
+	writeTestFile(t, filepath.Join(root, "repos", "Stale", "repo.yaml"), fmt.Sprintf("repo: Stale/repo\npath: %s\n", filepath.ToSlash(dir)))
+	initCheckoutWithOrigin(t, dir, "https://github.com/Origin/repo.git")
+
+	if _, err := ResolveWorkspaceConfig(""); err == nil || !strings.Contains(err.Error(), "declares repo Stale/repo but checkout origin is Origin/repo") {
+		t.Fatalf("fallback registered path accepted stale checkout registration: %v", err)
+	}
+}

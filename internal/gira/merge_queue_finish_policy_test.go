@@ -1459,3 +1459,87 @@ func TestMergeQueueBlocksFreshClosedOrMergedPR(t *testing.T) {
 		})
 	}
 }
+
+func TestMergeQueueIncompleteLivePRStateDoesNotClearDraftOrAssumeOpen(t *testing.T) {
+	t.Chdir(t.TempDir())
+	const (
+		prNumber = 146
+		headSHA  = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+		baseSHA  = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+	)
+	now := time.Date(2026, 5, 1, 0, 0, 0, 0, time.UTC)
+	buildView := func(omitState, nullState, omitDraft, nullDraft bool) []byte {
+		fields := map[string]any{
+			"number":         prNumber,
+			"state":          "OPEN",
+			"isDraft":        false,
+			"reviewDecision": "APPROVED",
+			"headRefOid":     headSHA,
+			"baseRefOid":     baseSHA,
+			"baseRefName":    "main",
+			"url":            fmt.Sprintf("https://github.com/StatPan/gira/pull/%d", prNumber),
+			"author":         map[string]string{"login": "pr-author-fixture"},
+			"body":           fmt.Sprintf("Closes #%d", prNumber),
+			"labels":         []any{},
+			"statusCheckRollup": []map[string]any{
+				{"__typename": "CheckRun", "status": "COMPLETED", "conclusion": "SUCCESS"},
+			},
+		}
+		if omitState {
+			delete(fields, "state")
+		}
+		if nullState {
+			fields["state"] = nil
+		}
+		if omitDraft {
+			delete(fields, "isDraft")
+		}
+		if nullDraft {
+			fields["isDraft"] = nil
+		}
+		return mustJSON(t, fields)
+	}
+	for _, tc := range []struct {
+		name        string
+		omitState   bool
+		nullState   bool
+		omitDraft   bool
+		nullDraft   bool
+		listedDraft bool
+		wantBlocker string
+	}{
+		{name: "null draft preserves listed draft", nullDraft: true, listedDraft: true, wantBlocker: BlockerPolicyViolation},
+		{name: "missing draft preserves listed draft", omitDraft: true, listedDraft: true, wantBlocker: BlockerPolicyViolation},
+		{name: "null state is not open", nullState: true, wantBlocker: "merge_queue_pr_state_unavailable"},
+		{name: "missing state is not open", omitState: true, wantBlocker: "merge_queue_pr_state_unavailable"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			status := DevPRStatusResult{
+				PRNumber:       prNumber,
+				HeadSHA:        headSHA,
+				BaseSHA:        baseSHA,
+				ReviewDecision: "APPROVED",
+				Binding:        DevPRBinding{Trusted: true, BaseRef: "main"},
+			}
+			receipt := qaIndependentReceipt(status, "qa-recorder")
+			reviews := []finishReview{qaReceiptReview(t, 816, "qa-recorder", receipt)}
+			runner := recordedOnlyMergeQueueRunner(t, prNumber, headSHA, baseSHA, reviews)
+			runner.outputs[fmt.Sprintf("gh pr view %d --repo StatPan/gira --json number,state,isDraft,reviewDecision,headRefOid,headRefName,isCrossRepository,baseRefOid,baseRefName,url,author,statusCheckRollup,body,labels", prNumber)] = buildView(tc.omitState, tc.nullState, tc.omitDraft, tc.nullDraft)
+			client := recordedOnlyMergeQueueClient(t, runner, prNumber, headSHA)
+			client.prs[0].IsDraft = tc.listedDraft
+			client.prs[0].ReviewDecision = "APPROVED"
+			client.prs[0].CheckStatus = "passing"
+
+			report, err := BuildMergeQueue(client, now, true)
+			if err != nil {
+				t.Fatalf("BuildMergeQueue err=%v", err)
+			}
+			if len(client.merged) != 0 || len(report.Merged) != 0 || len(report.Candidates) != 0 || len(report.Blocked) != 1 {
+				t.Fatalf("incomplete live PR state must block dispatch: report=%+v merged=%v", report, client.merged)
+			}
+			if !contains(report.Blocked[0].Blockers, tc.wantBlocker) {
+				t.Fatalf("blockers=%v want %q", report.Blocked[0].Blockers, tc.wantBlocker)
+			}
+		})
+	}
+}

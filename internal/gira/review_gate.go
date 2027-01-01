@@ -366,8 +366,12 @@ func BuildMergeQueue(client ReviewGateClient, now time.Time, apply bool) (MergeQ
 			decision = evaluated
 			if decision.State != nil {
 				liveState := strings.ToUpper(strings.TrimSpace(*decision.State))
-				if liveState != "" && liveState != "OPEN" {
-					appendFinishBlocker(&item, "merge_queue_pr_not_open", "PR is no longer open according to the live provider view; rerun gira merge queue.", nil)
+				if liveState != "OPEN" {
+					if liveState == "" {
+						appendFinishBlocker(&item, "merge_queue_pr_state_unavailable", "live PR state is unavailable; rerun gira merge queue.", nil)
+					} else {
+						appendFinishBlocker(&item, "merge_queue_pr_not_open", "PR is no longer open according to the live provider view; rerun gira merge queue.", nil)
+					}
 					blocked = append(blocked, item)
 					continue
 				}
@@ -678,7 +682,7 @@ func (c GHReviewGateClient) EvaluateFinishReviewPolicy(number int) (FinishPolicy
 	var pr struct {
 		Number            int             `json:"number"`
 		State             string          `json:"state"`
-		IsDraft           bool            `json:"isDraft"`
+		IsDraft           json.RawMessage `json:"isDraft"`
 		ReviewDecision    string          `json:"reviewDecision"`
 		HeadRefOid        string          `json:"headRefOid"`
 		HeadRefName       string          `json:"headRefName"`
@@ -699,12 +703,21 @@ func (c GHReviewGateClient) EvaluateFinishReviewPolicy(number int) (FinishPolicy
 	if pr.Number == 0 {
 		pr.Number = number
 	}
+	isDraftValue := false
+	var isDraftPtr *bool
+	if len(pr.IsDraft) > 0 && strings.TrimSpace(string(pr.IsDraft)) != "null" {
+		if err := json.Unmarshal(pr.IsDraft, &isDraftValue); err != nil {
+			return FinishPolicyDecision{}, fmt.Errorf("parse pr view isDraft: %w", err)
+		}
+		parsedDraft := isDraftValue
+		isDraftPtr = &parsedDraft
+	}
 	status := DevPRStatusResult{
 		Repo:           c.repo.FullName(),
 		PRNumber:       pr.Number,
 		PRURL:          pr.URL,
 		State:          pr.State,
-		IsDraft:        pr.IsDraft,
+		IsDraft:        isDraftValue,
 		ReviewDecision: pr.ReviewDecision,
 		HeadSHA:        pr.HeadRefOid,
 		BaseSHA:        pr.BaseRefOid,
@@ -717,14 +730,13 @@ func (c GHReviewGateClient) EvaluateFinishReviewPolicy(number int) (FinishPolicy
 	if !pr.IsCrossRepository {
 		headRefName = strings.TrimSpace(pr.HeadRefName)
 	}
-	isDraft := pr.IsDraft
 	reviewDecision := strings.ToUpper(strings.TrimSpace(pr.ReviewDecision))
 	state := strings.ToUpper(strings.TrimSpace(pr.State))
 	decision := FinishPolicyDecision{
 		HeadSHA:        status.HeadSHA,
 		HeadRefName:    headRefName,
 		CheckStatus:    checkStatusFromRollup(pr.StatusRollup),
-		IsDraft:        &isDraft,
+		IsDraft:        isDraftPtr,
 		ReviewDecision: &reviewDecision,
 		State:          &state,
 	}

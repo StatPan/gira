@@ -394,6 +394,9 @@ func resolveWorkspaceConfigFromGlobalRegistry(configRoot string) (WorkspaceConfi
 	} else if ctx, ok, err := repoContextFromGlobalPath(root, "."); err != nil {
 		return WorkspaceConfigResolved{}, false, err
 	} else if ok {
+		if err := validateRegisteredPathCheckout(ctx); err != nil {
+			return WorkspaceConfigResolved{}, false, err
+		}
 		repo = ctx.Repo
 		hasRepo = true
 	}

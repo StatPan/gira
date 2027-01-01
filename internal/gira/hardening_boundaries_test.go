@@ -410,3 +410,52 @@ func TestOpenWorkPRApplyDoesNotCreatePRWhenRecordedBaseChangesBeforeCreate(t *te
 		}
 	}
 }
+
+func TestOpenWorkPRApplyRejectsChangedAllowedBaseEqualToCurrentBranchOrMissingRemotely(t *testing.T) {
+	for _, tc := range []struct {
+		name          string
+		currentBranch string
+		remoteErr     error
+		wantErr       string
+	}{
+		{name: "changed base equals current branch", currentBranch: "release/2.0", wantErr: "refusing to create ticket PR from resolved base branch release/2.0"},
+		{name: "changed base missing on origin", currentBranch: "issue-126-work-command", remoteErr: errors.New("exit status 2"), wantErr: `base branch "release/2.0" does not exist on origin`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+			root := t.TempDir()
+			writeTestFile(t, filepath.Join(root, ".gira", "config.yaml"), "repo: StatPan/gira\nbranch_policy:\n  mode: github-flow\n  default_base: main\n  release_branch_pattern: release/*\nprofiles:\n  default:\n    labels: []\n")
+			t.Chdir(root)
+			repo := ParseRepoRefMust("StatPan/gira")
+			initialBody := RenderTicketLifecycleBlock(TicketLifecycleState{BaseBranch: "main", BaseSource: "branch_policy.default", BranchPolicyMode: BranchPolicyModeGitHubFlow, Target: "default"})
+			changedBody := RenderTicketLifecycleBlock(TicketLifecycleState{BaseBranch: "release/2.0", BaseSource: "explicit --base", BranchPolicyMode: BranchPolicyModeGitHubFlow, Target: "override"})
+			issueCall := "gh api repos/StatPan/gira/issues/126"
+			prCall := "gh pr list --repo StatPan/gira --state all --search repo:StatPan/gira is:pr 126 --json number,title,body,state,url,author,reviewDecision,isDraft,mergeStateStatus,statusCheckRollup,headRefName,baseRefName,headRefOid,baseRefOid --limit 20"
+			initialIssue := []byte(`{"number":126,"title":"Work command","state":"open","body":` + strconv.Quote(initialBody) + `,"labels":[{"name":"status:in-progress"}]}`)
+			changedIssue := []byte(`{"number":126,"title":"Work command","state":"open","body":` + strconv.Quote(changedBody) + `,"labels":[{"name":"status:in-progress"}]}`)
+			runner := &workRunner{
+				outputs: map[string][]byte{
+					"git branch --show-current":                            []byte(tc.currentBranch + "\n"),
+					"git rev-parse --abbrev-ref --symbolic-full-name @{u}": []byte("origin/" + tc.currentBranch + "\n"),
+					"gh pr create --repo StatPan/gira --title feat: Work command --body Closes #126 --base release/2.0": []byte("https://github.com/StatPan/gira/pull/206\n"),
+				},
+				queues: map[string][][]byte{
+					issueCall: {initialIssue, changedIssue},
+					prCall:    {[]byte(`[]`)},
+				},
+			}
+			if tc.remoteErr != nil {
+				runner.errs = map[string]error{"git ls-remote --exit-code --heads origin release/2.0": tc.remoteErr}
+			}
+			_, err := OpenWorkPR(repo, 126, false, false, runner)
+			if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+				t.Fatalf("err=%v want %q", err, tc.wantErr)
+			}
+			for _, call := range runner.calls {
+				if strings.HasPrefix(call, "gh pr create ") || strings.Contains(call, "/labels") {
+					t.Fatalf("unsafe changed base must fail before PR create or label mutation: %v", runner.calls)
+				}
+			}
+		})
+	}
+}

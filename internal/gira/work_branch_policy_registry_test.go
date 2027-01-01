@@ -64,6 +64,7 @@ branch_policy:
 		"git ls-remote --exit-code --heads origin dev":         []byte("abc\trefs/heads/dev"),
 		"git branch --show-current":                            []byte("issue-126-work-command\n"),
 		"git rev-parse --abbrev-ref --symbolic-full-name @{u}": []byte("origin/issue-126-work-command\n"),
+		"git rev-list --left-right --count HEAD...@{u}":        []byte("0\t0\n"),
 		"gh pr create --repo StatPan/gira --title feat: Work command --body Closes #126 --base dev --head issue-126-work-command": []byte("https://github.com/StatPan/gira/pull/201\n"),
 		"gh api repos/StatPan/gira/issues/126/labels/status:in-progress -X DELETE":                                                nil,
 		"gh api repos/StatPan/gira/issues/126/labels -X POST -f labels[]=status:in-review":                                        nil,

@@ -667,3 +667,121 @@ func TestRootClaimValidationPreservesTrailingWhitespaceInCheckoutPath(t *testing
 		t.Fatalf("trailing-whitespace checkout root claim was missed by projects sync: %v", err)
 	}
 }
+
+func TestRegisteredPathWithoutOriginRejectsConflictingLaterLocalClaim(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		nested bool
+	}{
+		{name: "root yaml and toml"},
+		{name: "nested yaml and root toml", nested: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			checkout := t.TempDir()
+			workDir := checkout
+			if tc.nested {
+				workDir = filepath.Join(checkout, "nested")
+				if err := os.MkdirAll(workDir, 0o755); err != nil {
+					t.Fatalf("mkdir nested: %v", err)
+				}
+				if err := runGitCommand(checkout, "init"); err != nil {
+					t.Fatalf("git init: %v", err)
+				}
+				writeTestFile(t, filepath.Join(checkout, ".gira", "config.toml"), "repo = \"Claim/repo\"\n")
+				writeTestFile(t, filepath.Join(workDir, ".gira", "config.yaml"), "repo: Origin/repo\n")
+			} else {
+				writeTestFile(t, filepath.Join(checkout, ".gira", "config.yaml"), "repo: Origin/repo\n")
+				writeTestFile(t, filepath.Join(checkout, ".gira", "config.toml"), "repo = \"Claim/repo\"\n")
+			}
+			root := defaultGlobalConfigRootForTest(t)
+			writeTestFile(t, filepath.Join(root, "workspaces", "registered.yaml"), "workspace:\n  name: registered\n  owner: Origin\n  inbox_repo: Origin/backlog\n  repos:\n    - Origin/repo\n")
+			writeTestFile(t, filepath.Join(root, "repos", "Origin", "repo.yaml"), fmt.Sprintf("repo: Origin/repo\npath: %s\nworkspace:\n  name: registered\n", filepath.ToSlash(checkout)))
+			t.Chdir(workDir)
+
+			if _, err := ResolveWorkspaceConfig(""); err == nil || !strings.Contains(err.Error(), "Claim/repo") {
+				t.Fatalf("registered path accepted later conflicting local claim: %v", err)
+			}
+			if _, err := ResolveProjectsSyncWorkspaceConfig(""); err == nil || !strings.Contains(err.Error(), "Claim/repo") {
+				t.Fatalf("projects sync registered path accepted later conflicting local claim: %v", err)
+			}
+		})
+	}
+}
+
+func TestResolveWorkspaceConfigRootLocalWorkspaceWinsOverTOMLIdentityFromSubdir(t *testing.T) {
+	checkout := t.TempDir()
+	subdir := filepath.Join(checkout, "nested")
+	if err := os.MkdirAll(subdir, 0o755); err != nil {
+		t.Fatalf("mkdir nested: %v", err)
+	}
+	if err := runGitCommand(checkout, "init"); err != nil {
+		t.Fatalf("git init: %v", err)
+	}
+	writeTestFile(t, filepath.Join(checkout, ".gira", "config.yaml"), "workspace:\n  name: local\n  owner: Local\n  inbox_repo: Local/backlog\n  repos:\n    - Local/app\n")
+	writeTestFile(t, filepath.Join(checkout, ".gira", "config.toml"), "repo = \"Other/repo\"\n")
+	root := defaultGlobalConfigRootForTest(t)
+	writeTestFile(t, filepath.Join(root, "workspaces", "other.yaml"), "workspace:\n  name: other\n  owner: Other\n  inbox_repo: Other/backlog\n  repos:\n    - Other/repo\n")
+	t.Chdir(subdir)
+
+	resolved, err := ResolveWorkspaceConfig("")
+	if err != nil {
+		t.Fatalf("ResolveWorkspaceConfig error: %v", err)
+	}
+	if resolved.Source != "repo_local_contract" || resolved.Name != "local" || resolved.InboxRepo.FullName() != "Local/backlog" {
+		t.Fatalf("root local workspace was overridden from subdir: %+v", resolved)
+	}
+	syncResolved, err := ResolveProjectsSyncWorkspaceConfig("")
+	if err != nil {
+		t.Fatalf("ResolveProjectsSyncWorkspaceConfig error: %v", err)
+	}
+	if syncResolved.Source != "repo_local_contract" || syncResolved.Name != "local" {
+		t.Fatalf("projects sync root local workspace was overridden from subdir: %+v", syncResolved)
+	}
+}
+
+func TestResolveWorkspaceConfigLocalWorkspaceWinsOverTOMLIdentityGlobalWorkspace(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		nested bool
+	}{
+		{name: "same directory"},
+		{name: "nested local workspace with root toml", nested: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			checkout := t.TempDir()
+			workDir := checkout
+			localWorkspace := "workspace:\n  name: local\n  owner: Local\n  inbox_repo: Local/backlog\n  repos:\n    - Local/app\n"
+			if tc.nested {
+				workDir = filepath.Join(checkout, "nested")
+				if err := os.MkdirAll(workDir, 0o755); err != nil {
+					t.Fatalf("mkdir nested: %v", err)
+				}
+				if err := runGitCommand(checkout, "init"); err != nil {
+					t.Fatalf("git init: %v", err)
+				}
+				writeTestFile(t, filepath.Join(checkout, ".gira", "config.toml"), "repo = \"Other/repo\"\n")
+			} else {
+				writeTestFile(t, filepath.Join(checkout, ".gira", "config.toml"), "repo = \"Other/repo\"\n")
+			}
+			writeTestFile(t, filepath.Join(workDir, ".gira", "config.yaml"), localWorkspace)
+			root := defaultGlobalConfigRootForTest(t)
+			writeTestFile(t, filepath.Join(root, "workspaces", "other.yaml"), "workspace:\n  name: other\n  owner: Other\n  inbox_repo: Other/backlog\n  repos:\n    - Other/repo\n")
+			t.Chdir(workDir)
+
+			resolved, err := ResolveWorkspaceConfig("")
+			if err != nil {
+				t.Fatalf("ResolveWorkspaceConfig error: %v", err)
+			}
+			if resolved.Source != "repo_local_contract" || resolved.Name != "local" || resolved.InboxRepo.FullName() != "Local/backlog" {
+				t.Fatalf("local workspace was overridden by TOML identity global workspace: %+v", resolved)
+			}
+			syncResolved, err := ResolveProjectsSyncWorkspaceConfig("")
+			if err != nil {
+				t.Fatalf("ResolveProjectsSyncWorkspaceConfig error: %v", err)
+			}
+			if syncResolved.Source != "repo_local_contract" || syncResolved.Name != "local" {
+				t.Fatalf("projects sync local workspace was overridden: %+v", syncResolved)
+			}
+		})
+	}
+}

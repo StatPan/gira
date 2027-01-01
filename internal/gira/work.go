@@ -1263,6 +1263,7 @@ func OpenWorkPRWithOptions(repo RepoRef, issueNumber int, options WorkPROptions,
 	if err != nil {
 		return result, err
 	}
+	prePushWorkBranch := recordedWorkBranchForPR(prePushIssue)
 	if err := validateFreshIssueEligibility(prePushIssue, prStatus); err != nil {
 		return result, err
 	}
@@ -1286,7 +1287,7 @@ func OpenWorkPRWithOptions(repo RepoRef, issueNumber int, options WorkPROptions,
 			return result, err
 		}
 	}
-	push, err := prepareWorkPRBranchPush(repo, prePushIssue, issueNumber, prePushBase.BaseBranch, dryRun, runner)
+	push, err := prepareWorkPRBranchPush(repo, prePushIssue, issueNumber, prePushBase.BaseBranch, dryRun, runner, base.BaseBranch)
 	if err != nil {
 		return result, err
 	}
@@ -1346,6 +1347,13 @@ func OpenWorkPRWithOptions(repo RepoRef, issueNumber int, options WorkPROptions,
 	finalIssue, err := fetchDevIssue(repo, issueNumber, runner)
 	if err != nil {
 		return result, err
+	}
+	finalWorkBranch := recordedWorkBranchForPR(finalIssue)
+	if finalWorkBranch != prePushWorkBranch {
+		return result, fmt.Errorf("recorded work branch changed from %q to %q during PR discovery; review the ticket and retry", prePushWorkBranch, finalWorkBranch)
+	}
+	if finalWorkBranch != "" && strings.TrimSpace(push.Branch) != finalWorkBranch {
+		return result, fmt.Errorf("refusing to create ticket PR from branch %q; ticket records work branch %q", strings.TrimSpace(push.Branch), finalWorkBranch)
 	}
 	if err := validateFreshIssueEligibility(finalIssue, preCreatePR); err != nil {
 		return result, err
@@ -1534,10 +1542,17 @@ func revalidateWorkPRProviderState(repo RepoRef, issueNumber int, knownPRNumber 
 			applyDevPRBindingPolicy(&pr, issueNumber, policy)
 		}
 	}
+	if pr.LookupIncomplete {
+		return issue, pr, &workPRTerminalError{Code: "terminal_state_ambiguous", Detail: fmt.Sprintf("linked PR discovery was incomplete during final provider revalidation for issue #%d", issueNumber)}
+	}
 	if pr.PRNumber == 0 {
 		return issue, pr, &workPRTerminalError{Code: "terminal_state_ambiguous", Detail: fmt.Sprintf("linked PR #%d was not available during final provider revalidation", issueNumber)}
 	}
 	return issue, pr, nil
+}
+
+func recordedWorkBranchForPR(issue devStartIssue) string {
+	return strings.TrimSpace(ParseTicketLifecycleState(issue.Body).WorkBranch)
 }
 
 func GetWorkStatus(repo RepoRef, issueNumber int, runner CommandRunner) (WorkStatusResult, error) {
@@ -2086,7 +2101,7 @@ type workPRBranchPush struct {
 	Warnings []string
 }
 
-func prepareWorkPRBranchPush(repo RepoRef, issue devStartIssue, issueNumber int, resolvedBase string, dryRun bool, runner CommandRunner) (workPRBranchPush, error) {
+func prepareWorkPRBranchPush(repo RepoRef, issue devStartIssue, issueNumber int, resolvedBase string, dryRun bool, runner CommandRunner, forbiddenBases ...string) (workPRBranchPush, error) {
 	if err := validateWorkPRPushRemote(repo, runner); err != nil {
 		return workPRBranchPush{}, err
 	}
@@ -2103,8 +2118,10 @@ func prepareWorkPRBranchPush(repo RepoRef, issue devStartIssue, issueNumber int,
 	if currentBranch == "" {
 		return workPRBranchPush{}, fmt.Errorf("cannot create PR from detached HEAD; checkout the ticket branch, then run `gira ticket pr --apply`")
 	}
-	if currentBranch == strings.TrimSpace(resolvedBase) {
-		return workPRBranchPush{}, fmt.Errorf("refusing to create ticket PR from resolved base branch %s; choose a work branch before opening the PR", currentBranch)
+	for _, forbidden := range append([]string{resolvedBase}, forbiddenBases...) {
+		if currentBranch == strings.TrimSpace(forbidden) {
+			return workPRBranchPush{}, fmt.Errorf("refusing to create ticket PR from resolved base branch %s; choose a work branch before opening the PR", currentBranch)
+		}
 	}
 	const remote = "origin"
 	if err := validateGitPushTarget(remote, currentBranch); err != nil {
@@ -2118,7 +2135,16 @@ func prepareWorkPRBranchPush(repo RepoRef, issue devStartIssue, issueNumber int,
 	if upstreamOut, err := runner.Run("git", "rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}"); err == nil {
 		upstream := strings.TrimSpace(string(upstreamOut))
 		if upstream == remote+"/"+currentBranch {
-			return workPRBranchPush{Branch: currentBranch, Remote: remote, Status: "skipped", LocalGit: localGit, Warnings: warnings}, nil
+			ahead, behind, divergenceErr := workBranchDivergenceFromUpstream(runner)
+			if divergenceErr != nil {
+				return workPRBranchPush{}, divergenceErr
+			}
+			if behind > 0 {
+				return workPRBranchPush{}, fmt.Errorf("local branch %s is behind upstream %s; update it before creating a PR", currentBranch, upstream)
+			}
+			if ahead == 0 {
+				return workPRBranchPush{Branch: currentBranch, Remote: remote, Status: "skipped", LocalGit: localGit, Warnings: warnings}, nil
+			}
 		}
 	}
 	if dryRun {
@@ -2128,6 +2154,23 @@ func prepareWorkPRBranchPush(repo RepoRef, issue devStartIssue, issueNumber int,
 		return workPRBranchPush{Branch: currentBranch, Remote: remote, Status: "failed", LocalGit: localGit, Warnings: warnings}, fmt.Errorf("push ticket branch before PR create failed; inspect local git output and credentials outside Gira logs")
 	}
 	return workPRBranchPush{Branch: currentBranch, Remote: remote, Status: "applied", LocalGit: localGit, Warnings: warnings}, nil
+}
+
+func workBranchDivergenceFromUpstream(runner CommandRunner) (int, int, error) {
+	out, err := runner.Run("git", "rev-list", "--left-right", "--count", "HEAD...@{u}")
+	if err != nil {
+		return 0, 0, fmt.Errorf("verify local branch publication before PR create: %w", err)
+	}
+	fields := strings.Fields(string(out))
+	if len(fields) != 2 {
+		return 0, 0, fmt.Errorf("verify local branch publication before PR create: unexpected git rev-list output")
+	}
+	ahead, aheadErr := strconv.Atoi(fields[0])
+	behind, behindErr := strconv.Atoi(fields[1])
+	if aheadErr != nil || behindErr != nil || ahead < 0 || behind < 0 {
+		return 0, 0, fmt.Errorf("verify local branch publication before PR create: unexpected git rev-list output")
+	}
+	return ahead, behind, nil
 }
 
 func validateWorkPRPushRemote(repo RepoRef, runner CommandRunner) error {

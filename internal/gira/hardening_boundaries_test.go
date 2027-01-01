@@ -367,6 +367,7 @@ func TestOpenWorkPRApplyCreatedPRRevalidatesChangedRecordedBase(t *testing.T) {
 		outputs: map[string][]byte{
 			"git branch --show-current":                                []byte("issue-126-work-command\n"),
 			"git rev-parse --abbrev-ref --symbolic-full-name @{u}":     []byte("origin/issue-126-work-command\n"),
+			"git rev-list --left-right --count HEAD...@{u}":            []byte("0\t0\n"),
 			"gh api repos/StatPan/gira/issues/126/timeline --paginate": workTimelineEmpty(),
 			"gh api repos/StatPan/gira/pulls/203":                      workRESTPullFixture(203, "open", false, "issue-126-work-command", "main"),
 			"gh pr create --repo StatPan/gira --title feat: Work command --body Closes #126 --base main --head issue-126-work-command": []byte("https://github.com/StatPan/gira/pull/203\n"),
@@ -404,6 +405,7 @@ func TestOpenWorkPRApplyDoesNotCreatePRWhenRecordedBaseChangesBeforeCreate(t *te
 		outputs: map[string][]byte{
 			"git branch --show-current":                                                                  []byte("issue-126-work-command\n"),
 			"git rev-parse --abbrev-ref --symbolic-full-name @{u}":                                       []byte("origin/issue-126-work-command\n"),
+			"git rev-list --left-right --count HEAD...@{u}":                                              []byte("0\t0\n"),
 			"gh api repos/StatPan/gira/issues/126/timeline --paginate":                                   workTimelineEmpty(),
 			"gh pr create --repo StatPan/gira --title feat: Work command --body Closes #126 --base main": []byte("https://github.com/StatPan/gira/pull/204\n"),
 		},
@@ -966,6 +968,179 @@ func TestOpenWorkPRApplyRejectsRecordedBaseChangeDuringFinalDiscovery(t *testing
 	for _, call := range runner.calls {
 		if strings.HasPrefix(call, "gh pr create ") || strings.Contains(call, "/labels") {
 			t.Fatalf("recorded base change during discovery must prevent PR create and label mutation: %v", runner.calls)
+		}
+	}
+}
+
+type switchToBaseOnRemoteLookupRunner struct {
+	*workRunner
+	switched bool
+	base     string
+	lookup   string
+}
+
+func (r *switchToBaseOnRemoteLookupRunner) Run(name string, args ...string) ([]byte, error) {
+	key := name + " " + strings.Join(args, " ")
+	if key == r.lookup {
+		out, err := r.workRunner.Run(name, args...)
+		r.switched = true
+		return out, err
+	}
+	if key == "git branch --show-current" && r.switched {
+		return []byte(r.base + "\n"), nil
+	}
+	return r.workRunner.Run(name, args...)
+}
+
+func TestOpenWorkPRApplyRejectsCheckoutSwitchToOriginalBaseDuringRemoteLookup(t *testing.T) {
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	root := t.TempDir()
+	writeTestFile(t, filepath.Join(root, ".gira", "config.yaml"), "repo: StatPan/gira\nbranch_policy:\n  mode: custom\n  default_base: main\n  targets:\n    default: main\n    develop: develop\nprofiles:\n  default:\n    labels: []\n")
+	t.Chdir(root)
+	repo := ParseRepoRefMust("StatPan/gira")
+	mainBody := RenderTicketLifecycleBlock(TicketLifecycleState{BaseBranch: "main", BaseSource: "branch_policy.default", BranchPolicyMode: BranchPolicyModeCustom, Target: "default"})
+	developBody := RenderTicketLifecycleBlock(TicketLifecycleState{BaseBranch: "develop", BaseSource: "branch_policy.develop", BranchPolicyMode: BranchPolicyModeCustom, Target: "develop"})
+	issueCall := "gh api repos/StatPan/gira/issues/126"
+	prCall := "gh pr list --repo StatPan/gira --state all --search repo:StatPan/gira is:pr 126 --json number,title,body,state,url,author,reviewDecision,isDraft,mergeStateStatus,statusCheckRollup,headRefName,baseRefName,headRefOid,baseRefOid --limit 20"
+	mainIssue := []byte(`{"number":126,"title":"Work command","state":"open","body":` + strconv.Quote(mainBody) + `,"labels":[{"name":"status:in-progress"}]}`)
+	developIssue := []byte(`{"number":126,"title":"Work command","state":"open","body":` + strconv.Quote(developBody) + `,"labels":[{"name":"status:in-progress"}]}`)
+	runner := &switchToBaseOnRemoteLookupRunner{
+		base:   "main",
+		lookup: "git ls-remote --exit-code --heads origin develop",
+		workRunner: &workRunner{
+			outputs: map[string][]byte{
+				"gh api repos/StatPan/gira/issues/126/timeline --paginate": workTimelineEmpty(),
+				prCall: []byte(`[]`),
+				"git ls-remote --exit-code --heads origin develop": []byte("abc\trefs/heads/develop"),
+				"git branch --show-current":                        []byte("issue-126-work-command\n"),
+			},
+			queues: map[string][][]byte{
+				issueCall: {mainIssue, developIssue},
+			},
+		},
+	}
+	_, err := OpenWorkPR(repo, 126, false, false, runner)
+	if err == nil || !strings.Contains(err.Error(), "refusing to create ticket PR from resolved base branch main") {
+		t.Fatalf("expected original base checkout switch rejection, got %v", err)
+	}
+	for _, call := range runner.calls {
+		if strings.HasPrefix(call, "git push ") || strings.HasPrefix(call, "gh pr create ") || strings.Contains(call, "/labels") {
+			t.Fatalf("checkout switch to original base must not push or mutate: %v", runner.calls)
+		}
+	}
+}
+
+func TestOpenWorkPRApplyPushesWhenMatchingUpstreamHasLocalCommits(t *testing.T) {
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	t.Chdir(t.TempDir())
+	repo := ParseRepoRefMust("StatPan/gira")
+	issueCall := "gh api repos/StatPan/gira/issues/126"
+	prCall := "gh pr list --repo StatPan/gira --state all --search repo:StatPan/gira is:pr 126 --json number,title,body,state,url,author,reviewDecision,isDraft,mergeStateStatus,statusCheckRollup,headRefName,baseRefName,headRefOid,baseRefOid --limit 20"
+	openIssue := []byte(`{"number":126,"title":"Work command","state":"open","labels":[{"name":"status:in-progress"}]}`)
+	runner := &workRunner{
+		outputs: map[string][]byte{
+			issueCall: openIssue,
+			"gh api repos/StatPan/gira/issues/126/timeline --paginate": workTimelineEmpty(),
+			"gh api repos/StatPan/gira/pulls/207":                      workRESTPullFixture(207, "open", false, "issue-126-work-command", "main"),
+			prCall:                                                     []byte(`[]`),
+			"git branch --show-current":                                []byte("issue-126-work-command\n"),
+			"git rev-parse --abbrev-ref --symbolic-full-name @{u}":     []byte("origin/issue-126-work-command\n"),
+			"git rev-list --left-right --count HEAD...@{u}":            []byte("1\t0\n"),
+			"git push -u origin issue-126-work-command":                nil,
+			"gh pr create --repo StatPan/gira --title feat: Work command --body Closes #126 --base main --head issue-126-work-command": []byte("https://github.com/StatPan/gira/pull/207\n"),
+			"gh api repos/StatPan/gira/issues/126/labels/status:in-progress -X DELETE":                                                 nil,
+			"gh api repos/StatPan/gira/issues/126/labels -X POST -f labels[]=status:in-review":                                         nil,
+		},
+		queues: map[string][][]byte{
+			"gh api repos/StatPan/gira/issues/126/timeline --paginate": {workTimelineEmpty(), workTimelineEmpty(), workTimelinePR(207)},
+		},
+	}
+	result, err := OpenWorkPR(repo, 126, false, false, runner)
+	if err != nil {
+		t.Fatalf("OpenWorkPR error: %v", err)
+	}
+	if result.BranchPush != "applied" || result.PRNumber != 207 {
+		t.Fatalf("expected local commits to be pushed before PR create, got %+v", result)
+	}
+	pushIndex := callIndex(runner.calls, "git push -u origin issue-126-work-command")
+	createIndex := callIndex(runner.calls, "gh pr create --repo StatPan/gira --title feat: Work command --body Closes #126 --base main --head issue-126-work-command")
+	if pushIndex < 0 || createIndex < 0 || pushIndex > createIndex {
+		t.Fatalf("expected push before PR create with matching upstream, calls=%v", runner.calls)
+	}
+}
+
+func TestOpenWorkPRApplyRejectsRecordedWorkBranchChangeDuringFinalDiscovery(t *testing.T) {
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	t.Chdir(t.TempDir())
+	repo := ParseRepoRefMust("StatPan/gira")
+	issueCall := "gh api repos/StatPan/gira/issues/126"
+	prCall := "gh pr list --repo StatPan/gira --state all --search repo:StatPan/gira is:pr 126 --json number,title,body,state,url,author,reviewDecision,isDraft,mergeStateStatus,statusCheckRollup,headRefName,baseRefName,headRefOid,baseRefOid --limit 20"
+	initialBody := RenderTicketLifecycleBlock(TicketLifecycleState{BaseBranch: "main", BaseSource: "branch_policy.default", BranchPolicyMode: BranchPolicyModeGitHubFlow, Target: "default", WorkBranch: "issue-126-work-command"})
+	changedBody := RenderTicketLifecycleBlock(TicketLifecycleState{BaseBranch: "main", BaseSource: "branch_policy.default", BranchPolicyMode: BranchPolicyModeGitHubFlow, Target: "default", WorkBranch: "other-branch"})
+	initialIssue := []byte(`{"number":126,"title":"Work command","state":"open","body":` + strconv.Quote(initialBody) + `,"labels":[{"name":"status:in-progress"}]}`)
+	changedIssue := []byte(`{"number":126,"title":"Work command","state":"open","body":` + strconv.Quote(changedBody) + `,"labels":[{"name":"status:in-progress"}]}`)
+	runner := &workRunner{
+		outputs: map[string][]byte{
+			"gh api repos/StatPan/gira/issues/126/timeline --paginate": workTimelineEmpty(),
+			prCall:                      []byte(`[]`),
+			"git branch --show-current": []byte("issue-126-work-command\n"),
+			"git push -u origin issue-126-work-command": nil,
+		},
+		queues: map[string][][]byte{
+			issueCall: {initialIssue, initialIssue, initialIssue, changedIssue},
+		},
+	}
+	_, err := OpenWorkPR(repo, 126, false, false, runner)
+	if err == nil || !strings.Contains(err.Error(), "recorded work branch changed") {
+		t.Fatalf("expected recorded work branch change rejection, got %v", err)
+	}
+	for _, call := range runner.calls {
+		if strings.HasPrefix(call, "gh pr create ") || strings.Contains(call, "/labels") {
+			t.Fatalf("recorded work branch change must prevent PR create and label mutation: %v", runner.calls)
+		}
+	}
+}
+
+type failSecondTimelineWithPRRunner struct {
+	*workRunner
+	timelineCalls int
+}
+
+func (r *failSecondTimelineWithPRRunner) Run(name string, args ...string) ([]byte, error) {
+	key := name + " " + strings.Join(args, " ")
+	if key == "gh api repos/StatPan/gira/issues/126/timeline --paginate" {
+		r.timelineCalls++
+		if r.timelineCalls >= 2 {
+			return nil, errors.New("HTTP 503")
+		}
+	}
+	return r.workRunner.Run(name, args...)
+}
+
+func TestOpenWorkPRApplyRejectsIncompleteFinalPRDiscoveryWithNonzeroPRBeforeLabels(t *testing.T) {
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	t.Chdir(t.TempDir())
+	repo := ParseRepoRefMust("StatPan/gira")
+	issueCall := "gh api repos/StatPan/gira/issues/126"
+	prCall := "gh pr list --repo StatPan/gira --state all --search repo:StatPan/gira is:pr 126 --json number,title,body,state,url,author,reviewDecision,isDraft,mergeStateStatus,statusCheckRollup,headRefName,baseRefName,headRefOid,baseRefOid --limit 20"
+	openPR := []byte(`[{"number":202,"title":"feat: Work command","body":"Closes #126","state":"OPEN","url":"https://github.com/StatPan/gira/pull/202","reviewDecision":"","isDraft":false,"mergeStateStatus":"CLEAN","headRefName":"issue-126-work-command","baseRefName":"main","headRefOid":"head220","statusCheckRollup":[]}]`)
+	runner := &failSecondTimelineWithPRRunner{workRunner: &workRunner{
+		outputs: map[string][]byte{
+			issueCall: []byte(`{"number":126,"title":"Work command","state":"open","labels":[{"name":"status:in-progress"}]}`),
+			"gh api repos/StatPan/gira/issues/126/timeline --paginate": workTimelinePR(202),
+			"gh api repos/StatPan/gira/pulls/202":                      workRESTPullFixture(202, "open", false, "issue-126-work-command", "main"),
+			prCall:                                                     openPR,
+			"gh api repos/StatPan/gira/issues/126/labels/status:in-progress -X DELETE":         nil,
+			"gh api repos/StatPan/gira/issues/126/labels -X POST -f labels[]=status:in-review": nil,
+		},
+	}}
+	_, err := OpenWorkPR(repo, 126, false, false, runner)
+	if err == nil || !strings.Contains(err.Error(), "incomplete") {
+		t.Fatalf("expected incomplete final discovery rejection, got %v", err)
+	}
+	for _, call := range runner.calls {
+		if strings.Contains(call, "/labels") || strings.HasPrefix(call, "gh pr create ") || strings.HasPrefix(call, "git push ") {
+			t.Fatalf("incomplete final discovery with nonzero PR must not mutate labels: %v", runner.calls)
 		}
 	}
 }

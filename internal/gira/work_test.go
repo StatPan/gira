@@ -876,6 +876,7 @@ func TestOpenWorkPRApplyDraftKeepsInProgress(t *testing.T) {
 		"gh pr list --repo StatPan/gira --state all --search repo:StatPan/gira is:pr 126 --json number,title,body,state,url,author,reviewDecision,isDraft,mergeStateStatus,statusCheckRollup,headRefName,baseRefName,headRefOid,baseRefOid --limit 20": []byte(`[]`),
 		"git branch --show-current":                            []byte("issue-126-work-command\n"),
 		"git rev-parse --abbrev-ref --symbolic-full-name @{u}": []byte("origin/issue-126-work-command\n"),
+		"git rev-list --left-right --count HEAD...@{u}":        []byte("0\t0\n"),
 		"gh pr create --repo StatPan/gira --title feat: Work command --body Closes #126 --base main --head issue-126-work-command --draft": []byte("https://github.com/StatPan/gira/pull/200\n"),
 	}, queues: map[string][][]byte{
 		"gh api repos/StatPan/gira/issues/126/timeline --paginate": {workTimelineEmpty(), workTimelineEmpty(), workTimelinePR(200)},
@@ -909,6 +910,7 @@ func TestOpenWorkPRWithOptionsUsesFinalTitleAndBodyOnCreate(t *testing.T) {
 			"gh api repos/StatPan/gira/pulls/205":                      workRESTPullFixture(205, "open", false, "issue-126-work-command", "main"),
 			"git branch --show-current":                                []byte("issue-126-work-command\n"),
 			"git rev-parse --abbrev-ref --symbolic-full-name @{u}":     []byte("origin/issue-126-work-command\n"),
+			"git rev-list --left-right --count HEAD...@{u}":            []byte("0\t0\n"),
 			createKey: []byte("https://github.com/StatPan/gira/pull/205\n"),
 			"gh api repos/StatPan/gira/issues/126/labels/status:in-progress -X DELETE":         nil,
 			"gh api repos/StatPan/gira/issues/126/labels -X POST -f labels[]=status:in-review": nil,
@@ -1055,6 +1057,7 @@ func TestOpenWorkPRApplyNonDraftMovesInReview(t *testing.T) {
 		"gh pr list --repo StatPan/gira --state all --search repo:StatPan/gira is:pr 126 --json number,title,body,state,url,author,reviewDecision,isDraft,mergeStateStatus,statusCheckRollup,headRefName,baseRefName,headRefOid,baseRefOid --limit 20": []byte(`[]`),
 		"git branch --show-current":                            []byte("issue-126-work-command\n"),
 		"git rev-parse --abbrev-ref --symbolic-full-name @{u}": []byte("origin/issue-126-work-command\n"),
+		"git rev-list --left-right --count HEAD...@{u}":        []byte("0\t0\n"),
 		"gh pr create --repo StatPan/gira --title feat: Work command --body Closes #126 --base main --head issue-126-work-command": []byte("https://github.com/StatPan/gira/pull/201\n"),
 		"gh api repos/StatPan/gira/issues/126/labels/status:in-progress -X DELETE":                                                 nil,
 		"gh api repos/StatPan/gira/issues/126/labels -X POST -f labels[]=status:in-review":                                         nil,
@@ -1090,6 +1093,7 @@ func TestOpenWorkPRApplyUsesRecordedLifecycleBase(t *testing.T) {
 		"git ls-remote --exit-code --heads origin release/2.0": []byte("abc\trefs/heads/release/2.0"),
 		"git branch --show-current":                            []byte("issue-126-work-command\n"),
 		"git rev-parse --abbrev-ref --symbolic-full-name @{u}": []byte("origin/issue-126-work-command\n"),
+		"git rev-list --left-right --count HEAD...@{u}":        []byte("0\t0\n"),
 		"gh pr create --repo StatPan/gira --title feat: Work command --body Closes #126 --base release/2.0 --head issue-126-work-command": []byte("https://github.com/StatPan/gira/pull/201\n"),
 		"gh api repos/StatPan/gira/issues/126/labels/status:in-progress -X DELETE":                                                        nil,
 		"gh api repos/StatPan/gira/issues/126/labels -X POST -f labels[]=status:in-review":                                                nil,
@@ -1319,6 +1323,7 @@ func TestOpenWorkPRAcceptsRecordedCustomWorkBranch(t *testing.T) {
 		"gh pr list --repo StatPan/gira --state all --search repo:StatPan/gira is:pr 126 --json number,title,body,state,url,author,reviewDecision,isDraft,mergeStateStatus,statusCheckRollup,headRefName,baseRefName,headRefOid,baseRefOid --limit 20": []byte(`[]`),
 		"git branch --show-current":                            []byte("feat/i126-work-command\n"),
 		"git rev-parse --abbrev-ref --symbolic-full-name @{u}": []byte("origin/feat/i126-work-command\n"),
+		"git rev-list --left-right --count HEAD...@{u}":        []byte("0\t0\n"),
 	}}
 
 	result, err := OpenWorkPR(repo, 126, true, false, runner)
@@ -1354,6 +1359,7 @@ func TestOpenWorkPRApplyPushesWhenUpstreamIsBaseBranch(t *testing.T) {
 		"gh pr list --repo StatPan/gira --state all --search repo:StatPan/gira is:pr 126 --json number,title,body,state,url,author,reviewDecision,isDraft,mergeStateStatus,statusCheckRollup,headRefName,baseRefName,headRefOid,baseRefOid --limit 20": []byte(`[]`),
 		"git branch --show-current":                            []byte("issue-126-work-command\n"),
 		"git rev-parse --abbrev-ref --symbolic-full-name @{u}": []byte("origin/main\n"),
+		"git rev-list --left-right --count HEAD...@{u}":        []byte("0\t0\n"),
 		"git push -u origin issue-126-work-command":            nil,
 		"gh pr create --repo StatPan/gira --title feat: Work command --body Closes #126 --base main --head issue-126-work-command": []byte("https://github.com/StatPan/gira/pull/204\n"),
 		"gh api repos/StatPan/gira/issues/126/labels/status:in-progress -X DELETE":                                                 nil,

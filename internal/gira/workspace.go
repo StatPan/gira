@@ -225,6 +225,11 @@ func ResolveWorkspaceConfig(path string) (WorkspaceConfigResolved, error) {
 		return resolved, nil
 	}
 	localPath := DefaultInitConfigPath(".")
+	if workspacePath, ok, err := localRepoWorkspaceConfigWithoutRepoPath(); err != nil {
+		return WorkspaceConfigResolved{}, err
+	} else if ok {
+		localPath = workspacePath
+	}
 	resolved, err := resolveWorkspaceConfigFile(localPath, "repo_local_contract")
 	if err != nil {
 		return WorkspaceConfigResolved{}, err
@@ -263,6 +268,17 @@ func ResolveProjectsSyncWorkspaceConfig(path string) (WorkspaceConfigResolved, e
 		warnings = append(warnings, fmt.Sprintf("repo-local workspace config %s was not found", localPath))
 	} else {
 		return WorkspaceConfigResolved{}, fmt.Errorf("inspect repo-local workspace config %q: %w", localPath, err)
+	}
+	if workspacePath, ok, err := localRepoWorkspaceConfigWithoutRepoPath(); err != nil {
+		return WorkspaceConfigResolved{}, err
+	} else if ok && filepath.Clean(workspacePath) != filepath.Clean(localPath) {
+		if resolved, err := resolveWorkspaceConfigFile(workspacePath, "repo_local_contract"); err == nil {
+			if err := validateRepoLocalConfigClaims(); err != nil {
+				return WorkspaceConfigResolved{}, err
+			}
+			resolved.Warnings = warnings
+			return resolved, nil
+		}
 	}
 	if resolved, ok, err := resolveProjectsSyncWorkspaceFromRepoRegistry(root); err != nil {
 		return WorkspaceConfigResolved{}, err
@@ -392,6 +408,11 @@ func resolveWorkspaceConfigFromGlobalRegistry(configRoot string) (WorkspaceConfi
 		resolved, err := resolveGlobalWorkspaceConfig(root, ctx.GlobalRepo.Workspace.Name)
 		return resolved, err == nil, err
 	}
+	if _, ok, err := localRepoWorkspaceConfigWithoutRepoPath(); err != nil {
+		return WorkspaceConfigResolved{}, false, err
+	} else if ok {
+		return WorkspaceConfigResolved{}, false, nil
+	}
 	repo, hasRepo, err := repoContextFromRepoLocalConfigs()
 	if err != nil {
 		return WorkspaceConfigResolved{}, false, err
@@ -513,9 +534,26 @@ func validateRepoLocalConfigClaims() error {
 	if err != nil {
 		return err
 	}
+	firstPath := ""
+	var firstRepo RepoRef
 	for _, path := range paths {
 		if err := validateRepoLocalConfigRepo(path); err != nil {
 			return err
+		}
+		repo, hasRepo, err := repoContextFromConfig(path)
+		if err != nil {
+			return err
+		}
+		if !hasRepo {
+			continue
+		}
+		if firstPath == "" {
+			firstPath = path
+			firstRepo = repo
+			continue
+		}
+		if !sameRepoRef(firstRepo, repo) {
+			return fmt.Errorf("repo-local configs declare conflicting repos: %s declares %s and %s declares %s", firstPath, firstRepo.FullName(), path, repo.FullName())
 		}
 	}
 	return nil
@@ -560,6 +598,30 @@ func resolveProjectsSyncWorkspaceFromRepoRegistry(configRoot string) (WorkspaceC
 	return resolved, true, nil
 }
 
+func localRepoWorkspaceConfigWithoutRepoPath() (string, bool, error) {
+	paths, err := repoLocalConfigCandidatePaths()
+	if err != nil {
+		return "", false, err
+	}
+	for _, path := range paths {
+		if _, err := os.Stat(path); err != nil {
+			continue
+		}
+		_, hasRepo, err := repoContextFromConfig(path)
+		if err != nil {
+			return "", false, err
+		}
+		if hasRepo {
+			continue
+		}
+		if _, err := resolveWorkspaceConfigFile(path, "repo_local_contract"); err != nil {
+			continue
+		}
+		return path, true, nil
+	}
+	return "", false, nil
+}
+
 func validateRegisteredPathCheckout(ctx ResolvedRepoContext) error {
 	if err := validateRepoLocalConfigClaims(); err != nil {
 		return err
@@ -574,12 +636,18 @@ func validateRegisteredPathCheckout(ctx ResolvedRepoContext) error {
 		}
 		return nil
 	}
-	configured, hasConfig, err := repoContextFromRepoLocalConfigs()
+	paths, err := repoLocalConfigCandidatePaths()
 	if err != nil {
 		return err
 	}
-	if hasConfig && !sameRepoRef(configured, ctx.Repo) {
-		return fmt.Errorf("global repo registry path %s declares repo %s but repo-local config declares repo %s", ctx.GlobalRepoPath, ctx.Repo.FullName(), configured.FullName())
+	for _, path := range paths {
+		configured, hasConfig, err := repoContextFromConfig(path)
+		if err != nil {
+			return err
+		}
+		if hasConfig && !sameRepoRef(configured, ctx.Repo) {
+			return fmt.Errorf("global repo registry path %s declares repo %s but repo-local config declares repo %s", ctx.GlobalRepoPath, ctx.Repo.FullName(), configured.FullName())
+		}
 	}
 	return nil
 }

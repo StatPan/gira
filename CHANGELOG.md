@@ -207,10 +207,13 @@ Fixed:
   the physical directory, and open prompt/log/result handles and publish the
   running manifest through the pinned handle with pre-start, pre-rename path
   and identity revalidation; binding mismatches abort before startup or
-  publication. Where `/proc/self/fd` is available, ordinary executors receive
-  the inherited result-file descriptor path instead of a replaceable pathname,
-  so renaming and replacing the physical run directory cannot redirect result
-  writes. They then start a detached exit watcher bound to the physical
+  publication. Where descriptor paths are available, ordinary executors run
+  through a result-holding supervisor that passes its live result descriptor
+  path, records the reserved result identity in the manifest, removes empty
+  reservations after no-output exits so external completion remains available,
+  and rejects replacement result entries; renaming and replacing the physical
+  run directory cannot redirect result writes or finalize unrelated files.
+  They then start a detached exit watcher bound to the physical
   manifest path, run-directory identity, run ID, repository, ticket, PID, and
   process identity resolved at launch. The watcher refreshes and persists the
   exact manifest after the executor process exits, so completed runs and
@@ -219,14 +222,17 @@ Fixed:
   launch. It writes only while that directory identity and the reloaded
   manifest binding still match the launch binding and the run remains running,
   revalidates the bound path, rejects manifests whose recorded manifest or
-  result destination no longer resolves to the bound directory, and checks
-  unchanged manifest bytes before the manifest rename; treats indeterminate
+  result destination no longer resolves to the bound directory (including via
+  symlink and parent-directory components), rejects result entries that no
+  longer match the reserved identity, and checks unchanged manifest bytes
+  before the manifest rename; treats indeterminate
   process probes as still running instead of finalizing a live executor (with
   Darwin zero-length lookups confirmed absent through a separate existence
   probe), leaves already completed, replaced, or rebound runs unchanged, and
   does not degrade to PID-only monitoring when process identity is unavailable.
   A watcher spawn failure or unavailable process identity after publication is
-  reported on the CLI's stderr without stopping the executor (#1082).
+  reported on the CLI's stderr without stopping the executor, and watcher
+  refresh failures are appended to the run's stderr log (#1082).
 
 - Reviewer runs whose event log exists but records no tool execution now
   refresh and complete as `not_reviewed` instead of `completed`, and

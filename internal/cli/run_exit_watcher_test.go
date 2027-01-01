@@ -34,6 +34,7 @@ func TestStartRunProcessUpdatesManifestAfterExitWithoutStatusCommand(t *testing.
 		t.Run(tc.name, func(t *testing.T) {
 			fakeBin := t.TempDir()
 			script := `#!/bin/sh
+exec 3>&-
 out=""
 prev=""
 for arg in "$@"; do
@@ -149,6 +150,7 @@ func TestStartRunProcessPinsOrdinaryResultAgainstRunDirectoryReplacement(t *test
 	trigger := filepath.Join(t.TempDir(), "trigger")
 	done := filepath.Join(t.TempDir(), "done")
 	script := `#!/bin/sh
+exec 3>&-
 out=""
 prev=""
 for arg in "$@"; do
@@ -228,5 +230,84 @@ exit 0
 	}
 	if string(result) != "bound result\n" {
 		t.Fatalf("original run directory result = %q, want pinned executor result", result)
+	}
+}
+
+func TestStartRunProcessAllowsExternalCompletionAfterNoOutputExit(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("test uses a shell fake codex executable")
+	}
+	if gira.RunProcessIdentity(os.Getpid()) == "" {
+		t.Skip("process identity capture is not available on this platform")
+	}
+	fakeBin := t.TempDir()
+	script := "#!/bin/sh\nexec 3>&-\nexit 0\n"
+	if err := os.WriteFile(filepath.Join(fakeBin, "codex"), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", fakeBin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	stateRoot := t.TempDir()
+	start, err := gira.BuildRunStartReport(gira.RunStartInput{
+		Repo:      gira.RepoRef{Owner: "StatPan", Name: "gira"},
+		Ticket:    1082,
+		Role:      "",
+		RunID:     "watch-external-complete",
+		StateRoot: stateRoot,
+		WorkDir:   t.TempDir(),
+		Apply:     true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	manifest := start.Manifest
+	if err := os.WriteFile(manifest.PromptPath, []byte("{}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := startRunProcessImpl(manifest, func(pid int, started gira.RunManifest) error {
+		started.Status = "running"
+		started.PID = pid
+		started.ResultSealRequired = gira.HasVerifiedRunStorage(started)
+		started.FillStoredResultIdentity()
+		return gira.WriteRunManifest(started)
+	}, io.Discard); err != nil {
+		t.Fatalf("startRunProcessImpl returned error: %v", err)
+	}
+	deadline := time.Now().Add(4 * time.Second)
+	var persisted gira.RunManifest
+	for {
+		data, readErr := os.ReadFile(manifest.ManifestPath)
+		if readErr != nil {
+			t.Fatal(readErr)
+		}
+		if err := json.Unmarshal(data, &persisted); err != nil {
+			t.Fatal(err)
+		}
+		if persisted.Status != "running" {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("watcher did not update no-output run after exit: %+v", persisted)
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	if persisted.Status != "exited" {
+		t.Fatalf("no-output status = %q, want exited", persisted.Status)
+	}
+	if _, err := os.Stat(persisted.ResultPath); !os.IsNotExist(err) {
+		t.Fatalf("empty ordinary result reservation was left behind: stat err=%v", err)
+	}
+	completed, err := gira.BuildRunCompleteReport(gira.RunCompleteInput{
+		Repo:      gira.RepoRef{Owner: "StatPan", Name: "gira"},
+		Ticket:    1082,
+		RunID:     manifest.RunID,
+		StateRoot: stateRoot,
+		Result:    []byte("external result\n"),
+		Apply:     true,
+	})
+	if err != nil {
+		t.Fatalf("external run completion after no-output exit failed: %v", err)
+	}
+	if completed.StatusAfter != "completed" {
+		t.Fatalf("external completion status = %q, want completed", completed.StatusAfter)
 	}
 }

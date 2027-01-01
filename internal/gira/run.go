@@ -532,8 +532,15 @@ func ReloadLockedRunManifest(manifest RunManifest) (RunManifest, error) {
 // FillStoredResultIdentity copies the verified result identity recorded by
 // the launcher into the manifest before it is written or reported.
 func (m *RunManifest) FillStoredResultIdentity() {
-	if m != nil && m.storage != nil && m.ResultIdentity == "" {
+	if m == nil || m.ResultIdentity != "" {
+		return
+	}
+	if m.storage != nil && m.storage.resultIdentity != "" {
 		m.ResultIdentity = m.storage.resultIdentity
+		return
+	}
+	if m.launchAnchor != nil && m.launchAnchor.resultIdentity != "" {
+		m.ResultIdentity = m.launchAnchor.resultIdentity
 	}
 }
 

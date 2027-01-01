@@ -6,6 +6,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"os"
 	"path/filepath"
 	"strings"
 	"time"
@@ -38,9 +39,10 @@ type RunExitWatcherBinding struct {
 }
 
 type runLaunchAnchor struct {
-	dir         *anchoredDir
-	physicalDir string
-	dirIdentity string
+	dir            *anchoredDir
+	physicalDir    string
+	dirIdentity    string
+	resultIdentity string
 }
 
 func (a *runLaunchAnchor) verify() error {
@@ -75,10 +77,15 @@ func (b RunExitWatcherBinding) BindManifest(manifest RunManifest) RunManifest {
 	}
 	physicalDir := filepath.Dir(b.ManifestPath)
 	oldDir := filepath.Dir(manifest.ManifestPath)
+	resultIdentity := ""
+	if manifest.launchAnchor != nil {
+		resultIdentity = manifest.launchAnchor.resultIdentity
+	}
 	manifest.launchAnchor = &runLaunchAnchor{
-		dir:         b.runDir,
-		physicalDir: physicalDir,
-		dirIdentity: b.DirectoryID,
+		dir:            b.runDir,
+		physicalDir:    physicalDir,
+		dirIdentity:    b.DirectoryID,
+		resultIdentity: resultIdentity,
 	}
 	if oldDir != physicalDir {
 		manifest.ManifestPath = b.ManifestPath
@@ -316,6 +323,7 @@ func RunExitWatcher(args []string) int {
 		return 2
 	}
 	if err := waitForRunExit(input); err != nil {
+		fmt.Fprintf(os.Stderr, "gira run exit watcher: %v\n", err)
 		return 1
 	}
 	return 0
@@ -358,21 +366,47 @@ func waitForRunExit(input runExitWatchInput) error {
 	}
 }
 
+func splitRawPathParent(raw string) (string, string, bool) {
+	if raw == "" || !filepath.IsAbs(raw) {
+		return "", "", false
+	}
+	volume := filepath.VolumeName(raw)
+	rest := raw[len(volume):]
+	index := strings.LastIndex(rest, string(filepath.Separator))
+	if filepath.Separator == '\\' {
+		if slash := strings.LastIndex(rest, "/"); slash > index {
+			index = slash
+		}
+	}
+	if index < 0 {
+		return "", "", false
+	}
+	base := rest[index+1:]
+	if base == "" {
+		return "", "", false
+	}
+	parent := volume + rest[:index]
+	if parent == "" || parent == volume {
+		parent = volume + string(filepath.Separator)
+	}
+	return parent, base, true
+}
+
 func manifestPathsMatchRunDir(manifestPath, resultPath, physicalRunDir string) bool {
-	manifestPath = filepath.Clean(strings.TrimSpace(manifestPath))
-	resultPath = filepath.Clean(strings.TrimSpace(resultPath))
-	if !filepath.IsAbs(manifestPath) || !filepath.IsAbs(resultPath) {
+	manifestParent, manifestBase, ok := splitRawPathParent(strings.TrimSpace(manifestPath))
+	if !ok || manifestBase != "manifest.json" {
 		return false
 	}
-	if filepath.Base(manifestPath) != "manifest.json" || filepath.Base(resultPath) != "result.md" {
+	resultParent, resultBase, ok := splitRawPathParent(strings.TrimSpace(resultPath))
+	if !ok || resultBase != "result.md" {
 		return false
 	}
 	physicalRunDir = filepath.Clean(physicalRunDir)
-	manifestDir, err := runbinding.ResolveTargetPath(filepath.Dir(manifestPath))
+	manifestDir, err := runbinding.ResolveTargetPath(manifestParent)
 	if err != nil || filepath.Clean(manifestDir) != physicalRunDir {
 		return false
 	}
-	resultDir, err := runbinding.ResolveTargetPath(filepath.Dir(resultPath))
+	resultDir, err := runbinding.ResolveTargetPath(resultParent)
 	if err != nil || filepath.Clean(resultDir) != physicalRunDir {
 		return false
 	}

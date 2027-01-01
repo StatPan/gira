@@ -326,12 +326,17 @@ the physical run directory handle and its launch-time identity, locks and
 reloads through that same anchored directory, and opens the prompt, event log,
 stderr log, and published manifest through that pinned handle. Run paths and
 executor command arguments are rebound to the physical directory so symlink
-retargeting cannot redirect result output. Where the platform exposes
-`/proc/self/fd`, the launcher also creates the ordinary executor's result file
-exclusively through that pinned directory handle and passes the inherited result
-descriptor path to the executor, so renaming the physical run directory and
-installing a replacement cannot redirect result writes; platforms without
-descriptor paths retain the rebound pathname. Manifest publication revalidates
+retargeting cannot redirect result output. Where descriptor path support is
+available, the launcher reserves the ordinary executor's result file
+exclusively through that pinned directory handle, records its identity in the
+manifest, and launches the executor through the supervisor that keeps the
+result descriptor open for the executor lifetime, so wrapper processes that
+drop inherited descriptors cannot break result delivery. Renaming the physical
+run directory and installing a replacement cannot redirect result writes;
+empty reservations are removed after no-output exits so external completion
+remains available, while replacement result entries fail the recorded identity
+check instead of being finalized. Platforms without descriptor paths retain the
+rebound pathname. Manifest publication revalidates
 the bound path and identity before rename; a binding mismatch aborts before the
 executor starts or the manifest is published. After publication the launcher
 starts a detached internal exit watcher bound to the physical manifest path,
@@ -346,14 +351,16 @@ binding and the run remains running, so it leaves already completed, externally
 completed, replaced, or rebound runs untouched; immediately before the manifest
 rename it revalidates the bound path and identity, rejects a manifest whose
 recorded manifest or result destination no longer resolves to the bound run
-directory, and rejects a manifest whose bytes changed during refresh. An
+directory, rejects a result entry that no longer matches the reserved identity,
+and rejects a manifest whose bytes changed during refresh. An
 indeterminate process probe is treated as still running so transient inspection
 failures cannot finalize a live executor,
 while a Darwin zero-length process lookup reported as EIO counts as exited only
 after a separate existence probe confirms the process is gone. A watcher spawn
-failure or unavailable process identity after publication is reported on the start command's stderr without
-stopping the already-started executor; manual `run status` refresh remains the
-fallback. The launcher
+failure or unavailable process identity after publication is reported on the
+start command's stderr without stopping the already-started executor, and
+watcher refresh failures after startup are appended to the run's stderr log;
+manual `run status` refresh remains the fallback. The launcher
 records a platform process-instance identity with the running PID, and liveness
 checks compare that identity so a zombie process (including one under an init
 that does not reap) or a reused PID is treated as exited instead of blocking

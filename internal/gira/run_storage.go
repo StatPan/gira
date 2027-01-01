@@ -252,97 +252,67 @@ func ResolveRunExecutorExecutable(name string) (string, error) {
 	return resolved, nil
 }
 
-const ordinaryResultFD = 3
-
-// prepareOrdinaryRunExecutor reserves the result file through the pinned launch
-// directory handle and passes its descriptor path to the executor when the
-// platform supports it. The executor therefore keeps writing to the original
-// directory inode even if the physical directory path is renamed and replaced,
-// while platforms without descriptor paths retain the rebound pathname.
-func prepareOrdinaryRunExecutor(manifest RunManifest, command []string) (*PreparedExecutor, error) {
-	plain := &PreparedExecutor{Executable: command[0], Args: append([]string(nil), command[1:]...)}
-	anchor := manifest.launchAnchor
-	if anchor == nil || anchor.dir == nil || !verifiedExecutorBindingSupported() {
-		return plain, nil
-	}
-	expected := filepath.Join(anchor.physicalDir, "result.md")
-	if manifest.ResultPath != expected {
-		return nil, fmt.Errorf("run result path %q does not match %q", manifest.ResultPath, expected)
-	}
-	referencesResult := false
-	for _, arg := range command {
-		if arg == manifest.ResultPath {
-			referencesResult = true
-			break
-		}
-	}
-	if !referencesResult {
-		return plain, nil
-	}
-	if err := anchor.verify(); err != nil {
-		return nil, fmt.Errorf("verify run launch directory for result binding: %w", err)
-	}
-	resultFile, err := anchor.dir.createExclusive("result.md")
-	if err != nil {
-		return nil, fmt.Errorf("create anchored run result: %w", err)
-	}
-	resultInfo, err := resultFile.Stat()
-	if err != nil {
-		_ = resultFile.Close()
-		return nil, fmt.Errorf("inspect anchored run result: %w", err)
-	}
-	resultPath := fmt.Sprintf("/proc/self/fd/%d", ordinaryResultFD)
-	args := make([]string, len(command)-1)
-	for i, arg := range command[1:] {
-		if arg == manifest.ResultPath {
-			args[i] = resultPath
-		} else {
-			args[i] = arg
-		}
-	}
-	return &PreparedExecutor{
-		Executable:  command[0],
-		Args:        args,
-		ExtraFiles:  []*os.File{resultFile},
-		parentFiles: []*os.File{resultFile},
-		resultInfo:  resultInfo,
-		dir:         anchor.dir,
-		keepResult:  resultFile,
-	}, nil
-}
-
-// PrepareRunExecutor prepares an executor launch. For a verified run it
-// creates the result reservation exclusively, starts a small supervisor
-// process that keeps the result descriptor open while launching the resolved
-// executable, and reports startup success or failure synchronously.
+// PrepareRunExecutor prepares an executor launch. It creates the result
+// reservation exclusively, starts a small supervisor process that keeps the
+// result descriptor open while launching the resolved executable, and reports
+// startup success or failure synchronously. Ordinary runs use the same
+// supervisor when descriptor paths are available so wrapper processes that
+// drop inherited descriptors cannot break result delivery; platforms without
+// descriptor paths retain the rebound pathname fallback.
 func PrepareRunExecutor(manifest RunManifest, command []string) (*PreparedExecutor, error) {
 	if len(command) == 0 {
 		return nil, fmt.Errorf("run command is empty")
 	}
-	if manifest.storage == nil {
-		return prepareOrdinaryRunExecutor(manifest, command)
-	}
-	if manifest.storage.dir == nil {
-		return nil, fmt.Errorf("verified run storage is closed")
-	}
-	expected := filepath.Join(manifest.storage.path, "result.md")
-	if manifest.ResultPath != expected {
-		return nil, fmt.Errorf("verified result path %q does not match %q", manifest.ResultPath, expected)
-	}
-	referencesResult := false
-	for _, arg := range command {
-		if arg == manifest.ResultPath {
-			referencesResult = true
-			break
+	plain := &PreparedExecutor{Executable: command[0], Args: append([]string(nil), command[1:]...)}
+	var dir *anchoredDir
+	verifiedStorage := manifest.storage != nil
+	if verifiedStorage {
+		if manifest.storage.dir == nil {
+			return nil, fmt.Errorf("verified run storage is closed")
 		}
+		expected := filepath.Join(manifest.storage.path, "result.md")
+		if manifest.ResultPath != expected {
+			return nil, fmt.Errorf("verified result path %q does not match %q", manifest.ResultPath, expected)
+		}
+		referencesResult := false
+		for _, arg := range command {
+			if arg == manifest.ResultPath {
+				referencesResult = true
+				break
+			}
+		}
+		if !referencesResult {
+			return nil, fmt.Errorf("verified run command does not reference result path %q", manifest.ResultPath)
+		}
+		if !verifiedExecutorBindingSupported() {
+			return nil, fmt.Errorf("verified run execution is not supported on this platform")
+		}
+		dir = manifest.storage.dir
+	} else {
+		anchor := manifest.launchAnchor
+		if anchor == nil || anchor.dir == nil {
+			return plain, nil
+		}
+		referencesResult := false
+		for _, arg := range command {
+			if arg == manifest.ResultPath {
+				referencesResult = true
+				break
+			}
+		}
+		if !referencesResult || !verifiedExecutorBindingSupported() {
+			return plain, nil
+		}
+		if err := anchor.verify(); err != nil {
+			return nil, fmt.Errorf("verify run launch directory for result binding: %w", err)
+		}
+		expected := filepath.Join(anchor.physicalDir, "result.md")
+		if manifest.ResultPath != expected {
+			return nil, fmt.Errorf("run result path %q does not match %q", manifest.ResultPath, expected)
+		}
+		dir = anchor.dir
 	}
-	if !referencesResult {
-		return nil, fmt.Errorf("verified run command does not reference result path %q", manifest.ResultPath)
-	}
-	if !verifiedExecutorBindingSupported() {
-		return nil, fmt.Errorf("verified run execution is not supported on this platform")
-	}
-	hasWorkDir := strings.TrimSpace(manifest.WorkDir) != ""
+	hasWorkDir := verifiedStorage && strings.TrimSpace(manifest.WorkDir) != ""
 	if hasWorkDir && manifest.storage.workDir == nil {
 		return nil, fmt.Errorf("verified work directory handle is missing")
 	}
@@ -390,7 +360,7 @@ func PrepareRunExecutor(manifest RunManifest, command []string) (*PreparedExecut
 		}
 		initialDir = procInitialDirPath(manifest.storage.workDir)
 	}
-	resultFile, err := manifest.storage.dir.createExclusive("result.md")
+	resultFile, err := dir.createExclusive("result.md")
 	if err != nil {
 		if workDirClone != nil {
 			_ = workDirClone.Close()
@@ -403,17 +373,22 @@ func PrepareRunExecutor(manifest RunManifest, command []string) (*PreparedExecut
 		if workDirClone != nil {
 			_ = workDirClone.Close()
 		}
-		_ = manifest.storage.dir.removeIfMatches("result.md", resultInfo)
+		_ = dir.removeIfMatches("result.md", resultInfo)
 		return nil, fmt.Errorf("inspect anchored run result: %w", err)
 	}
-	manifest.storage.resultIdentity = fileSystemIdentity(resultFile, resultInfo)
-	dirClone, err := manifest.storage.dir.cloneHandle()
+	resultIdentity := fileSystemIdentity(resultFile, resultInfo)
+	if verifiedStorage {
+		manifest.storage.resultIdentity = resultIdentity
+	} else {
+		manifest.launchAnchor.resultIdentity = resultIdentity
+	}
+	dirClone, err := dir.cloneHandle()
 	if err != nil {
 		_ = resultFile.Close()
 		if workDirClone != nil {
 			_ = workDirClone.Close()
 		}
-		_ = manifest.storage.dir.removeIfMatches("result.md", resultInfo)
+		_ = dir.removeIfMatches("result.md", resultInfo)
 		return nil, fmt.Errorf("clone verified directory handle: %w", err)
 	}
 	ackRead, ackWrite, err := os.Pipe()
@@ -423,7 +398,7 @@ func PrepareRunExecutor(manifest RunManifest, command []string) (*PreparedExecut
 		if workDirClone != nil {
 			_ = workDirClone.Close()
 		}
-		_ = manifest.storage.dir.removeIfMatches("result.md", resultInfo)
+		_ = dir.removeIfMatches("result.md", resultInfo)
 		return nil, fmt.Errorf("create executor launch acknowledgement pipe: %w", err)
 	}
 	resolvedCommand := make([]string, len(command))
@@ -458,7 +433,7 @@ func PrepareRunExecutor(manifest RunManifest, command []string) (*PreparedExecut
 		ackRead:     ackRead,
 		parentFiles: parentFiles,
 		resultInfo:  resultInfo,
-		dir:         manifest.storage.dir,
+		dir:         dir,
 		keepResult:  resultFile,
 	}, nil
 }

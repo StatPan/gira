@@ -607,6 +607,143 @@ func TestRunExitWatcherRejectsChangedManifestDestinations(t *testing.T) {
 	}
 }
 
+func TestRunExitWatcherRejectsSymlinkParentDestinationEscape(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("test uses Unix symlink traversal semantics")
+	}
+	for _, field := range []string{"manifest_path", "result_path"} {
+		t.Run(field, func(t *testing.T) {
+			stateRoot := t.TempDir()
+			start, err := BuildRunStartReport(RunStartInput{
+				Repo:      RepoRef{Owner: "StatPan", Name: "gira"},
+				Ticket:    1082,
+				RunID:     "watch-escape-" + field,
+				StateRoot: stateRoot,
+				WorkDir:   t.TempDir(),
+				Apply:     true,
+				Exec:      true,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			manifest := start.Manifest
+			manifest.PID = 999999
+			manifest.PIDIdentity = "test-identity"
+			writeRunTestFile(t, manifest.ResultPath, "done\n")
+			input := exitWatchInput(t, manifest, manifest.PID, manifest.PIDIdentity, 10*time.Millisecond)
+			runDir := filepath.Dir(manifest.ManifestPath)
+			outside := t.TempDir()
+			nested := filepath.Join(outside, "nested")
+			if err := os.MkdirAll(nested, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink(nested, filepath.Join(runDir, "escape-link")); err != nil {
+				t.Skipf("symlink unavailable: %v", err)
+			}
+			sep := string(os.PathSeparator)
+			escapedPrefix := runDir + sep + "escape-link" + sep + ".." + sep
+			changed := manifest
+			if field == "manifest_path" {
+				changed.ManifestPath = escapedPrefix + "manifest.json"
+			} else {
+				changed.ResultPath = escapedPrefix + "result.md"
+			}
+			encoded, err := json.MarshalIndent(changed, "", "  ")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(manifest.ManifestPath, append(encoded, '\n'), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if err := waitForRunExit(input); err == nil || !strings.Contains(err.Error(), "run manifest binding changed after launch") {
+				t.Fatalf("waitForRunExit escape error = %v, want binding change refusal", err)
+			}
+			data, err := os.ReadFile(manifest.ManifestPath)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var persisted RunManifest
+			if err := json.Unmarshal(data, &persisted); err != nil {
+				t.Fatal(err)
+			}
+			if persisted.ManifestPath != changed.ManifestPath || persisted.ResultPath != changed.ResultPath ||
+				persisted.Status != "running" || persisted.FinishedAt != "" || persisted.ResultSHA256 != "" {
+				t.Fatalf("watcher changed a manifest with an escaped destination: %+v", persisted)
+			}
+		})
+	}
+}
+
+func TestRunExitWatcherRejectsReplacedReservedOrdinaryResult(t *testing.T) {
+	if !VerifiedExecutorSupported() {
+		t.Skip("ordinary result reservation requires /proc fd path support")
+	}
+	stateRoot := t.TempDir()
+	start, err := BuildRunStartReport(RunStartInput{
+		Repo:      RepoRef{Owner: "StatPan", Name: "gira"},
+		Ticket:    1082,
+		RunID:     "watch-replaced-result",
+		StateRoot: stateRoot,
+		WorkDir:   t.TempDir(),
+		Apply:     true,
+		Exec:      true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	binding, err := BindRunExitWatcher(start.Manifest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = binding.Close() }()
+	bound := binding.BindManifest(start.Manifest)
+	prepared, err := PrepareRunExecutor(bound, []string{"sh", "-c", "exit 0", "sh", bound.ResultPath})
+	if err != nil {
+		t.Fatalf("PrepareRunExecutor: %v", err)
+	}
+	defer func() { _ = prepared.Abort() }()
+	bound.FillStoredResultIdentity()
+	reservedIdentity := bound.ResultIdentity
+	if reservedIdentity == "" {
+		t.Fatal("ordinary executor preparation did not record result identity")
+	}
+	if err := os.Remove(bound.ResultPath); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(bound.ResultPath, []byte("replacement\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	bound.PID = 999999
+	bound.PIDIdentity = "test-identity"
+	encoded, err := json.MarshalIndent(bound, "", "  ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(bound.ManifestPath, append(encoded, '\n'), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	input := exitWatchInput(t, bound, bound.PID, bound.PIDIdentity, 10*time.Millisecond)
+	if err := waitForRunExit(input); err == nil || !strings.Contains(err.Error(), "identity changed after launcher reservation") {
+		debugData, _ := os.ReadFile(bound.ManifestPath)
+		t.Fatalf("waitForRunExit replaced result error = %v, want identity refusal; manifest=%s", err, debugData)
+	}
+	data, err := os.ReadFile(bound.ManifestPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var persisted RunManifest
+	if err := json.Unmarshal(data, &persisted); err != nil {
+		t.Fatal(err)
+	}
+	if persisted.Status != "running" || persisted.FinishedAt != "" || persisted.ResultSHA256 != "" || persisted.ResultIdentity != reservedIdentity {
+		t.Fatalf("watcher finalized a replaced ordinary result: %+v", persisted)
+	}
+	result, err := os.ReadFile(bound.ResultPath)
+	if err != nil || string(result) != "replacement\n" {
+		t.Fatalf("replacement result changed: %q err=%v", result, err)
+	}
+}
+
 func TestBindManifestDoesNotMutateSourceCommand(t *testing.T) {
 	stateRoot := t.TempDir()
 	physicalRuns := filepath.Join(t.TempDir(), "reviews")

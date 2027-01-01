@@ -2462,7 +2462,7 @@ Documented in: `docs/local-runtime-projection-storage.md`, `docs-site/command-re
 
 ## `run complete`
 
-Store an externally executed run result and mark the run completed.
+Store an externally executed run result and mark the run completed or not reviewed.
 
 Discovery tier: `supporting`.
 

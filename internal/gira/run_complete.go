@@ -220,6 +220,8 @@ func BuildRunCompleteReport(input RunCompleteInput) (RunCompleteReport, error) {
 	switch statusBefore {
 	case "completed":
 		return RunCompleteReport{}, fmt.Errorf("run %q is already completed; start a new run instead of overwriting its result", runID)
+	case RunStatusNotReviewed:
+		return RunCompleteReport{}, fmt.Errorf("run %q is not reviewed because no tool execution was recorded; start a new run instead of overwriting its result", runID)
 	case "running":
 		if manifest.PID > 0 && runProcessRunning(manifest.PID, manifest.PIDIdentity) {
 			return RunCompleteReport{}, fmt.Errorf("run %q is still running (pid %d); wait for it to exit before completing it", runID, manifest.PID)
@@ -252,7 +254,15 @@ func BuildRunCompleteReport(input RunCompleteInput) (RunCompleteReport, error) {
 	}
 	digest := sha256.Sum256(input.Result)
 	manifest.ResultPath = resultPath
-	manifest.Status = "completed"
+	notReviewed, err := reviewerRunRecordedWithoutToolsInDir(manifest, runDirHandle)
+	if err != nil {
+		return RunCompleteReport{}, err
+	}
+	if notReviewed {
+		manifest.Status = RunStatusNotReviewed
+	} else {
+		manifest.Status = "completed"
+	}
 	manifest.LastObservedAt = now.Format(time.RFC3339)
 	manifest.FinishedAt = manifest.LastObservedAt
 	report := RunCompleteReport{
@@ -267,7 +277,9 @@ func BuildRunCompleteReport(input RunCompleteInput) (RunCompleteReport, error) {
 		Manifest:      manifest,
 		NextStep:      fmt.Sprintf("gira run status --id %s", runID),
 	}
-	if strings.EqualFold(strings.TrimSpace(manifest.Role), "reviewer") && manifest.Ticket > 0 {
+	if notReviewed {
+		report.NextStep = fmt.Sprintf("run %s is not reviewed because no tool execution was recorded; start a new reviewer run and do not create a receipt", runID)
+	} else if strings.EqualFold(strings.TrimSpace(manifest.Role), "reviewer") && manifest.Ticket > 0 {
 		report.NextStep = fmt.Sprintf("gira run receipt --id %s --ticket %d --implementer-id IMPLEMENTER --implementer-run-ref gira-run:IMPLEMENTER_RUN --dry-run", runID, manifest.Ticket)
 	}
 	if input.DryRun {

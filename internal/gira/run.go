@@ -551,7 +551,11 @@ func BuildRunStatusReport(input RunSelectInput) (RunStatusReport, error) {
 			}
 		}
 		manifest = &refreshed
-		next = fmt.Sprintf("gira run collect --id %s", manifest.RunID)
+		if manifest.Status == RunStatusNotReviewed {
+			next = fmt.Sprintf("run %s is not reviewed because no tool execution was recorded; start a new reviewer run and do not create a receipt", manifest.RunID)
+		} else {
+			next = fmt.Sprintf("gira run collect --id %s", manifest.RunID)
+		}
 	}
 	return RunStatusReport{SchemaVersion: RunStatusReportVersion, Manifest: manifest, Matches: matches, NextStep: next}, nil
 }
@@ -636,7 +640,7 @@ func refreshRunManifest(manifest RunManifest, now time.Time, inspect func(RunMan
 		now = time.Now().UTC()
 	}
 	if manifest.Status != "running" {
-		if manifest.Status == "completed" {
+		if manifest.Status == "completed" || manifest.Status == RunStatusNotReviewed {
 			exists, hasContent, digest, identity, exitCode, err := inspect(manifest, manifest.ResultSealRequired, true)
 			if err != nil {
 				return manifest, false, fmt.Errorf("verify completed run result: %w", err)
@@ -659,6 +663,16 @@ func refreshRunManifest(manifest RunManifest, now time.Time, inspect func(RunMan
 				manifest.ResultSHA256 = digest
 				changed = true
 			}
+			if manifest.Status == "completed" {
+				notReviewed, err := reviewerRunRecordedWithoutTools(manifest)
+				if err != nil {
+					return manifest, false, err
+				}
+				if notReviewed {
+					manifest.Status = RunStatusNotReviewed
+					changed = true
+				}
+			}
 			return manifest, changed, nil
 		}
 		return manifest, false, nil
@@ -673,7 +687,15 @@ func refreshRunManifest(manifest RunManifest, now time.Time, inspect func(RunMan
 		return manifest, false, fmt.Errorf("verify running run result: %w", err)
 	}
 	if exists && hasContent && finalized && exitCode == 0 {
-		refreshed.Status = "completed"
+		status := "completed"
+		notReviewed, err := reviewerRunRecordedWithoutTools(manifest)
+		if err != nil {
+			return manifest, false, err
+		}
+		if notReviewed {
+			status = RunStatusNotReviewed
+		}
+		refreshed.Status = status
 		refreshed.ResultSHA256 = digest
 		if identity != "" && refreshed.ResultIdentity == "" {
 			refreshed.ResultIdentity = identity

@@ -201,6 +201,14 @@ Changed:
 
 Fixed:
 
+- Reviewer runs whose event log exists but records no tool execution now
+  refresh and complete as `not_reviewed` instead of `completed`, and
+  `gira run receipt` refuses them without changing their verdict or retrying
+  automatically. Already completed reviewer manifests are reclassified on the
+  next status refresh. Tools, text-only messages, reasoning, and todo-list
+  updates are distinguished from real tool activity; external runs without an
+  event log retain their existing completion behavior.
+
 - `ticket new --start` preflights the worktree before creating the issue, so a
   dirty checkout fails without a partial ticket, and a start failure after
   creation names the created issue and the `gira ticket start N` recovery.

@@ -190,6 +190,9 @@ func BuildWorkspaceInitReport(input WorkspaceInitInput) (WorkspaceInitReport, er
 			if err := validateRepoLocalConfigRepo(configPath); err != nil {
 				return report, fmt.Errorf("validate existing repo-local config before merge: %w", err)
 			}
+			if _, err := workspaceInitCheckoutRepo(input.ConfigRoot, input.Path, inbox.FullName(), normalizedRepos); err != nil {
+				return report, err
+			}
 		}
 		if input.DryRun {
 			return report, nil
@@ -264,13 +267,17 @@ func workspaceInitCheckoutRepo(configRoot string, path string, inboxRepo string,
 	if err != nil {
 		return "", err
 	}
+	matched := map[string]RepoRef{}
+	record := func(repo RepoRef) {
+		matched[strings.ToLower(repo.FullName())] = repo
+	}
 	if probe != "" {
 		origin, ok, err := repoContextFromGitOrigin(probe, ExecCommandRunner{})
 		if err != nil {
 			return "", fmt.Errorf("workspace init could not determine checkout repository: %w", err)
 		}
 		if ok {
-			return origin.FullName(), nil
+			record(origin)
 		}
 	}
 	bases := []string{}
@@ -289,10 +296,6 @@ func workspaceInitCheckoutRepo(configRoot string, path string, inboxRepo string,
 				bases = append(bases, filepath.Clean(top))
 			}
 		}
-	}
-	matched := map[string]RepoRef{}
-	record := func(repo RepoRef) {
-		matched[strings.ToLower(repo.FullName())] = repo
 	}
 	for _, base := range bases {
 		for _, configPath := range []string{filepath.Join(base, ".gira", "config.toml"), filepath.Join(base, ".gira", "config.yaml")} {

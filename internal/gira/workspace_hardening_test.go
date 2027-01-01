@@ -923,3 +923,59 @@ func TestWorkspaceInitNoOriginPrefersRegisteredCheckoutIdentityOverInbox(t *test
 		t.Fatalf("workspace init did not preserve registered checkout identity:\n%s", report.Content)
 	}
 }
+
+func TestWorkspaceInitMergeOriginlessRejectsConflictingRepoIdentity(t *testing.T) {
+	for _, mode := range []string{"sibling_toml", "registered_checkout"} {
+		for _, dryRun := range []bool{true, false} {
+			t.Run(fmt.Sprintf("%s_dryRun=%t", mode, dryRun), func(t *testing.T) {
+				dir := chdirTemp(t)
+				root := defaultGlobalConfigRootForTest(t)
+				configPath := filepath.Join(dir, ".gira", "config.yaml")
+				writeTestFile(t, configPath, "repo: StatPan/draft\nprofiles:\n  default:\n    labels: []\n")
+				if mode == "sibling_toml" {
+					writeTestFile(t, filepath.Join(dir, ".gira", "config.toml"), "repo = \"Other/repo\"\n")
+				} else {
+					writeTestFile(t, filepath.Join(root, "repos", "Other", "repo.yaml"), fmt.Sprintf("repo: Other/repo\npath: %s\n", filepath.ToSlash(dir)))
+				}
+				_, err := BuildWorkspaceInitReport(WorkspaceInitInput{
+					InboxRepo: "StatPan/backlog",
+					Repos:     []string{"StatPan/draft"},
+					Path:      dir,
+					Merge:     true,
+					DryRun:    dryRun,
+					Apply:     !dryRun,
+				})
+				if err == nil || !strings.Contains(err.Error(), "conflicting identities") {
+					t.Fatalf("merge accepted conflicting repo identity: %v", err)
+				}
+				if got := readText(t, configPath); strings.Contains(got, "workspace:") {
+					t.Fatalf("merge wrote workspace despite conflicting identity:\n%s", got)
+				}
+			})
+		}
+	}
+}
+
+func TestWorkspaceInitOriginPresentRejectsConflictingSiblingTOMLBeforeWrite(t *testing.T) {
+	for _, dryRun := range []bool{true, false} {
+		t.Run(fmt.Sprintf("dryRun=%t", dryRun), func(t *testing.T) {
+			dir := chdirTemp(t)
+			defaultGlobalConfigRootForTest(t)
+			initCheckoutWithOrigin(t, dir, "https://github.com/StatPan/checkout.git")
+			writeTestFile(t, filepath.Join(dir, ".gira", "config.toml"), "repo = \"Other/repo\"\n")
+			_, err := BuildWorkspaceInitReport(WorkspaceInitInput{
+				InboxRepo: "StatPan/backlog",
+				Repos:     []string{"StatPan/checkout"},
+				Path:      dir,
+				DryRun:    dryRun,
+				Apply:     !dryRun,
+			})
+			if err == nil || !strings.Contains(err.Error(), "conflicting identities") {
+				t.Fatalf("workspace init accepted conflicting sibling TOML: %v", err)
+			}
+			if _, statErr := os.Stat(filepath.Join(dir, ".gira", "config.yaml")); !os.IsNotExist(statErr) {
+				t.Fatalf("workspace init wrote config.yaml despite sibling TOML conflict: statErr=%v", statErr)
+			}
+		})
+	}
+}

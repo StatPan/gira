@@ -368,11 +368,18 @@ func validateRemoteBranchExists(remote string, branch string, runner CommandRunn
 	if err := validateGitRemoteName(remote); err != nil {
 		return err
 	}
-	if _, err := runner.Run("git", "ls-remote", "--exit-code", "--heads", remote, branch); err != nil {
-		if strings.Contains(err.Error(), "exit status 2") || strings.Contains(err.Error(), "exit status 1") {
+	if err := validateGitBranchPushName(branch); err != nil {
+		return fmt.Errorf("invalid base branch %q: %w", branch, err)
+	}
+	out, err := runner.Run("git", "ls-remote", "--exit-code", "--heads", remote, branch)
+	if err != nil {
+		if isGitRemoteBranchAbsentError(err) {
 			return fmt.Errorf("base branch %q does not exist on %s", branch, remote)
 		}
 		return fmt.Errorf("validate base branch %q on %s: %w", branch, remote, err)
+	}
+	if sha, ok := exactRemoteBranchHeadFromLSRemote(out, branch); !ok || sha == "" {
+		return fmt.Errorf("base branch %q does not exist on %s", branch, remote)
 	}
 	return nil
 }

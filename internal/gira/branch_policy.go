@@ -269,6 +269,9 @@ func branchPolicyAllowsBase(policy ResolvedBranchPolicy, branch string) bool {
 	if branch == "" {
 		return false
 	}
+	if err := validateGitBranchPushName(branch); err != nil {
+		return false
+	}
 	for _, candidate := range policy.Targets {
 		if strings.TrimSpace(candidate) == branch {
 			return true

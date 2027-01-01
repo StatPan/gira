@@ -248,7 +248,7 @@ func TestStartWorkExplicitModeBindsCurrentBranchWithoutCheckout(t *testing.T) {
 	if err != nil || result.Branch != "release/fix-queue" || result.BranchStrategy != "current" || result.CreatedBranch {
 		t.Fatalf("unexpected current-branch bind: result=%+v err=%v", result, err)
 	}
-	if containsCall(runner.calls, "git checkout release/fix-queue") || containsCall(runner.calls, "git push -u origin refs/heads/release/fix-queue:refs/heads/release/fix-queue") {
+	if containsCall(runner.calls, "git checkout release/fix-queue") || containsCall(runner.calls, "git push --no-follow-tags origin abc123:refs/heads/release/fix-queue") {
 		t.Fatalf("current-branch bind must not checkout or push: %v", runner.calls)
 	}
 	if !containsCallWith(runner.calls, "gh api repos/StatPan/gira/issues/126 -X PATCH -f body=", "work_branch_source: current") {
@@ -277,7 +277,7 @@ func TestStartWorkExplicitModeAdoptsExistingBranchWithoutCheckout(t *testing.T) 
 	if err != nil || result.Branch != "team/release-fix" || result.BranchStrategy != "adopt" || result.CreatedBranch {
 		t.Fatalf("unexpected existing-branch adoption: result=%+v err=%v", result, err)
 	}
-	if containsCall(runner.calls, "git checkout team/release-fix") || containsCall(runner.calls, "git push -u origin refs/heads/team/release-fix:refs/heads/team/release-fix") {
+	if containsCall(runner.calls, "git checkout team/release-fix") || containsCall(runner.calls, "git push --no-follow-tags origin abc123:refs/heads/team/release-fix") {
 		t.Fatalf("adoption must not checkout or push: %v", runner.calls)
 	}
 	if !containsCallWith(runner.calls, "gh api repos/StatPan/gira/issues/126 -X PATCH -f body=", "work_branch_source: adopted") {
@@ -1276,17 +1276,17 @@ func TestOpenWorkPRDryRunReportsMissingLinkedPR(t *testing.T) {
 	if !containsCall(result.Approval.Blockers, "branch_push_required") || result.Approval.Warnings == nil || result.Approval.PostApplyVerification != "gira ticket status 126 --repo StatPan/gira --json" {
 		t.Fatalf("unexpected PR approval verification fields: %+v", result.Approval)
 	}
-	if result.PushRemote != "origin" || result.LocalGit != "git push -u origin <validated-ticket-branch>" {
+	if result.PushRemote != "origin" || result.LocalGit != "git push --no-follow-tags origin <validated-commit>:refs/heads/<validated-ticket-branch>" {
 		t.Fatalf("expected explicit local git boundary, got %+v", result)
 	}
 	formatted := FormatWorkPR(result)
-	if !strings.Contains(formatted, `local_git="git push -u origin <validated-ticket-branch>"`) {
+	if !strings.Contains(formatted, `local_git="git push --no-follow-tags origin <validated-commit>:refs/heads/<validated-ticket-branch>"`) {
 		t.Fatalf("formatted output missing local git boundary:\n%s", formatted)
 	}
 	if containsCall(runner.calls, "gh pr create --repo StatPan/gira --title feat: Work command --body Closes #126 --base main") {
 		t.Fatalf("dry-run should not create PR, calls=%v", runner.calls)
 	}
-	if containsCall(runner.calls, "git push -u origin refs/heads/issue-126-work-command:refs/heads/issue-126-work-command") {
+	if containsCall(runner.calls, "git push --no-follow-tags origin abc123:refs/heads/issue-126-work-command") {
 		t.Fatalf("dry-run should not push branch, calls=%v", runner.calls)
 	}
 }
@@ -1301,7 +1301,8 @@ func TestOpenWorkPRApplyPushesUnpushedTicketBranch(t *testing.T) {
 		"git branch --show-current": []byte("issue-126-work-command\n"),
 		"git rev-parse HEAD":        []byte("abc123\n"),
 		"git ls-remote --exit-code --heads origin issue-126-work-command":                                                                  []byte("abc123\trefs/heads/issue-126-work-command"),
-		"git push -u origin refs/heads/issue-126-work-command:refs/heads/issue-126-work-command":                                           nil,
+		"git push --no-follow-tags origin abc123:refs/heads/issue-126-work-command":                                                        nil,
+		"git branch --set-upstream-to=origin/issue-126-work-command issue-126-work-command":                                                nil,
 		"gh pr create --repo StatPan/gira --title feat: Work command --body Closes #126 --base main --head issue-126-work-command --draft": []byte("https://github.com/StatPan/gira/pull/204\n"),
 	}, queues: map[string][][]byte{
 		"gh api repos/StatPan/gira/issues/126/timeline --paginate": {workTimelineEmpty(), workTimelineEmpty(), workTimelinePR(204)},
@@ -1321,7 +1322,7 @@ func TestOpenWorkPRApplyPushesUnpushedTicketBranch(t *testing.T) {
 	if result.Branch != "issue-126-work-command" || result.BranchPush != "applied" || result.PRNumber != 204 {
 		t.Fatalf("expected pushed branch and created PR, got %+v", result)
 	}
-	pushIndex := callIndex(runner.calls, "git push -u origin refs/heads/issue-126-work-command:refs/heads/issue-126-work-command")
+	pushIndex := callIndex(runner.calls, "git push --no-follow-tags origin abc123:refs/heads/issue-126-work-command")
 	createIndex := callIndex(runner.calls, "gh pr create --repo StatPan/gira --title feat: Work command --body Closes #126 --base main --head issue-126-work-command --draft")
 	if pushIndex < 0 || createIndex < 0 || pushIndex > createIndex {
 		t.Fatalf("expected push before PR create, calls=%v", runner.calls)
@@ -1374,14 +1375,15 @@ func TestOpenWorkPRApplyPushesWhenUpstreamIsBaseBranch(t *testing.T) {
 		"gh api repos/StatPan/gira/issues/126/timeline --paginate": workTimelineEmpty(),
 		"gh api repos/StatPan/gira/pulls/204":                      workRESTPullFixture(204, "open", false, "issue-126-work-command", "main"),
 		"gh pr list --repo StatPan/gira --state all --search repo:StatPan/gira is:pr 126 --json number,title,body,state,url,author,reviewDecision,isDraft,mergeStateStatus,statusCheckRollup,headRefName,baseRefName,headRefOid,baseRefOid --limit 20": []byte(`[]`),
-		"git branch --show-current":                                                              []byte("issue-126-work-command\n"),
-		"git rev-parse --abbrev-ref --symbolic-full-name @{u}":                                   []byte("origin/main\n"),
-		"git rev-list --left-right --count HEAD...@{u}":                                          []byte("0\t0\n"),
-		"git ls-remote --exit-code --heads origin main":                                          []byte("abc123\trefs/heads/main"),
-		"git rev-parse @{u}":                                                                     []byte("abc123\n"),
-		"git rev-parse HEAD":                                                                     []byte("abc123\n"),
-		"git ls-remote --exit-code --heads origin issue-126-work-command":                        []byte("abc123\trefs/heads/issue-126-work-command"),
-		"git push -u origin refs/heads/issue-126-work-command:refs/heads/issue-126-work-command": nil,
+		"git branch --show-current":                                                         []byte("issue-126-work-command\n"),
+		"git rev-parse --abbrev-ref --symbolic-full-name @{u}":                              []byte("origin/main\n"),
+		"git rev-list --left-right --count HEAD...@{u}":                                     []byte("0\t0\n"),
+		"git ls-remote --exit-code --heads origin main":                                     []byte("abc123\trefs/heads/main"),
+		"git rev-parse @{u}":                                                                []byte("abc123\n"),
+		"git rev-parse HEAD":                                                                []byte("abc123\n"),
+		"git ls-remote --exit-code --heads origin issue-126-work-command":                   []byte("abc123\trefs/heads/issue-126-work-command"),
+		"git push --no-follow-tags origin abc123:refs/heads/issue-126-work-command":         nil,
+		"git branch --set-upstream-to=origin/issue-126-work-command issue-126-work-command": nil,
 		"gh pr create --repo StatPan/gira --title feat: Work command --body Closes #126 --base main --head issue-126-work-command": []byte("https://github.com/StatPan/gira/pull/204\n"),
 		"gh api repos/StatPan/gira/issues/126/labels/status:in-progress -X DELETE":                                                 nil,
 		"gh api repos/StatPan/gira/issues/126/labels -X POST -f labels[]=status:in-review":                                         nil,
@@ -1416,8 +1418,10 @@ func TestOpenWorkPRApplyRejectsUnsafeTicketBranchBeforePush(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "invalid git push branch") {
 		t.Fatalf("expected unsafe branch error, got %v", err)
 	}
-	if containsCall(runner.calls, "git push -u origin issue-126-work-command:refs/heads/main") {
-		t.Fatalf("unsafe branch should not be pushed, calls=%v", runner.calls)
+	for _, call := range runner.calls {
+		if strings.HasPrefix(call, "git push ") {
+			t.Fatalf("unsafe branch should not be pushed, calls=%v", runner.calls)
+		}
 	}
 }
 
@@ -1430,8 +1434,8 @@ func TestOpenWorkPRApplySanitizesPushFailure(t *testing.T) {
 		"git branch --show-current": []byte("issue-126-work-command\n"),
 		"git rev-parse HEAD":        []byte("abc123\n"),
 	}, errs: map[string]error{
-		"git rev-parse --abbrev-ref --symbolic-full-name @{u}":                                   fmt.Errorf("fatal: no upstream configured: exit status 128"),
-		"git push -u origin refs/heads/issue-126-work-command:refs/heads/issue-126-work-command": fmt.Errorf("remote https://token@example.invalid/repo denied"),
+		"git rev-parse --abbrev-ref --symbolic-full-name @{u}":                      fmt.Errorf("fatal: no upstream configured: exit status 128"),
+		"git push --no-follow-tags origin abc123:refs/heads/issue-126-work-command": fmt.Errorf("remote https://token@example.invalid/repo denied"),
 	}}
 
 	_, err := OpenWorkPR(repo, 126, false, false, runner)
@@ -1466,7 +1470,8 @@ func TestOpenWorkPRApplyAcceptsValidCustomBranchWithAdvisory(t *testing.T) {
 		"git branch --show-current": []byte("team/work-command\n"),
 		"git rev-parse HEAD":        []byte("abc123\n"),
 		"git ls-remote --exit-code --heads origin team/work-command":                                                          []byte("abc123\trefs/heads/team/work-command"),
-		"git push -u origin refs/heads/team/work-command:refs/heads/team/work-command":                                        nil,
+		"git push --no-follow-tags origin abc123:refs/heads/team/work-command":                                                nil,
+		"git branch --set-upstream-to=origin/team/work-command team/work-command":                                             nil,
 		"gh pr create --repo StatPan/gira --title feat: Work command --body Closes #126 --base main --head team/work-command": []byte("https://github.com/StatPan/gira/pull/204\n"),
 		"gh api repos/StatPan/gira/issues/126/labels/status:in-progress -X DELETE":                                            nil,
 		"gh api repos/StatPan/gira/issues/126/labels -X POST -f labels[]=status:in-review":                                    nil,
@@ -1488,7 +1493,7 @@ func TestOpenWorkPRApplyAcceptsValidCustomBranchWithAdvisory(t *testing.T) {
 	if result.Branch != "team/work-command" || result.BranchPush != "applied" || !result.Created || !containsString(result.Warnings, "branch_name_differs_from_suggestion") {
 		t.Fatalf("expected custom branch to be created with advisory, got %+v", result)
 	}
-	if !containsCall(runner.calls, "git push -u origin refs/heads/team/work-command:refs/heads/team/work-command") {
+	if !containsCall(runner.calls, "git push --no-follow-tags origin abc123:refs/heads/team/work-command") {
 		t.Fatalf("custom branch should be pushed, calls=%v", runner.calls)
 	}
 }

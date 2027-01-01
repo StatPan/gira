@@ -858,3 +858,68 @@ func TestRegisteredPathWorkspaceNoLongerContainingCheckoutIsRejected(t *testing.
 		t.Fatalf("ResolveProjectsSyncWorkspaceConfig accepted stale named workspace: %v", err)
 	}
 }
+
+func TestRegisteredPathWithoutOriginRejectsLocalConflictBeforeMatchingGlobalDefault(t *testing.T) {
+	for _, source := range []string{"yaml", "toml"} {
+		t.Run(source, func(t *testing.T) {
+			dir := chdirTemp(t)
+			root := defaultGlobalConfigRootForTest(t)
+			writeTestFile(t, filepath.Join(root, "config.yaml"), "default_workspace: other\n")
+			writeTestFile(t, filepath.Join(root, "workspaces", "other.yaml"), "workspace:\n  name: other\n  owner: Other\n  inbox_repo: Other/backlog\n  repos:\n    - Other/repo\n")
+			writeTestFile(t, filepath.Join(root, "workspaces", "registered.yaml"), "workspace:\n  name: registered\n  owner: Origin\n  inbox_repo: Origin/backlog\n  repos:\n    - Origin/repo\n")
+			writeTestFile(t, filepath.Join(root, "repos", "Origin", "repo.yaml"), fmt.Sprintf("repo: Origin/repo\npath: %s\nworkspace:\n  name: registered\n", filepath.ToSlash(dir)))
+			if source == "yaml" {
+				writeTestFile(t, filepath.Join(dir, ".gira", "config.yaml"), "repo: Other/repo\n")
+			} else {
+				writeTestFile(t, filepath.Join(dir, ".gira", "config.toml"), "repo = \"Other/repo\"\n")
+			}
+
+			if _, err := ResolveWorkspaceConfig(""); err == nil || !strings.Contains(err.Error(), "repo-local config declares repo Other/repo") {
+				t.Fatalf("ResolveWorkspaceConfig accepted conflicting local identity through global default: %v", err)
+			}
+			if _, err := ResolveProjectsSyncWorkspaceConfig(""); err == nil || !strings.Contains(err.Error(), "repo-local config declares repo Other/repo") {
+				t.Fatalf("ResolveProjectsSyncWorkspaceConfig accepted conflicting local identity through global default: %v", err)
+			}
+		})
+	}
+}
+
+func TestWorkspaceInitNoOriginPrefersExistingTOMLIdentityOverInbox(t *testing.T) {
+	defaultGlobalConfigRootForTest(t)
+	dir := chdirTemp(t)
+	writeTestFile(t, filepath.Join(dir, ".gira", "config.toml"), "repo = \"StatPan/real\"\n")
+	report, err := BuildWorkspaceInitReport(WorkspaceInitInput{
+		Name:      "personal",
+		Owner:     "StatPan",
+		InboxRepo: "StatPan/backlog",
+		Repos:     []string{"StatPan/real"},
+		Path:      dir,
+		DryRun:    true,
+	})
+	if err != nil {
+		t.Fatalf("BuildWorkspaceInitReport error: %v", err)
+	}
+	if !strings.HasPrefix(report.Content, "repo: StatPan/real\n") {
+		t.Fatalf("workspace init did not preserve existing TOML identity:\n%s", report.Content)
+	}
+}
+
+func TestWorkspaceInitNoOriginPrefersRegisteredCheckoutIdentityOverInbox(t *testing.T) {
+	dir := chdirTemp(t)
+	root := defaultGlobalConfigRootForTest(t)
+	writeTestFile(t, filepath.Join(root, "repos", "Origin", "repo.yaml"), fmt.Sprintf("repo: Origin/repo\npath: %s\n", filepath.ToSlash(dir)))
+	report, err := BuildWorkspaceInitReport(WorkspaceInitInput{
+		Name:      "personal",
+		Owner:     "StatPan",
+		InboxRepo: "StatPan/backlog",
+		Repos:     []string{"Origin/repo"},
+		Path:      dir,
+		DryRun:    true,
+	})
+	if err != nil {
+		t.Fatalf("BuildWorkspaceInitReport error: %v", err)
+	}
+	if !strings.HasPrefix(report.Content, "repo: Origin/repo\n") {
+		t.Fatalf("workspace init did not preserve registered checkout identity:\n%s", report.Content)
+	}
+}

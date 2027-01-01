@@ -393,16 +393,6 @@ func resolveWorkspaceConfigFromGlobalRegistry(configRoot string) (WorkspaceConfi
 	if err != nil {
 		return WorkspaceConfigResolved{}, false, err
 	}
-	if cfg, err := LoadGlobalConfig(root); err == nil && strings.TrimSpace(cfg.DefaultWorkspace) != "" {
-		resolved, err := resolveGlobalWorkspaceConfig(root, cfg.DefaultWorkspace)
-		if err != nil {
-			return resolved, false, err
-		}
-		if err := verifyGlobalWorkspaceMatchesCheckout(resolved, root); err != nil {
-			return WorkspaceConfigResolved{}, false, err
-		}
-		return resolved, true, nil
-	}
 	ctx, ctxOK, err := repoContextFromGlobalPath(root, ".")
 	if err != nil {
 		return WorkspaceConfigResolved{}, false, err
@@ -414,17 +404,27 @@ func resolveWorkspaceConfigFromGlobalRegistry(configRoot string) (WorkspaceConfi
 		if err := validateRegisteredPathCheckout(ctx); err != nil {
 			return WorkspaceConfigResolved{}, false, err
 		}
-		if ctx.GlobalRepo != nil && strings.TrimSpace(ctx.GlobalRepo.Workspace.Name) != "" {
-			name := ctx.GlobalRepo.Workspace.Name
-			resolved, err := resolveGlobalWorkspaceConfig(root, name)
-			if err != nil {
-				return resolved, false, err
-			}
-			if !globalWorkspaceContainsRepo(resolved, ctx.Repo) {
-				return WorkspaceConfigResolved{}, false, fmt.Errorf("workspace config unavailable: global workspace %q does not contain registered checkout repo %s", name, ctx.Repo.FullName())
-			}
-			return resolved, true, nil
+	}
+	if cfg, err := LoadGlobalConfig(root); err == nil && strings.TrimSpace(cfg.DefaultWorkspace) != "" {
+		resolved, err := resolveGlobalWorkspaceConfig(root, cfg.DefaultWorkspace)
+		if err != nil {
+			return resolved, false, err
 		}
+		if err := verifyGlobalWorkspaceMatchesCheckout(resolved, root); err != nil {
+			return WorkspaceConfigResolved{}, false, err
+		}
+		return resolved, true, nil
+	}
+	if ctxOK && ctx.GlobalRepo != nil && strings.TrimSpace(ctx.GlobalRepo.Workspace.Name) != "" {
+		name := ctx.GlobalRepo.Workspace.Name
+		resolved, err := resolveGlobalWorkspaceConfig(root, name)
+		if err != nil {
+			return resolved, false, err
+		}
+		if !globalWorkspaceContainsRepo(resolved, ctx.Repo) {
+			return WorkspaceConfigResolved{}, false, fmt.Errorf("workspace config unavailable: global workspace %q does not contain registered checkout repo %s", name, ctx.Repo.FullName())
+		}
+		return resolved, true, nil
 	}
 	if _, ok, err := localWorkspaceConfigPath(); err != nil {
 		return WorkspaceConfigResolved{}, false, err

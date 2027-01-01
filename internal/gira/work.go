@@ -1034,6 +1034,7 @@ func OpenWorkPRWithOptions(repo RepoRef, issueNumber int, options WorkPROptions,
 	if err != nil {
 		return WorkPRResult{}, err
 	}
+	initialWorkBranch := recordedWorkBranchForPR(issue)
 	base, recordedBase, err := resolveTicketPRBaseDeferred(repo, issue, runner)
 	if err != nil {
 		return WorkPRResult{}, err
@@ -1264,6 +1265,9 @@ func OpenWorkPRWithOptions(repo RepoRef, issueNumber int, options WorkPROptions,
 		return result, err
 	}
 	prePushWorkBranch := recordedWorkBranchForPR(prePushIssue)
+	if prePushWorkBranch != initialWorkBranch {
+		return result, fmt.Errorf("recorded work branch changed from %q to %q before branch publication; review the ticket and retry", initialWorkBranch, prePushWorkBranch)
+	}
 	if err := validateFreshIssueEligibility(prePushIssue, prStatus); err != nil {
 		return result, err
 	}
@@ -1380,6 +1384,21 @@ func OpenWorkPRWithOptions(repo RepoRef, issueNumber int, options WorkPROptions,
 	}
 	if finalBranch != strings.TrimSpace(push.Branch) {
 		return result, fmt.Errorf("refusing to create ticket PR: current branch %q does not match validated branch %q", finalBranch, push.Branch)
+	}
+	finalHeadOut, err := runner.Run("git", "rev-parse", "HEAD")
+	if err != nil {
+		return result, fmt.Errorf("verify local head before PR create: %w", err)
+	}
+	finalHead := strings.TrimSpace(string(finalHeadOut))
+	if finalHead == "" || finalHead != push.Commit {
+		return result, fmt.Errorf("refusing to create ticket PR: local head changed after branch publication; review commits and retry")
+	}
+	finalRemoteHead, err := liveRemoteBranchHeadSHA("origin", push.Branch, runner)
+	if err != nil {
+		return result, err
+	}
+	if finalRemoteHead == "" || finalRemoteHead != push.Commit {
+		return result, fmt.Errorf("refusing to create ticket PR: remote branch %s/%s no longer matches validated commit after discovery; retry", "origin", push.Branch)
 	}
 	createTitle, createBody := "", ""
 	if customTitle {
@@ -2098,6 +2117,7 @@ type workPRBranchPush struct {
 	Remote   string
 	Status   string
 	LocalGit string
+	Commit   string
 	Warnings []string
 }
 
@@ -2135,9 +2155,15 @@ func prepareWorkPRBranchPush(repo RepoRef, issue devStartIssue, issueNumber int,
 		warnings = append(warnings, "branch_name_differs_from_suggestion")
 	}
 	localGit := fmt.Sprintf("git push -u %s <validated-ticket-branch>", remote)
+	verifiedRemote := false
+	localHead := ""
 	if upstreamOut, err := runner.Run("git", "rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}"); err == nil {
 		upstream := strings.TrimSpace(string(upstreamOut))
 		if upstream == remote+"/"+currentBranch {
+			trackingSHA, trackingErr := localUpstreamTrackingSHA(runner)
+			if trackingErr != nil {
+				return workPRBranchPush{}, trackingErr
+			}
 			ahead, behind, divergenceErr := workBranchDivergenceFromUpstream(runner)
 			if divergenceErr != nil {
 				return workPRBranchPush{}, divergenceErr
@@ -2150,26 +2176,51 @@ func prepareWorkPRBranchPush(repo RepoRef, issue devStartIssue, issueNumber int,
 				return workPRBranchPush{}, liveErr
 			}
 			if liveSHA != "" {
-				trackingSHA, trackingErr := localUpstreamTrackingSHA(runner)
-				if trackingErr != nil {
-					return workPRBranchPush{}, trackingErr
-				}
 				if liveSHA != trackingSHA {
 					return workPRBranchPush{}, fmt.Errorf("remote branch %s/%s does not match local tracking ref; fetch and reconcile before creating a PR", remote, currentBranch)
 				}
-				if ahead == 0 {
-					return workPRBranchPush{Branch: currentBranch, Remote: remote, Status: "skipped", LocalGit: localGit, Warnings: warnings}, nil
+				var headErr error
+				localHead, headErr = localBranchHeadSHA(runner)
+				if headErr != nil {
+					return workPRBranchPush{}, headErr
 				}
+				if ahead == 0 {
+					if localHead != liveSHA {
+						return workPRBranchPush{}, fmt.Errorf("local branch %s does not match live remote %s/%s; fetch and reconcile before creating a PR", currentBranch, remote, currentBranch)
+					}
+					return workPRBranchPush{Branch: currentBranch, Remote: remote, Status: "skipped", LocalGit: localGit, Commit: localHead, Warnings: warnings}, nil
+				}
+				if localHead == liveSHA {
+					return workPRBranchPush{Branch: currentBranch, Remote: remote, Status: "skipped", LocalGit: localGit, Commit: localHead, Warnings: warnings}, nil
+				}
+				verifiedRemote = true
 			}
 		}
 	}
 	if dryRun {
-		return workPRBranchPush{Branch: currentBranch, Remote: remote, Status: "planned", LocalGit: localGit, Warnings: warnings}, nil
+		return workPRBranchPush{Branch: currentBranch, Remote: remote, Status: "planned", LocalGit: localGit, Commit: localHead, Warnings: warnings}, nil
 	}
-	if _, err := runner.Run("git", "push", "-u", remote, currentBranch); err != nil {
-		return workPRBranchPush{Branch: currentBranch, Remote: remote, Status: "failed", LocalGit: localGit, Warnings: warnings}, fmt.Errorf("push ticket branch before PR create failed; inspect local git output and credentials outside Gira logs")
+	if localHead == "" {
+		var headErr error
+		localHead, headErr = localBranchHeadSHA(runner)
+		if headErr != nil {
+			return workPRBranchPush{}, headErr
+		}
 	}
-	return workPRBranchPush{Branch: currentBranch, Remote: remote, Status: "applied", LocalGit: localGit, Warnings: warnings}, nil
+	branchRef := "refs/heads/" + currentBranch
+	if _, err := runner.Run("git", "push", "-u", remote, branchRef+":"+branchRef); err != nil {
+		return workPRBranchPush{Branch: currentBranch, Remote: remote, Status: "failed", LocalGit: localGit, Commit: localHead, Warnings: warnings}, fmt.Errorf("push ticket branch before PR create failed; inspect local git output and credentials outside Gira logs")
+	}
+	if verifiedRemote {
+		pushedHead, err := localBranchHeadSHA(runner)
+		if err != nil {
+			return workPRBranchPush{}, err
+		}
+		if pushedHead != localHead {
+			return workPRBranchPush{}, fmt.Errorf("local branch %s changed during publication; inspect commits and retry", currentBranch)
+		}
+	}
+	return workPRBranchPush{Branch: currentBranch, Remote: remote, Status: "applied", LocalGit: localGit, Commit: localHead, Warnings: warnings}, nil
 }
 
 func workBranchDivergenceFromUpstream(runner CommandRunner) (int, int, error) {
@@ -2219,6 +2270,18 @@ func isGitRemoteBranchAbsentError(err error) bool {
 		return true
 	}
 	return false
+}
+
+func localBranchHeadSHA(runner CommandRunner) (string, error) {
+	out, err := runner.Run("git", "rev-parse", "HEAD")
+	if err != nil {
+		return "", fmt.Errorf("verify local branch head before PR create: %w", err)
+	}
+	sha := strings.TrimSpace(string(out))
+	if sha == "" {
+		return "", fmt.Errorf("verify local branch head before PR create: empty head commit")
+	}
+	return sha, nil
 }
 
 func localUpstreamTrackingSHA(runner CommandRunner) (string, error) {

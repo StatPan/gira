@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
 
@@ -139,7 +140,7 @@ func BuildWorkspaceInitReport(input WorkspaceInitInput) (WorkspaceInitReport, er
 		if scope == "global" {
 			content = renderWorkspaceGlobalConfig(name, owner, inbox.FullName(), normalizedRepos, project)
 		} else {
-			checkoutRepo, err := workspaceInitCheckoutRepo(input.Path, inbox.FullName(), normalizedRepos)
+			checkoutRepo, err := workspaceInitCheckoutRepo(input.ConfigRoot, input.Path, inbox.FullName(), normalizedRepos)
 			if err != nil {
 				return WorkspaceInitReport{}, err
 			}
@@ -258,7 +259,7 @@ func normalizeWorkspaceInitScope(value string) (string, error) {
 	}
 }
 
-func workspaceInitCheckoutRepo(path string, inboxRepo string, repos []string) (string, error) {
+func workspaceInitCheckoutRepo(configRoot string, path string, inboxRepo string, repos []string) (string, error) {
 	probe, err := nearestExistingCheckoutPath(path)
 	if err != nil {
 		return "", err
@@ -271,6 +272,64 @@ func workspaceInitCheckoutRepo(path string, inboxRepo string, repos []string) (s
 		if ok {
 			return origin.FullName(), nil
 		}
+	}
+	bases := []string{}
+	for _, candidate := range []string{path, probe} {
+		if strings.TrimSpace(candidate) == "" {
+			continue
+		}
+		clean := filepath.Clean(candidate)
+		if len(bases) == 0 || bases[len(bases)-1] != clean {
+			bases = append(bases, clean)
+		}
+	}
+	if probe != "" {
+		if out, err := (ExecCommandRunner{}).Run("git", "-C", probe, "rev-parse", "--show-toplevel"); err == nil {
+			if top := strings.TrimRight(string(out), "\r\n"); top != "" && top != filepath.Clean(probe) {
+				bases = append(bases, filepath.Clean(top))
+			}
+		}
+	}
+	matched := map[string]RepoRef{}
+	record := func(repo RepoRef) {
+		matched[strings.ToLower(repo.FullName())] = repo
+	}
+	for _, base := range bases {
+		for _, configPath := range []string{filepath.Join(base, ".gira", "config.toml"), filepath.Join(base, ".gira", "config.yaml")} {
+			repo, ok, err := repoContextFromConfig(configPath)
+			if err != nil {
+				return "", fmt.Errorf("workspace init could not read existing checkout repository: %w", err)
+			}
+			if ok {
+				record(repo)
+			}
+		}
+	}
+	if root, err := globalConfigRoot(configRoot); err == nil {
+		for _, probePath := range []string{path, probe} {
+			if strings.TrimSpace(probePath) == "" {
+				continue
+			}
+			ctx, ok, err := repoContextFromGlobalPath(root, probePath)
+			if err != nil {
+				return "", fmt.Errorf("workspace init could not determine registered checkout repository: %w", err)
+			}
+			if ok {
+				record(ctx.Repo)
+				break
+			}
+		}
+	}
+	if len(matched) > 1 {
+		names := make([]string, 0, len(matched))
+		for _, repo := range matched {
+			names = append(names, repo.FullName())
+		}
+		sort.Strings(names)
+		return "", fmt.Errorf("workspace init could not determine checkout repository: conflicting identities %s", strings.Join(names, ", "))
+	}
+	for _, repo := range matched {
+		return repo.FullName(), nil
 	}
 	if strings.TrimSpace(inboxRepo) != "" {
 		return inboxRepo, nil

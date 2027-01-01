@@ -208,10 +208,15 @@ run allocation, prompt/manifest writes, manifest updates, and prompt/log opens
 are performed relative to verified directory handles. On Unix, the result
 file is created exclusively through the verified handle and a small Gira
 supervisor process keeps a descriptor to that result inode open while it
-launches the resolved executor with the supervisor's `/proc/<pid>/fd/3`
-destination, so a launcher that does not forward extra descriptors still
-writes to the verified file and replacing the result pathname with a symlink
-cannot redirect the write. The verified workdir is similarly opened through a
+launches the resolved executor. Because executors such as codex open their
+output path with `O_NOFOLLOW` and reject multi-link files, the supervisor
+creates a private single-link output file in a hidden sibling directory of the
+anchored run directory, passes that regular path to the executor, verifies on
+exit that the entry still names the originally created single-link file, copies
+the bytes into the still-open reserved result inode, and removes the private
+output directory. A launcher that does not forward extra descriptors still
+writes output, and replacing the run directory or result pathname with a
+symlink cannot redirect or replace the result write. The verified workdir is similarly opened through a
 directory handle before allocation and passed to the supervisor, which checks
 the workdir path still names that directory and uses the descriptor path for
 the child's working directory and matching `-C` argument, so swapping the
@@ -330,9 +335,11 @@ retargeting cannot redirect result output. Where descriptor path support is
 available, the launcher reserves the ordinary executor's result file
 exclusively through that pinned directory handle, records its identity in the
 manifest, and launches the executor through a supervisor that keeps the result
-descriptor open for the executor lifetime without writing a verified result
-seal, preserving ordinary completion classification while wrapper processes
-that drop inherited descriptors cannot break result delivery. The supervisor
+descriptor open for the executor lifetime, transfers the executor's private
+regular output file into that reserved result inode, and removes an empty
+reservation under the transition lock without writing a verified result seal,
+preserving ordinary completion classification while wrapper processes that
+drop inherited descriptors cannot break result delivery. The supervisor
 reports the actual executor PID and process identity in its startup
 acknowledgement, and that executor PID is published and watched instead of the
 supervisor PID so direct termination targets the executor. The supervisor PID

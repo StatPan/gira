@@ -208,9 +208,11 @@ Fixed:
   running manifest through the pinned handle with pre-start, pre-rename path
   and identity revalidation; binding mismatches abort before startup or
   publication. Where descriptor paths are available, ordinary executors run
-  through a result-holding supervisor that passes its live result descriptor
-  path without writing a verified seal, preserving ordinary completion
-  classification; the supervisor reports the actual executor PID and process
+  through a result-holding supervisor that gives the executor a private
+  single-link output file and transfers its bytes into the reserved result
+  inode without writing a verified seal, preserving ordinary completion
+  classification while executors that reject symlinks and hard links accept
+  the output path; the supervisor reports the actual executor PID and process
   identity so direct termination targets the executor. It persists the
   supervisor PID and identity in the manifest so every refresh path keeps the
   run live while either executor or supervisor still matches, records the

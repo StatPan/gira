@@ -35,6 +35,18 @@ func markSupervisorFDsCloseOnExec() {}
 
 func procInitialDirPath(dir *anchoredDir) string { return "" }
 
+type supervisorResultAlias struct{ filePath string }
+
+func openSupervisorResultAlias(*os.File) (*supervisorResultAlias, error) {
+	return nil, fmt.Errorf("executor result aliases are not supported on this platform")
+}
+
+func (a *supervisorResultAlias) copyToResult(*os.File) error {
+	return fmt.Errorf("executor result aliases are not supported on this platform")
+}
+
+func (a *supervisorResultAlias) cleanup() error { return nil }
+
 func (d *anchoredDir) identityInfo() (os.FileInfo, error) {
 	if d == nil || d.root == nil {
 		return nil, fmt.Errorf("verified directory handle is closed")

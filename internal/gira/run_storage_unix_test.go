@@ -96,6 +96,43 @@ func TestPrepareRunExecutorSurvivesLauncherAndSymlinkSwap(t *testing.T) {
 	}
 }
 
+func TestPrepareRunExecutorPassesRegularResultAlias(t *testing.T) {
+	if !VerifiedExecutorSupported() {
+		t.Skip("verified executor requires /proc fd path support")
+	}
+	if _, err := exec.LookPath("sh"); err != nil {
+		t.Skipf("sh unavailable: %v", err)
+	}
+	_, _, _, _, movedRuns, runID, anchorPath, runDir := newAnchoredTestRun(t)
+	defer runDir.close()
+	anchor := &runStorageAnchor{dir: runDir, path: anchorPath}
+	resultPath := filepath.Join(anchorPath, "result.md")
+	manifest := RunManifest{ResultPath: resultPath, storage: anchor}
+	// Executors such as codex open the output path with O_NOFOLLOW, so the
+	// supervisor must pass a regular sibling path rather than a /proc fd link.
+	command := []string{"sh", "-c", `if [ -L "$1" ]; then printf "symlink output path\n" >&2; exit 41; fi; printf 'regular-result\n' > "$1"`, "sh", resultPath}
+	cmd, _ := startPrepared(t, manifest, command)
+	if err := cmd.Wait(); err != nil {
+		t.Fatalf("supervisor command failed: %v", err)
+	}
+	written, err := os.ReadFile(filepath.Join(movedRuns, runID, "result.md"))
+	if err != nil {
+		t.Fatalf("executor result not written through regular alias: %v", err)
+	}
+	if string(written) != "regular-result\n" {
+		t.Fatalf("executor result = %q", written)
+	}
+	entries, err := os.ReadDir(movedRuns)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, entry := range entries {
+		if strings.HasPrefix(entry.Name(), ".gira-executor-") {
+			t.Fatalf("executor output directory was not removed after execution: %s", entry.Name())
+		}
+	}
+}
+
 func TestPrepareRunExecutorBindsResultInodeAgainstSymlink(t *testing.T) {
 	if !VerifiedExecutorSupported() {
 		t.Skip("verified executor requires /proc fd path support")

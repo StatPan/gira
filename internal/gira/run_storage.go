@@ -210,8 +210,9 @@ func allocateRunIDAnchored(runsDir *anchoredDir, initialRunID string, repo RepoR
 }
 
 // VerifiedResultFDToken and VerifiedWorkDirFDToken are replaced by the
-// supervisor process with per-process /proc descriptor paths for the verified
-// result inode and verified working directory.
+// supervisor process with a private regular output file transferred into the
+// verified result inode and a per-process /proc descriptor path for the
+// verified working directory.
 const (
 	VerifiedResultFDToken  = "__GIRA_VERIFIED_RESULT_FD__"
 	VerifiedWorkDirFDToken = "__GIRA_VERIFIED_WORKDIR_FD__"
@@ -594,7 +595,21 @@ func RunVerifiedExecutorSupervisor(args []string) int {
 	if len(args) == 0 {
 		return reportFailure(fmt.Errorf("missing executor command"))
 	}
-	resultPath := fmt.Sprintf("/proc/%d/fd/3", os.Getpid())
+	dirFile := os.NewFile(5, "gira-verified-run-dir")
+	if dirFile == nil {
+		return reportFailure(fmt.Errorf("verified run directory descriptor is unavailable"))
+	}
+	alias, aliasErr := openSupervisorResultAlias(dirFile)
+	if aliasErr != nil {
+		_ = dirFile.Close()
+		return reportFailure(fmt.Errorf("prepare executor output alias: %w", aliasErr))
+	}
+	defer func() {
+		if cleanupErr := alias.cleanup(); cleanupErr != nil {
+			_, _ = fmt.Fprintf(os.Stderr, "gira executor output cleanup: %v\n", cleanupErr)
+		}
+	}()
+	resultPath := alias.filePath
 	workDirPath := ""
 	var workDirFile *os.File
 	if hasWorkDir {
@@ -650,18 +665,25 @@ func RunVerifiedExecutorSupervisor(args []string) int {
 	_ = ack.Close()
 	waitErr := cmd.Wait()
 	exitCode := supervisorResultExitCode(waitErr)
-	if holdResultOnly {
-		if err := cleanupHeldResultDescriptor(
-			os.NewFile(3, "gira-held-result"),
-			os.NewFile(5, "gira-run-dir"),
-		); err != nil {
+	resultFile := os.NewFile(3, "gira-verified-result")
+	if resultFile == nil {
+		_, _ = fmt.Fprintf(os.Stderr, "gira executor output copy: result descriptor is unavailable\n")
+		_ = dirFile.Close()
+		if exitCode == 0 {
+			exitCode = 1
+		}
+	} else if copyErr := alias.copyToResult(resultFile); copyErr != nil {
+		_, _ = fmt.Fprintf(os.Stderr, "gira executor output copy: %v\n", copyErr)
+		_ = resultFile.Close()
+		_ = dirFile.Close()
+		if exitCode == 0 {
+			exitCode = 1
+		}
+	} else if holdResultOnly {
+		if err := cleanupHeldResultDescriptor(resultFile, dirFile); err != nil {
 			_, _ = fmt.Fprintf(os.Stderr, "gira held result cleanup: %v\n", err)
 		}
-	} else if err := cleanupVerifiedResultDescriptors(
-		os.NewFile(3, "gira-verified-result"),
-		os.NewFile(5, "gira-verified-run-dir"),
-		exitCode,
-	); err != nil {
+	} else if err := cleanupVerifiedResultDescriptors(resultFile, dirFile, exitCode); err != nil {
 		_, _ = fmt.Fprintf(os.Stderr, "gira verified result cleanup: %v\n", err)
 	}
 	if exitCode == 0 {

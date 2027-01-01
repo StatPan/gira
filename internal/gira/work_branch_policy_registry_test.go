@@ -68,6 +68,7 @@ branch_policy:
 	}, queues: map[string][][]byte{
 		"gh pr list --repo StatPan/gira --state all --search repo:StatPan/gira is:pr 126 --json number,title,body,state,url,author,reviewDecision,isDraft,mergeStateStatus,statusCheckRollup,headRefName,baseRefName,headRefOid,baseRefOid --limit 20": {
 			[]byte(`[]`),
+			[]byte(`[]`),
 			[]byte(`[{"number":201,"title":"feat: Work command","body":"Closes #126","state":"OPEN","url":"https://github.com/StatPan/gira/pull/201","reviewDecision":"","isDraft":false,"mergeStateStatus":"CLEAN","headRefName":"issue-126-work-command","baseRefName":"dev","headRefOid":"head220","statusCheckRollup":[]}]`),
 		},
 	}}

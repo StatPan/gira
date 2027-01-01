@@ -416,8 +416,31 @@ func resolveWorkspaceConfigFromGlobalRegistry(configRoot string) (WorkspaceConfi
 	return resolveGlobalWorkspaceContainingRepo(root, repo)
 }
 
+func repoLocalConfigCandidatePaths() []string {
+	bases := []string{"."}
+	if output, err := (ExecCommandRunner{}).Run("git", "rev-parse", "--show-toplevel"); err == nil {
+		root := strings.TrimRight(string(output), "\r\n")
+		if root != "" && root != "." {
+			bases = append(bases, root)
+		}
+	}
+	seen := map[string]struct{}{}
+	paths := make([]string, 0, len(bases)*2)
+	for _, base := range bases {
+		for _, path := range []string{DefaultInitConfigPath(base), filepath.Join(base, ".gira", "config.toml")} {
+			clean := filepath.Clean(path)
+			if _, ok := seen[clean]; ok {
+				continue
+			}
+			seen[clean] = struct{}{}
+			paths = append(paths, clean)
+		}
+	}
+	return paths
+}
+
 func repoContextFromRepoLocalConfigs() (RepoRef, bool, error) {
-	for _, path := range []string{DefaultInitConfigPath("."), filepath.Join(".gira", "config.toml")} {
+	for _, path := range repoLocalConfigCandidatePaths() {
 		repo, ok, err := repoContextFromConfig(path)
 		if err != nil {
 			return RepoRef{}, false, err
@@ -481,23 +504,9 @@ func validateRepoLocalConfigRepo(path string) error {
 }
 
 func validateRepoLocalConfigClaims() error {
-	bases := []string{"."}
-	if output, err := (ExecCommandRunner{}).Run("git", "rev-parse", "--show-toplevel"); err == nil {
-		if root := strings.TrimSpace(string(output)); root != "" && root != "." {
-			bases = append(bases, root)
-		}
-	}
-	seen := map[string]struct{}{}
-	for _, base := range bases {
-		for _, path := range []string{DefaultInitConfigPath(base), filepath.Join(base, ".gira", "config.toml")} {
-			clean := filepath.Clean(path)
-			if _, ok := seen[clean]; ok {
-				continue
-			}
-			seen[clean] = struct{}{}
-			if err := validateRepoLocalConfigRepo(clean); err != nil {
-				return err
-			}
+	for _, path := range repoLocalConfigCandidatePaths() {
+		if err := validateRepoLocalConfigRepo(path); err != nil {
+			return err
 		}
 	}
 	return nil

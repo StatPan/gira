@@ -566,3 +566,47 @@ func TestWorkspaceInitNoOriginMultiRepoPreservesInboxAndIsIdempotent(t *testing.
 		t.Fatalf("reapplication was not idempotent: %+v", second)
 	}
 }
+
+func TestSubdirCheckoutWithoutOriginRejectsRootTOMLIdentityForUnrelatedGlobalDefault(t *testing.T) {
+	checkout := t.TempDir()
+	subdir := filepath.Join(checkout, "nested")
+	if err := os.MkdirAll(subdir, 0o755); err != nil {
+		t.Fatalf("mkdir subdir: %v", err)
+	}
+	if err := runGitCommand(checkout, "init"); err != nil {
+		t.Fatalf("git init: %v", err)
+	}
+	root := defaultGlobalConfigRootForTest(t)
+	writeTestFile(t, filepath.Join(root, "config.yaml"), "default_workspace: other\n")
+	writeTestFile(t, filepath.Join(root, "workspaces", "other.yaml"), "workspace:\n  name: other\n  owner: Other\n  inbox_repo: Other/backlog\n  repos:\n    - Other/repo\n")
+	writeTestFile(t, filepath.Join(checkout, ".gira", "config.toml"), "repo = \"Origin/repo\"\n")
+	t.Chdir(subdir)
+
+	if _, err := ResolveWorkspaceConfig(""); err == nil || !strings.Contains(err.Error(), "does not contain checkout repo Origin/repo") {
+		t.Fatalf("ResolveWorkspaceConfig ignored root TOML identity from subdir without origin: %v", err)
+	}
+	if _, err := ResolveProjectsSyncWorkspaceConfig(""); err == nil || !strings.Contains(err.Error(), "does not contain checkout repo Origin/repo") {
+		t.Fatalf("ResolveProjectsSyncWorkspaceConfig ignored root TOML identity from subdir without origin: %v", err)
+	}
+}
+
+func TestRootClaimValidationPreservesTrailingWhitespaceInCheckoutPath(t *testing.T) {
+	checkout := filepath.Join(t.TempDir(), "checkout ")
+	subdir := filepath.Join(checkout, "nested")
+	if err := os.MkdirAll(subdir, 0o755); err != nil {
+		t.Fatalf("mkdir subdir: %v", err)
+	}
+	root := defaultGlobalConfigRootForTest(t)
+	writeTestFile(t, filepath.Join(root, "config.yaml"), "default_workspace: other\n")
+	writeTestFile(t, filepath.Join(root, "workspaces", "other.yaml"), "workspace:\n  name: other\n  owner: Origin\n  inbox_repo: Origin/backlog\n  repos:\n    - Origin/repo\n")
+	writeTestFile(t, filepath.Join(checkout, ".gira", "config.yaml"), "repo: Claim/repo\n")
+	initCheckoutWithOrigin(t, checkout, "https://github.com/Origin/repo.git")
+	t.Chdir(subdir)
+
+	if _, err := ResolveWorkspaceConfig(""); err == nil || !strings.Contains(err.Error(), "declares repo Claim/repo but checkout origin is Origin/repo") {
+		t.Fatalf("trailing-whitespace checkout root claim was missed: %v", err)
+	}
+	if _, err := ResolveProjectsSyncWorkspaceConfig(""); err == nil || !strings.Contains(err.Error(), "declares repo Claim/repo but checkout origin is Origin/repo") {
+		t.Fatalf("trailing-whitespace checkout root claim was missed by projects sync: %v", err)
+	}
+}

@@ -1306,10 +1306,31 @@ func OpenWorkPRWithOptions(repo RepoRef, issueNumber int, options WorkPROptions,
 	if strings.TrimSpace(push.Branch) == strings.TrimSpace(base.BaseBranch) || strings.TrimSpace(push.Branch) == strings.TrimSpace(preCreateBase.BaseBranch) {
 		return result, fmt.Errorf("refusing to create ticket PR from resolved base branch %s; choose a work branch before opening the PR", push.Branch)
 	}
-	if strings.TrimSpace(preCreateBase.BaseBranch) != strings.TrimSpace(prePushBase.BaseBranch) && strings.TrimSpace(preCreateBase.BaseBranch) != strings.TrimSpace(base.BaseBranch) {
+	if strings.TrimSpace(preCreateBase.BaseBranch) != strings.TrimSpace(prePushBase.BaseBranch) {
 		if err := validateRemoteBranchExists("origin", preCreateBase.BaseBranch, runner); err != nil {
 			return result, err
 		}
+	}
+	freshBranchOut, err := runner.Run("git", "branch", "--show-current")
+	if err != nil {
+		return result, fmt.Errorf("read current branch before PR create: %w", err)
+	}
+	currentBranch := strings.TrimSpace(string(freshBranchOut))
+	if currentBranch == "" {
+		return result, fmt.Errorf("cannot create PR from detached HEAD; checkout the ticket branch, then run `gira ticket pr --apply`")
+	}
+	if currentBranch != strings.TrimSpace(push.Branch) {
+		return result, fmt.Errorf("refusing to create ticket PR: current branch %q does not match validated branch %q", currentBranch, push.Branch)
+	}
+	preCreatePR, err := DevPRStatus(repo, issueNumber, runner)
+	if err != nil {
+		return result, err
+	}
+	if preCreatePR.PRNumber != 0 {
+		result.PRNumber = preCreatePR.PRNumber
+		result.PRURL = preCreatePR.PRURL
+		result.Blockers = appendUniqueStrings(result.Blockers, "linked_pr_exists")
+		return result, fmt.Errorf("linked PR #%d already exists for issue #%d; refusing to create a duplicate PR", preCreatePR.PRNumber, issueNumber)
 	}
 	createTitle, createBody := "", ""
 	if customTitle {

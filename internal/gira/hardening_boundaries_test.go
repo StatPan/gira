@@ -651,3 +651,121 @@ func TestOpenWorkPRApplyRevalidatesTicketBeforePRCreateAfterPush(t *testing.T) {
 		}
 	})
 }
+
+func TestOpenWorkPRApplyRejectsLinkedPRAppearingDuringPush(t *testing.T) {
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	t.Chdir(t.TempDir())
+	repo := ParseRepoRefMust("StatPan/gira")
+	issueCall := "gh api repos/StatPan/gira/issues/126"
+	prCall := "gh pr list --repo StatPan/gira --state all --search repo:StatPan/gira is:pr 126 --json number,title,body,state,url,author,reviewDecision,isDraft,mergeStateStatus,statusCheckRollup,headRefName,baseRefName,headRefOid,baseRefOid --limit 20"
+	openIssue := []byte(`{"number":126,"title":"Work command","state":"open","labels":[{"name":"status:in-progress"}]}`)
+	openPR := []byte(`[{"number":210,"title":"feat: Work command","body":"Closes #126","state":"OPEN","url":"https://github.com/StatPan/gira/pull/210","reviewDecision":"","isDraft":false,"mergeStateStatus":"CLEAN","headRefName":"issue-126-work-command","baseRefName":"main","headRefOid":"head220","statusCheckRollup":[]}]`)
+	runner := &workRunner{
+		outputs: map[string][]byte{
+			"git branch --show-current":                 []byte("issue-126-work-command\n"),
+			"git push -u origin issue-126-work-command": nil,
+			"gh pr create --repo StatPan/gira --title feat: Work command --body Closes #126 --base main": []byte("https://github.com/StatPan/gira/pull/211\n"),
+		},
+		queues: map[string][][]byte{
+			issueCall: {openIssue, openIssue, openIssue},
+			prCall:    {[]byte(`[]`), openPR},
+		},
+	}
+	_, err := OpenWorkPR(repo, 126, false, false, runner)
+	if err == nil || !strings.Contains(err.Error(), "already exists") {
+		t.Fatalf("expected duplicate linked PR rejection, got %v", err)
+	}
+	if !containsCall(runner.calls, "git push -u origin issue-126-work-command") {
+		t.Fatalf("expected fixture push before duplicate check: %v", runner.calls)
+	}
+	for _, call := range runner.calls {
+		if strings.HasPrefix(call, "gh pr create ") {
+			t.Fatalf("linked PR appearing during push must prevent duplicate create: %v", runner.calls)
+		}
+	}
+}
+
+type failSecondMainRemoteRunner struct {
+	*workRunner
+	mainRemoteCalls int
+}
+
+func (r *failSecondMainRemoteRunner) Run(name string, args ...string) ([]byte, error) {
+	key := name + " " + strings.Join(args, " ")
+	if key == "git ls-remote --exit-code --heads origin main" {
+		r.mainRemoteCalls++
+		if r.mainRemoteCalls >= 2 {
+			return nil, errors.New("exit status 2")
+		}
+	}
+	return r.workRunner.Run(name, args...)
+}
+
+func TestOpenWorkPRApplyVerifiesFinalRemoteBaseAfterBaseRoundTrip(t *testing.T) {
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	root := t.TempDir()
+	writeTestFile(t, filepath.Join(root, ".gira", "config.yaml"), "repo: StatPan/gira\nbranch_policy:\n  mode: custom\n  default_base: main\n  targets:\n    default: main\n    develop: develop\nprofiles:\n  default:\n    labels: []\n")
+	t.Chdir(root)
+	repo := ParseRepoRefMust("StatPan/gira")
+	mainBody := RenderTicketLifecycleBlock(TicketLifecycleState{BaseBranch: "main", BaseSource: "branch_policy.default", BranchPolicyMode: BranchPolicyModeCustom, Target: "default"})
+	developBody := RenderTicketLifecycleBlock(TicketLifecycleState{BaseBranch: "develop", BaseSource: "branch_policy.develop", BranchPolicyMode: BranchPolicyModeCustom, Target: "develop"})
+	issueCall := "gh api repos/StatPan/gira/issues/126"
+	prCall := "gh pr list --repo StatPan/gira --state all --search repo:StatPan/gira is:pr 126 --json number,title,body,state,url,author,reviewDecision,isDraft,mergeStateStatus,statusCheckRollup,headRefName,baseRefName,headRefOid,baseRefOid --limit 20"
+	mainIssue := []byte(`{"number":126,"title":"Work command","state":"open","body":` + strconv.Quote(mainBody) + `,"labels":[{"name":"status:in-progress"}]}`)
+	developIssue := []byte(`{"number":126,"title":"Work command","state":"open","body":` + strconv.Quote(developBody) + `,"labels":[{"name":"status:in-progress"}]}`)
+	runner := &failSecondMainRemoteRunner{workRunner: &workRunner{
+		outputs: map[string][]byte{
+			"git branch --show-current":                        []byte("issue-126-work-command\n"),
+			"git push -u origin issue-126-work-command":        nil,
+			"git ls-remote --exit-code --heads origin develop": []byte("abc\trefs/heads/develop"),
+		},
+		queues: map[string][][]byte{
+			issueCall: {mainIssue, developIssue, mainIssue},
+			prCall:    {[]byte(`[]`)},
+		},
+	}}
+	_, err := OpenWorkPR(repo, 126, false, false, runner)
+	if err == nil || !strings.Contains(err.Error(), `base branch "main" does not exist on origin`) {
+		t.Fatalf("expected final remote base failure, got %v", err)
+	}
+	if !containsCall(runner.calls, "git push -u origin issue-126-work-command") {
+		t.Fatalf("expected fixture push before final remote check: %v", runner.calls)
+	}
+	for _, call := range runner.calls {
+		if strings.HasPrefix(call, "gh pr create ") {
+			t.Fatalf("missing final remote base must prevent PR create: %v", runner.calls)
+		}
+	}
+}
+
+func TestOpenWorkPRApplyRejectsBranchDriftAfterPush(t *testing.T) {
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	t.Chdir(t.TempDir())
+	repo := ParseRepoRefMust("StatPan/gira")
+	issueCall := "gh api repos/StatPan/gira/issues/126"
+	prCall := "gh pr list --repo StatPan/gira --state all --search repo:StatPan/gira is:pr 126 --json number,title,body,state,url,author,reviewDecision,isDraft,mergeStateStatus,statusCheckRollup,headRefName,baseRefName,headRefOid,baseRefOid --limit 20"
+	openIssue := []byte(`{"number":126,"title":"Work command","state":"open","labels":[{"name":"status:in-progress"}]}`)
+	runner := &workRunner{
+		outputs: map[string][]byte{
+			"git push -u origin issue-126-work-command":                                                  nil,
+			"gh pr create --repo StatPan/gira --title feat: Work command --body Closes #126 --base main": []byte("https://github.com/StatPan/gira/pull/212\n"),
+		},
+		queues: map[string][][]byte{
+			issueCall:                   {openIssue, openIssue, openIssue},
+			prCall:                      {[]byte(`[]`), []byte(`[]`)},
+			"git branch --show-current": {[]byte("issue-126-work-command\n"), []byte("other-branch\n")},
+		},
+	}
+	_, err := OpenWorkPR(repo, 126, false, false, runner)
+	if err == nil || !strings.Contains(err.Error(), "does not match validated branch") {
+		t.Fatalf("expected branch drift rejection, got %v", err)
+	}
+	if !containsCall(runner.calls, "git push -u origin issue-126-work-command") {
+		t.Fatalf("expected fixture push before drift check: %v", runner.calls)
+	}
+	for _, call := range runner.calls {
+		if strings.HasPrefix(call, "gh pr create ") {
+			t.Fatalf("branch drift must prevent PR create: %v", runner.calls)
+		}
+	}
+}

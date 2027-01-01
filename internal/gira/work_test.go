@@ -858,6 +858,7 @@ func TestOpenWorkPRApplyDraftKeepsInProgress(t *testing.T) {
 	}, queues: map[string][][]byte{
 		"gh pr list --repo StatPan/gira --state all --search repo:StatPan/gira is:pr 126 --json number,title,body,state,url,author,reviewDecision,isDraft,mergeStateStatus,statusCheckRollup,headRefName,baseRefName,headRefOid,baseRefOid --limit 20": {
 			[]byte(`[]`),
+			[]byte(`[]`),
 			[]byte(`[{"number":200,"title":"feat: Work command","body":"Closes #126","state":"OPEN","url":"https://github.com/StatPan/gira/pull/200","reviewDecision":"","isDraft":true,"mergeStateStatus":"CLEAN","headRefName":"issue-126-work-command","baseRefName":"main","headRefOid":"head220","statusCheckRollup":[]}]`),
 		},
 	}}
@@ -889,6 +890,7 @@ func TestOpenWorkPRWithOptionsUsesFinalTitleAndBodyOnCreate(t *testing.T) {
 		},
 		queues: map[string][][]byte{
 			prListKey: {
+				[]byte(`[]`),
 				[]byte(`[]`),
 				[]byte(`[{"number":205,"title":"ABC-123: final PR title","body":"Closes #126","state":"OPEN","url":"https://github.com/StatPan/gira/pull/205","reviewDecision":"","isDraft":false,"mergeStateStatus":"CLEAN","headRefName":"issue-126-work-command","baseRefName":"main","headRefOid":"head220","statusCheckRollup":[]}]`),
 			},
@@ -1028,6 +1030,7 @@ func TestOpenWorkPRApplyNonDraftMovesInReview(t *testing.T) {
 	}, queues: map[string][][]byte{
 		"gh pr list --repo StatPan/gira --state all --search repo:StatPan/gira is:pr 126 --json number,title,body,state,url,author,reviewDecision,isDraft,mergeStateStatus,statusCheckRollup,headRefName,baseRefName,headRefOid,baseRefOid --limit 20": {
 			[]byte(`[]`),
+			[]byte(`[]`),
 			[]byte(`[{"number":201,"title":"feat: Work command","body":"Closes #126","state":"OPEN","url":"https://github.com/StatPan/gira/pull/201","reviewDecision":"","isDraft":false,"mergeStateStatus":"CLEAN","headRefName":"issue-126-work-command","baseRefName":"main","headRefOid":"head220","statusCheckRollup":[]}]`),
 		},
 	}}
@@ -1058,6 +1061,7 @@ func TestOpenWorkPRApplyUsesRecordedLifecycleBase(t *testing.T) {
 		"gh api repos/StatPan/gira/issues/126/labels -X POST -f labels[]=status:in-review":                  nil,
 	}, queues: map[string][][]byte{
 		"gh pr list --repo StatPan/gira --state all --search repo:StatPan/gira is:pr 126 --json number,title,body,state,url,author,reviewDecision,isDraft,mergeStateStatus,statusCheckRollup,headRefName,baseRefName,headRefOid,baseRefOid --limit 20": {
+			[]byte(`[]`),
 			[]byte(`[]`),
 			[]byte(`[{"number":201,"title":"feat: Work command","body":"Closes #126","state":"OPEN","url":"https://github.com/StatPan/gira/pull/201","reviewDecision":"","isDraft":false,"mergeStateStatus":"CLEAN","headRefName":"issue-126-work-command","baseRefName":"release/2.0","headRefOid":"head220","statusCheckRollup":[]}]`),
 		},
@@ -1246,6 +1250,7 @@ func TestOpenWorkPRApplyPushesUnpushedTicketBranch(t *testing.T) {
 	}, queues: map[string][][]byte{
 		"gh pr list --repo StatPan/gira --state all --search repo:StatPan/gira is:pr 126 --json number,title,body,state,url,author,reviewDecision,isDraft,mergeStateStatus,statusCheckRollup,headRefName,baseRefName,headRefOid,baseRefOid --limit 20": {
 			[]byte(`[]`),
+			[]byte(`[]`),
 			[]byte(`[{"number":204,"title":"feat: Work command","body":"Closes #126","state":"OPEN","url":"https://github.com/StatPan/gira/pull/204","reviewDecision":"","isDraft":true,"mergeStateStatus":"CLEAN","headRefName":"issue-126-work-command","baseRefName":"main","headRefOid":"head220","statusCheckRollup":[]}]`),
 		},
 	}, errs: map[string]error{
@@ -1313,6 +1318,7 @@ func TestOpenWorkPRApplyPushesWhenUpstreamIsBaseBranch(t *testing.T) {
 		"gh api repos/StatPan/gira/issues/126/labels -X POST -f labels[]=status:in-review":           nil,
 	}, queues: map[string][][]byte{
 		"gh pr list --repo StatPan/gira --state all --search repo:StatPan/gira is:pr 126 --json number,title,body,state,url,author,reviewDecision,isDraft,mergeStateStatus,statusCheckRollup,headRefName,baseRefName,headRefOid,baseRefOid --limit 20": {
+			[]byte(`[]`),
 			[]byte(`[]`),
 			[]byte(`[{"number":204,"title":"feat: Work command","body":"Closes #126","state":"OPEN","url":"https://github.com/StatPan/gira/pull/204","reviewDecision":"","isDraft":false,"mergeStateStatus":"CLEAN","headRefName":"issue-126-work-command","baseRefName":"main","headRefOid":"head220","statusCheckRollup":[]}]`),
 		},
@@ -1389,6 +1395,7 @@ func TestOpenWorkPRApplyAcceptsValidCustomBranchWithAdvisory(t *testing.T) {
 		"gh api repos/StatPan/gira/issues/126/labels -X POST -f labels[]=status:in-review":           nil,
 	}, queues: map[string][][]byte{
 		"gh pr list --repo StatPan/gira --state all --search repo:StatPan/gira is:pr 126 --json number,title,body,state,url,author,reviewDecision,isDraft,mergeStateStatus,statusCheckRollup,headRefName,baseRefName,headRefOid,baseRefOid --limit 20": {
+			[]byte(`[]`),
 			[]byte(`[]`),
 			[]byte(`[{"number":204,"title":"feat: Work command","body":"Closes #126","state":"OPEN","url":"https://github.com/StatPan/gira/pull/204","reviewDecision":"","isDraft":false,"mergeStateStatus":"CLEAN","headRefName":"team/work-command","baseRefName":"main","headRefOid":"head220","statusCheckRollup":[]}]`),
 		},

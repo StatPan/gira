@@ -2343,10 +2343,10 @@ func prepareWorkPRBranchPush(repo RepoRef, issue devStartIssue, issueNumber int,
 	if err := reconcileWorkPRTrackingRef(trackingRef, localHead, expectedTrackingOld, runner); err != nil {
 		return published, fmt.Errorf("reconcile remote-tracking ref after ticket branch publication: %w", err)
 	}
-	if _, err := runner.Run("git", "config", "branch."+currentBranch+".remote", remote); err != nil {
+	if _, err := runner.Run("git", "config", "--replace-all", "branch."+currentBranch+".remote", remote); err != nil {
 		return published, fmt.Errorf("configure upstream remote after ticket branch publication: %w", err)
 	}
-	if _, err := runner.Run("git", "config", "branch."+currentBranch+".merge", branchRef); err != nil {
+	if _, err := runner.Run("git", "config", "--replace-all", "branch."+currentBranch+".merge", branchRef); err != nil {
 		return published, fmt.Errorf("configure upstream merge after ticket branch publication: %w", err)
 	}
 	return published, nil
@@ -2524,11 +2524,13 @@ func workBranchDivergenceFromUpstream(runner CommandRunner) (int, int, error) {
 
 func exactRemoteBranchHeadFromLSRemote(output []byte, branch string) (string, bool) {
 	wantRef := "refs/heads/" + branch
-	for _, line := range strings.Split(strings.ReplaceAll(string(output), "\r\n", "\n"), "\n") {
-		fields := strings.Fields(line)
-		if len(fields) >= 2 && fields[1] == wantRef {
-			return fields[0], true
+	for _, rawLine := range strings.Split(string(output), "\n") {
+		line := strings.TrimSuffix(rawLine, "\r")
+		sha, ref, ok := strings.Cut(line, "\t")
+		if !ok || sha == "" || ref != wantRef {
+			continue
 		}
+		return sha, true
 	}
 	return "", false
 }
@@ -2842,7 +2844,7 @@ func validateGitRemoteName(remote string) error {
 }
 
 func validateGitBranchPushName(branch string) error {
-	if strings.TrimSpace(branch) != branch || branch == "" {
+	if branch == "" {
 		return fmt.Errorf("invalid git push branch: expected a local ticket branch")
 	}
 	if strings.HasPrefix(branch, "-") {
@@ -2855,11 +2857,11 @@ func validateGitBranchPushName(branch string) error {
 		strings.Contains(branch, "//") ||
 		strings.HasPrefix(branch, "/") ||
 		strings.HasSuffix(branch, "/") ||
-		strings.HasSuffix(branch, ".lock") {
+		strings.HasSuffix(branch, ".") {
 		return fmt.Errorf("invalid git push branch: expected a plain local branch name")
 	}
 	for _, part := range strings.Split(branch, "/") {
-		if part == "" || part == "." || strings.HasSuffix(part, ".") {
+		if part == "" || strings.HasPrefix(part, ".") || strings.HasSuffix(part, ".lock") {
 			return fmt.Errorf("invalid git push branch: expected a plain local branch name")
 		}
 	}

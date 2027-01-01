@@ -6,9 +6,26 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"testing"
 	"time"
 )
+
+func exitWatchInput(t *testing.T, manifest RunManifest, pid int, identity string, interval time.Duration) runExitWatchInput {
+	t.Helper()
+	manifestPath, dirIdentity, err := PrepareRunExitWatcher(manifest)
+	if err != nil {
+		t.Fatalf("PrepareRunExitWatcher: %v", err)
+	}
+	return runExitWatchInput{
+		ManifestPath: manifestPath,
+		DirectoryID:  dirIdentity,
+		RunID:        manifest.RunID,
+		PID:          pid,
+		PIDIdentity:  identity,
+		PollInterval: interval,
+	}
+}
 
 func TestRunExitWatcherRefreshesZeroToolReviewerRunAfterExit(t *testing.T) {
 	if runtime.GOOS == "windows" {
@@ -54,13 +71,7 @@ func TestRunExitWatcherRefreshesZeroToolReviewerRunAfterExit(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	err = waitForRunExit(runExitWatchInput{
-		ManifestPath: manifest.ManifestPath,
-		RunID:        manifest.RunID,
-		PID:          pid,
-		PIDIdentity:  identity,
-		PollInterval: 10 * time.Millisecond,
-	})
+	err = waitForRunExit(exitWatchInput(t, manifest, pid, identity, 10*time.Millisecond))
 	waitErr := child.Wait()
 	if err != nil {
 		t.Fatalf("waitForRunExit returned error: %v", err)
@@ -110,10 +121,10 @@ func TestRunExitWatcherUsesRecordedManifestPathForSymlinkedRunsDirectory(t *test
 	if err != nil {
 		t.Fatal(err)
 	}
-	physicalRunDir := filepath.Join(physicalRuns, start.Manifest.RunID)
 	manifest := start.Manifest
-	manifest.ManifestPath = filepath.Join(physicalRunDir, "manifest.json")
-	manifest.ResultPath = filepath.Join(physicalRunDir, "result.md")
+	if !strings.Contains(manifest.ManifestPath, string(os.PathSeparator)+"runs"+string(os.PathSeparator)) {
+		t.Fatalf("ordinary manifest path did not retain the lexical runs directory: %q", manifest.ManifestPath)
+	}
 	manifest.PID = 999999
 	manifest.PIDIdentity = "test-identity"
 	writeRunTestFile(t, manifest.ResultPath, "done\n")
@@ -124,13 +135,7 @@ func TestRunExitWatcherUsesRecordedManifestPathForSymlinkedRunsDirectory(t *test
 	if err := os.WriteFile(manifest.ManifestPath, append(encoded, '\n'), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := waitForRunExit(runExitWatchInput{
-		ManifestPath: manifest.ManifestPath,
-		RunID:        manifest.RunID,
-		PID:          manifest.PID,
-		PIDIdentity:  manifest.PIDIdentity,
-		PollInterval: 10 * time.Millisecond,
-	}); err != nil {
+	if err := waitForRunExit(exitWatchInput(t, manifest, manifest.PID, manifest.PIDIdentity, 10*time.Millisecond)); err != nil {
 		t.Fatalf("waitForRunExit returned error: %v", err)
 	}
 	data, err := os.ReadFile(manifest.ManifestPath)
@@ -143,6 +148,78 @@ func TestRunExitWatcherUsesRecordedManifestPathForSymlinkedRunsDirectory(t *test
 	}
 	if persisted.Status != "completed" || persisted.FinishedAt == "" || persisted.ResultSHA256 == "" {
 		t.Fatalf("symlinked run was not refreshed through its recorded manifest path: %+v", persisted)
+	}
+}
+
+func TestRunExitWatcherRejectsReplacedRunDirectoryAfterLaunchBinding(t *testing.T) {
+	stateRoot := t.TempDir()
+	start, err := BuildRunStartReport(RunStartInput{
+		Repo:      RepoRef{Owner: "StatPan", Name: "gira"},
+		Ticket:    1082,
+		RunID:     "watch-replaced-dir",
+		StateRoot: stateRoot,
+		WorkDir:   t.TempDir(),
+		Apply:     true,
+		Exec:      true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	manifest := start.Manifest
+	manifest.PID = 999999
+	manifest.PIDIdentity = "test-identity"
+	writeRunTestFile(t, manifest.ResultPath, "original\n")
+	encoded, err := json.MarshalIndent(manifest, "", "  ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(manifest.ManifestPath, append(encoded, '\n'), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	input := exitWatchInput(t, manifest, manifest.PID, manifest.PIDIdentity, 10*time.Millisecond)
+	physicalRunDir := filepath.Dir(input.ManifestPath)
+	originalDir := physicalRunDir + "-original"
+	if err := os.Rename(physicalRunDir, originalDir); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(physicalRunDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	replacement := manifest
+	replacement.ManifestPath = filepath.Join(physicalRunDir, "manifest.json")
+	replacement.ResultPath = filepath.Join(physicalRunDir, "result.md")
+	writeRunTestFile(t, replacement.ResultPath, "replacement\n")
+	replacementData, err := json.MarshalIndent(replacement, "", "  ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(replacement.ManifestPath, append(replacementData, '\n'), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := waitForRunExit(input); err == nil || !strings.Contains(err.Error(), "run directory identity changed after launch") {
+		t.Fatalf("waitForRunExit replaced directory error = %v, want identity change refusal", err)
+	}
+	data, err := os.ReadFile(replacement.ManifestPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var persisted RunManifest
+	if err := json.Unmarshal(data, &persisted); err != nil {
+		t.Fatal(err)
+	}
+	if persisted.Status != "running" || persisted.FinishedAt != "" || persisted.ResultSHA256 != "" {
+		t.Fatalf("watcher changed a replacement run directory: %+v", persisted)
+	}
+	originalData, err := os.ReadFile(filepath.Join(originalDir, "manifest.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var originalPersisted RunManifest
+	if err := json.Unmarshal(originalData, &originalPersisted); err != nil {
+		t.Fatal(err)
+	}
+	if originalPersisted.Status != "running" || originalPersisted.FinishedAt != "" {
+		t.Fatalf("watcher changed the original renamed directory: %+v", originalPersisted)
 	}
 }
 
@@ -171,13 +248,7 @@ func TestRunExitWatcherLeavesCompletedRunUnchanged(t *testing.T) {
 	if err := os.WriteFile(manifest.ManifestPath, append(encoded, '\n'), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := waitForRunExit(runExitWatchInput{
-		ManifestPath: manifest.ManifestPath,
-		RunID:        manifest.RunID,
-		PID:          999999,
-		PIDIdentity:  "not-running",
-		PollInterval: 10 * time.Millisecond,
-	}); err != nil {
+	if err := waitForRunExit(exitWatchInput(t, manifest, 999999, "not-running", 10*time.Millisecond)); err != nil {
 		t.Fatalf("waitForRunExit on completed run returned error: %v", err)
 	}
 	data, err := os.ReadFile(start.Manifest.ManifestPath)
@@ -228,13 +299,7 @@ func TestRunExitWatcherLeavesDifferentProcessBindingUnchanged(t *testing.T) {
 			if err := os.WriteFile(manifest.ManifestPath, append(encoded, '\n'), 0o600); err != nil {
 				t.Fatal(err)
 			}
-			if err := waitForRunExit(runExitWatchInput{
-				ManifestPath: manifest.ManifestPath,
-				RunID:        manifest.RunID,
-				PID:          tc.watchPID,
-				PIDIdentity:  tc.watchIdent,
-				PollInterval: 10 * time.Millisecond,
-			}); err != nil {
+			if err := waitForRunExit(exitWatchInput(t, manifest, tc.watchPID, tc.watchIdent, 10*time.Millisecond)); err != nil {
 				t.Fatalf("waitForRunExit returned error: %v", err)
 			}
 			data, err := os.ReadFile(manifest.ManifestPath)
@@ -289,13 +354,7 @@ func TestRunExitWatcherRetriesAfterTransientLivenessFailure(t *testing.T) {
 		}
 		return false
 	}
-	if err := waitForRunExit(runExitWatchInput{
-		ManifestPath: manifest.ManifestPath,
-		RunID:        manifest.RunID,
-		PID:          manifest.PID,
-		PIDIdentity:  manifest.PIDIdentity,
-		PollInterval: time.Millisecond,
-	}); err != nil {
+	if err := waitForRunExit(exitWatchInput(t, manifest, manifest.PID, manifest.PIDIdentity, time.Millisecond)); err != nil {
 		t.Fatalf("waitForRunExit returned error: %v", err)
 	}
 	if calls < len(results) {
@@ -319,6 +378,7 @@ func TestRunExitWatcherCommandRejectsMissingInputs(t *testing.T) {
 		{},
 		{"--id", "only-id"},
 		{"--manifest-path", filepath.Join(t.TempDir(), "manifest.json"), "--id", "only-id", "--pid", "0"},
+		{"--manifest-path", filepath.Join(t.TempDir(), "manifest.json"), "--id", "only-id", "--pid", "1"},
 		{"unexpected"},
 	} {
 		if code := RunExitWatcher(args); code != 2 {
@@ -328,6 +388,7 @@ func TestRunExitWatcherCommandRejectsMissingInputs(t *testing.T) {
 	missing := filepath.Join(t.TempDir(), "runs", "missing-run", "manifest.json")
 	if code := RunExitWatcher([]string{
 		"--manifest-path", missing,
+		"--dir-identity", "test-identity",
 		"--id", "missing-run",
 		"--pid", "999999",
 		"--poll-interval", "1ms",

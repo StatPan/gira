@@ -42,6 +42,26 @@ func (d *anchoredDir) identityInfo() (os.FileInfo, error) {
 	return d.root.Stat(".")
 }
 
+func (d *anchoredDir) identityString() string {
+	if d == nil || d.root == nil {
+		return ""
+	}
+	info, err := d.root.Stat(".")
+	if err != nil {
+		return ""
+	}
+	file, err := os.Open(d.path)
+	if err != nil {
+		return ""
+	}
+	defer file.Close()
+	openedInfo, err := file.Stat()
+	if err != nil || !os.SameFile(info, openedInfo) {
+		return ""
+	}
+	return fileSystemIdentity(file, openedInfo)
+}
+
 var verifiedExecutorBindingSupported = platformVerifiedExecutorSupported
 
 func platformVerifiedExecutorSupported() bool { return false }

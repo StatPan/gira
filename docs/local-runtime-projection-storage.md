@@ -322,15 +322,17 @@ event log does not trigger this downgrade because external completion has no
 local tool trace to inspect. The run status next step directs the operator to
 start a new reviewer run, without changing the recorded verdict or retrying
 automatically. After `--exec` publishes a running manifest, the launcher starts
-a detached internal exit watcher bound to the recorded manifest path, run ID,
-PID, and process-instance identity. When that executor exits, the watcher
-refreshes and persists the exact manifest without requiring a later status,
-receipt, or finish command, so completed and zero-tool reviewer runs leave
-`running` promptly and symlinked runs directories do not redirect the refresh;
-existing lazy refresh remains available. The watcher writes only while the
-reloaded manifest is still running with that same process binding, so it leaves
-already completed, externally completed, or replaced runs untouched, and it
-keeps waiting if a refresh still observes the original process alive. A watcher
+a detached internal exit watcher bound to the physical run manifest path
+resolved at launch, the launch-time run-directory identity, run ID, PID, and
+process-instance identity. When that executor exits, the watcher refreshes and
+persists the exact manifest without requiring a later status, receipt, or
+finish command, so completed and zero-tool reviewer runs leave `running`
+promptly and runs directories symlinked at launch still resolve to the bound
+physical directory; existing lazy refresh remains available. The watcher writes
+only while the directory identity and freshly reloaded manifest still match
+that launch binding and the run remains running, so it leaves already
+completed, externally completed, or replaced runs untouched, and it keeps
+waiting if a refresh still observes the original process alive. A watcher
 launch failure is reported on the start command's stderr without stopping the
 already-started executor. The launcher
 records a platform process-instance identity with the running PID, and liveness

@@ -16,12 +16,14 @@ func TestStartRunProcessUpdatesManifestAfterExitWithoutStatusCommand(t *testing.
 		t.Skip("test uses a shell fake codex executable")
 	}
 	for _, tc := range []struct {
-		name       string
-		role       string
-		wantStatus string
+		name        string
+		role        string
+		wantStatus  string
+		symlinkRuns bool
 	}{
 		{name: "implementer completed", role: "", wantStatus: "completed"},
 		{name: "reviewer zero tool not reviewed", role: "reviewer", wantStatus: gira.RunStatusNotReviewed},
+		{name: "symlinked runs directory completed", role: "", wantStatus: "completed", symlinkRuns: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			fakeBin := t.TempDir()
@@ -41,6 +43,15 @@ exit 0
 			}
 			t.Setenv("PATH", fakeBin+string(os.PathListSeparator)+os.Getenv("PATH"))
 			stateRoot := t.TempDir()
+			if tc.symlinkRuns {
+				physicalRuns := filepath.Join(t.TempDir(), "reviews")
+				if err := os.MkdirAll(physicalRuns, 0o700); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Symlink(physicalRuns, filepath.Join(stateRoot, "runs")); err != nil {
+					t.Fatal(err)
+				}
+			}
 			start, err := gira.BuildRunStartReport(gira.RunStartInput{
 				Repo:      gira.RepoRef{Owner: "StatPan", Name: "gira"},
 				Ticket:    1082,

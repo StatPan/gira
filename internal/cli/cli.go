@@ -5345,9 +5345,12 @@ func startRunProcessImpl(manifest gira.RunManifest, publish runProcessPublisher)
 }
 
 func startRunExitWatcherImpl(manifest gira.RunManifest, pid int) error {
-	manifestPath := strings.TrimSpace(manifest.ManifestPath)
-	if manifestPath == "" || !filepath.IsAbs(manifestPath) || strings.TrimSpace(manifest.RunID) == "" || pid <= 0 {
-		return fmt.Errorf("run exit watcher requires an absolute manifest path, run id, and process id")
+	if pid <= 0 || strings.TrimSpace(manifest.RunID) == "" {
+		return fmt.Errorf("run exit watcher requires a run id and process id")
+	}
+	manifestPath, dirIdentity, err := gira.PrepareRunExitWatcher(manifest)
+	if err != nil {
+		return err
 	}
 	executable, err := os.Executable()
 	if err != nil {
@@ -5357,6 +5360,7 @@ func startRunExitWatcherImpl(manifest gira.RunManifest, pid int) error {
 		executable,
 		"__run-exit-watcher",
 		"--manifest-path", manifestPath,
+		"--dir-identity", dirIdentity,
 		"--id", manifest.RunID,
 		"--pid", strconv.Itoa(pid),
 		"--pid-identity", manifest.PIDIdentity,

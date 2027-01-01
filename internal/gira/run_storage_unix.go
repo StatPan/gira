@@ -60,6 +60,17 @@ func (d *anchoredDir) identityInfo() (os.FileInfo, error) {
 	return d.file.Stat()
 }
 
+func (d *anchoredDir) identityString() string {
+	if d == nil || d.file == nil {
+		return ""
+	}
+	info, err := d.file.Stat()
+	if err != nil {
+		return ""
+	}
+	return fileSystemIdentity(d.file, info)
+}
+
 var verifiedExecutorBindingSupported = platformVerifiedExecutorSupported
 
 func platformVerifiedExecutorSupported() bool {

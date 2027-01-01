@@ -214,7 +214,7 @@ type WorkspaceProjectPlanReport struct {
 
 func ResolveWorkspaceConfig(path string) (WorkspaceConfigResolved, error) {
 	if strings.TrimSpace(path) != "" {
-		return resolveWorkspaceConfigFile(path, "explicit_config")
+		return resolveExplicitWorkspaceConfig(path)
 	}
 	if resolved, ok, err := resolveWorkspaceConfigFromGlobalRegistry(""); err != nil {
 		return WorkspaceConfigResolved{}, err
@@ -234,7 +234,7 @@ func ResolveWorkspaceConfig(path string) (WorkspaceConfigResolved, error) {
 
 func ResolveProjectsSyncWorkspaceConfig(path string) (WorkspaceConfigResolved, error) {
 	if strings.TrimSpace(path) != "" {
-		return resolveWorkspaceConfigFile(path, "explicit_config")
+		return resolveExplicitWorkspaceConfig(path)
 	}
 	root, err := globalConfigRoot("")
 	if err != nil {
@@ -282,6 +282,32 @@ func ResolveProjectsSyncWorkspaceConfig(path string) (WorkspaceConfigResolved, e
 		return WorkspaceConfigResolved{}, localErr
 	}
 	return WorkspaceConfigResolved{}, fmt.Errorf("workspace config unavailable: no repo-local workspace config, global repo registry workspace.name, or global default workspace found")
+}
+
+func resolveExplicitWorkspaceConfig(path string) (WorkspaceConfigResolved, error) {
+	resolved, err := resolveWorkspaceConfigFile(path, "explicit_config")
+	if err != nil {
+		return WorkspaceConfigResolved{}, err
+	}
+	if isRepoLocalConfigFilePath(path) {
+		if err := validateRepoLocalConfigRepo(path); err != nil {
+			return WorkspaceConfigResolved{}, err
+		}
+	}
+	return resolved, nil
+}
+
+func isRepoLocalConfigFilePath(path string) bool {
+	clean := filepath.Clean(path)
+	if filepath.Base(filepath.Dir(clean)) != ".gira" {
+		return false
+	}
+	switch filepath.Base(clean) {
+	case "config.yaml", "config.toml":
+		return true
+	default:
+		return false
+	}
 }
 
 func resolveWorkspaceConfigFile(path string, source string) (WorkspaceConfigResolved, error) {
@@ -370,8 +396,13 @@ func checkoutRepoForWorkspaceSelector(configRoot string) (RepoRef, bool, error) 
 		return RepoRef{}, false, err
 	}
 	if hasOrigin {
-		if hasConfig && !sameRepoRef(configured, origin) {
-			return RepoRef{}, false, fmt.Errorf("repo-local config %s declares repo %s but checkout origin is %s", DefaultInitConfigPath("."), configured.FullName(), origin.FullName())
+		if hasConfig {
+			if !sameRepoRef(configured, origin) {
+				return RepoRef{}, false, fmt.Errorf("repo-local config %s declares repo %s but checkout origin is %s", DefaultInitConfigPath("."), configured.FullName(), origin.FullName())
+			}
+			// Preserve the configured spelling when it matches the origin so
+			// case-sensitive registry paths continue to resolve.
+			return configured, true, nil
 		}
 		return origin, true, nil
 	}

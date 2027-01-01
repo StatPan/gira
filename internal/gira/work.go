@@ -295,30 +295,51 @@ func resolveTicketStartBase(repo RepoRef, issue devStartIssue, explicitBase stri
 }
 
 func resolveTicketPRBase(repo RepoRef, issue devStartIssue, runner CommandRunner) (ticketStartBaseResolution, error) {
+	base, recorded, err := resolveTicketPRBaseDeferred(repo, issue, runner)
+	if err != nil {
+		return ticketStartBaseResolution{}, err
+	}
+	if recorded {
+		if err := validateRecordedTicketPRBase(repo, issue, runner); err != nil {
+			return ticketStartBaseResolution{}, err
+		}
+	}
+	return base, nil
+}
+
+func resolveTicketPRBaseDeferred(repo RepoRef, issue devStartIssue, runner CommandRunner) (ticketStartBaseResolution, bool, error) {
 	if runner == nil {
 		runner = ExecCommandRunner{}
 	}
 	recorded := ParseTicketLifecycleState(issue.Body)
 	if strings.TrimSpace(recorded.BaseBranch) != "" {
-		policy, err := resolveRepoBranchPolicy(repo, runner)
-		if err != nil {
-			return ticketStartBaseResolution{}, err
-		}
-		if err := validateRecordedTicketBase(policy, recorded); err != nil {
-			return ticketStartBaseResolution{}, err
-		}
-		return recordedTicketStartBase(recorded), nil
+		return recordedTicketStartBase(recorded), true, nil
 	}
 	policy, err := resolveRepoBranchPolicy(repo, runner)
 	if err != nil {
-		return ticketStartBaseResolution{}, err
+		return ticketStartBaseResolution{}, false, err
 	}
 	target := strings.TrimSpace(policy.DefaultTarget)
 	base := strings.TrimSpace(policy.Targets[target])
 	if base == "" {
 		base = strings.TrimSpace(policy.DefaultBase)
 	}
-	return ticketStartBaseResolution{BaseBranch: base, BaseSource: branchPolicyBaseSource(policy, target), PolicyMode: policy.Mode, Target: target, FeatureBranchPattern: configuredFeatureBranchPattern(policy), StartMode: policy.StartMode}, nil
+	return ticketStartBaseResolution{BaseBranch: base, BaseSource: branchPolicyBaseSource(policy, target), PolicyMode: policy.Mode, Target: target, FeatureBranchPattern: configuredFeatureBranchPattern(policy), StartMode: policy.StartMode}, false, nil
+}
+
+func validateRecordedTicketPRBase(repo RepoRef, issue devStartIssue, runner CommandRunner) error {
+	recorded := ParseTicketLifecycleState(issue.Body)
+	if strings.TrimSpace(recorded.BaseBranch) == "" {
+		return nil
+	}
+	if runner == nil {
+		runner = ExecCommandRunner{}
+	}
+	policy, err := resolveRepoBranchPolicy(repo, runner)
+	if err != nil {
+		return err
+	}
+	return validateRecordedTicketBase(policy, recorded)
 }
 
 func recordedTicketStartBase(recorded TicketLifecycleState) ticketStartBaseResolution {
@@ -1013,9 +1034,28 @@ func OpenWorkPRWithOptions(repo RepoRef, issueNumber int, options WorkPROptions,
 	if err != nil {
 		return WorkPRResult{}, err
 	}
-	base, err := resolveTicketPRBase(repo, issue, runner)
+	base, recordedBase, err := resolveTicketPRBaseDeferred(repo, issue, runner)
 	if err != nil {
 		return WorkPRResult{}, err
+	}
+	baseValidated := false
+	validateBase := func() error {
+		if !recordedBase || baseValidated {
+			return nil
+		}
+		if err := validateRecordedTicketPRBase(repo, issue, runner); err != nil {
+			return err
+		}
+		baseValidated = true
+		return nil
+	}
+	if recordedBase && !strings.EqualFold(strings.TrimSpace(issue.State), "closed") {
+		// An open issue cannot reconcile to a completed ticket, so reject an
+		// invalid historical base before reading or mutating PR state. Closed
+		// tickets defer this check until terminal reconciliation is ruled out.
+		if err := validateBase(); err != nil {
+			return WorkPRResult{}, err
+		}
 	}
 	status := displayStatus(deriveStatus(issue.Labels).managed)
 	targetStatus := "In review"
@@ -1093,6 +1133,9 @@ func OpenWorkPRWithOptions(repo RepoRef, issueNumber int, options WorkPROptions,
 				result.NextStatus = "Done"
 				result.Blockers = []string{}
 			} else {
+				if err := validateBase(); err != nil {
+					return result, err
+				}
 				applyPRBaseMismatch(&result, base.BaseBranch, prStatus.Binding.BaseRef)
 			}
 			if result.BaseMismatch {
@@ -1139,6 +1182,9 @@ func OpenWorkPRWithOptions(repo RepoRef, issueNumber int, options WorkPROptions,
 			}
 			return result, nil
 		}
+		if err := validateBase(); err != nil {
+			return result, err
+		}
 		applyPRBaseMismatch(&result, base.BaseBranch, freshPR.Binding.BaseRef)
 		if result.BaseMismatch {
 			result.NextStep = correctPRBaseNextStep(repo, result.PRNumber, result.RecordedBase)
@@ -1161,6 +1207,9 @@ func OpenWorkPRWithOptions(repo RepoRef, issueNumber int, options WorkPROptions,
 	if _, terminalErr := classifyWorkPRProviderPair(issue, prStatus); terminalErr != nil {
 		result.Blockers = appendUniqueStrings(result.Blockers, workPRTerminalBlocker(terminalErr))
 		return result, terminalErr
+	}
+	if err := validateBase(); err != nil {
+		return result, err
 	}
 	if err := validateWorkPRPushRemote(repo, runner); err != nil {
 		return result, err

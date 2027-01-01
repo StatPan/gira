@@ -279,8 +279,8 @@ func workspaceInitCheckoutRepo(path string, repos []string) (string, error) {
 }
 
 func nearestExistingCheckoutPath(path string) (string, error) {
-	current := strings.TrimSpace(path)
-	if current == "" {
+	current := path
+	if strings.TrimSpace(current) == "" {
 		current = "."
 	}
 	current = filepath.Clean(current)

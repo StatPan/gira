@@ -364,13 +364,19 @@ func BuildMergeQueue(client ReviewGateClient, now time.Time, apply bool) (MergeQ
 				continue
 			}
 			decision = evaluated
+			freshHeadMatches := mergeQueueFreshHeadMatches(decision.HeadSHA, item.PR.HeadSHA)
+			if freshHeadMatches {
+				// Re-apply native draft and approval state from the live PR view
+				// so stale listing data cannot clear a blocker after approval
+				// withdrawal or draft conversion.
+				applyFreshMergeQueueNativeState(&item, decision, queue.Policy)
+			}
 			if isRecordedReviewPolicy(decision.PolicyValue) {
 				// Recorded modes can accept a GO receipt submitted as a
 				// COMMENTED review, so the finish policy owns review evidence
 				// instead of the review gate's native-approval blocker.
 				suppressReviewGateApprovalBlocker(&item)
 			}
-			freshHeadMatches := !canPinHead || (isFullCommitSHA(decision.HeadSHA) && isFullCommitSHA(item.PR.HeadSHA) && strings.EqualFold(strings.TrimSpace(item.PR.HeadSHA), strings.TrimSpace(decision.HeadSHA)))
 			if decision.Blocker != "" {
 				if freshHeadMatches {
 					applyFreshMergeQueueCheckStatus(&item, decision.CheckStatus)
@@ -385,11 +391,15 @@ func BuildMergeQueue(client ReviewGateClient, now time.Time, apply bool) (MergeQ
 					blocked = append(blocked, item)
 					continue
 				}
-				if !freshHeadMatches {
+				if !freshHeadMatches || !isFullCommitSHA(item.PR.HeadSHA) {
 					appendFinishBlocker(&item, "merge_queue_head_changed", "PR head changed after the queue listing; rerun gira merge queue so CI and policy are evaluated for the current head.", nil)
 					blocked = append(blocked, item)
 					continue
 				}
+			} else if !freshHeadMatches {
+				appendFinishBlocker(&item, "merge_queue_head_changed", "PR head changed after the queue listing; rerun gira merge queue so CI and policy are evaluated for the current head.", nil)
+				blocked = append(blocked, item)
+				continue
 			}
 			applyFreshMergeQueueCheckStatus(&item, decision.CheckStatus)
 		}
@@ -622,12 +632,14 @@ func ExtractClosureIssueNumbers(body string) []int {
 
 // FinishPolicyDecision is the live finish-review evaluation for one PR.
 type FinishPolicyDecision struct {
-	Blocker     string `json:"blocker,omitempty"`
-	Remediation string `json:"remediation,omitempty"`
-	HeadSHA     string `json:"head_sha,omitempty"`
-	HeadRefName string `json:"head_ref_name,omitempty"`
-	PolicyValue string `json:"policy_value,omitempty"`
-	CheckStatus string `json:"check_status,omitempty"`
+	Blocker        string  `json:"blocker,omitempty"`
+	Remediation    string  `json:"remediation,omitempty"`
+	HeadSHA        string  `json:"head_sha,omitempty"`
+	HeadRefName    string  `json:"head_ref_name,omitempty"`
+	PolicyValue    string  `json:"policy_value,omitempty"`
+	CheckStatus    string  `json:"check_status,omitempty"`
+	IsDraft        *bool   `json:"is_draft,omitempty"`
+	ReviewDecision *string `json:"review_decision,omitempty"`
 }
 
 // FinishPolicyClient is optional. A client that can evaluate the committed
@@ -692,7 +704,15 @@ func (c GHReviewGateClient) EvaluateFinishReviewPolicy(number int) (FinishPolicy
 	if !pr.IsCrossRepository {
 		headRefName = strings.TrimSpace(pr.HeadRefName)
 	}
-	decision := FinishPolicyDecision{HeadSHA: status.HeadSHA, HeadRefName: headRefName, CheckStatus: checkStatusFromRollup(pr.StatusRollup)}
+	isDraft := pr.IsDraft
+	reviewDecision := strings.ToUpper(strings.TrimSpace(pr.ReviewDecision))
+	decision := FinishPolicyDecision{
+		HeadSHA:        status.HeadSHA,
+		HeadRefName:    headRefName,
+		CheckStatus:    checkStatusFromRollup(pr.StatusRollup),
+		IsDraft:        &isDraft,
+		ReviewDecision: &reviewDecision,
+	}
 	policy := resolveFinishReviewPolicy(c.repo, status, c.runner)
 	if policy.Value == FinishReviewPolicyMissing && policy.ValidationError == "" {
 		// Repositories without a committed finish policy keep the legacy
@@ -710,6 +730,28 @@ func (c GHReviewGateClient) EvaluateFinishReviewPolicy(number int) (FinishPolicy
 	decision.Blocker = evidence.Blocker
 	decision.Remediation = evidence.Remediation
 	return decision, nil
+}
+
+func mergeQueueFreshHeadMatches(decisionHead, listedHead string) bool {
+	decisionHead = strings.TrimSpace(decisionHead)
+	listedHead = strings.TrimSpace(listedHead)
+	if decisionHead == "" || listedHead == "" {
+		return true
+	}
+	return strings.EqualFold(decisionHead, listedHead)
+}
+
+func applyFreshMergeQueueNativeState(item *ReviewQueueItem, decision FinishPolicyDecision, policy ResolvedOperationPolicy) {
+	if decision.IsDraft == nil && decision.ReviewDecision == nil {
+		return
+	}
+	if decision.IsDraft != nil {
+		item.PR.IsDraft = *decision.IsDraft
+	}
+	if decision.ReviewDecision != nil {
+		item.PR.ReviewDecision = strings.ToUpper(strings.TrimSpace(*decision.ReviewDecision))
+	}
+	item.Blockers, item.Findings = classifyPRBlockersWithPolicy(item.PR, policy)
 }
 
 func applyFreshMergeQueueCheckStatus(item *ReviewQueueItem, fresh string) {

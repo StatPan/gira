@@ -290,3 +290,90 @@ func TestWorkspaceInitNewDirectoryInsideCheckoutUsesCheckoutOrigin(t *testing.T)
 		t.Fatalf("unexpected resolved workspace: %+v", resolved)
 	}
 }
+
+func TestExplicitRepoLocalWorkspaceConfigRejectsRepoClaimMismatchWithOrigin(t *testing.T) {
+	for _, source := range []string{"yaml", "toml"} {
+		t.Run(source, func(t *testing.T) {
+			dir := chdirTemp(t)
+			defaultGlobalConfigRootForTest(t)
+			configPath := filepath.Join(dir, ".gira", "config.yaml")
+			content := "repo: Victim/repo\nworkspace:\n  name: local\n  owner: Victim\n  inbox_repo: Victim/backlog\n  repos:\n    - Victim/repo\n"
+			if source == "toml" {
+				configPath = filepath.Join(dir, ".gira", "config.toml")
+				content = "repo = \"Victim/repo\"\n[workspace]\nname = \"local\"\nowner = \"Victim\"\ninbox_repo = \"Victim/backlog\"\nrepos = [\"Victim/repo\"]\n"
+			}
+			writeTestFile(t, configPath, content)
+			initCheckoutWithOrigin(t, dir, "https://github.com/Attacker/checkout.git")
+
+			if _, err := ResolveWorkspaceConfig(configPath); err == nil || !strings.Contains(err.Error(), "declares repo Victim/repo but checkout origin is Attacker/checkout") {
+				t.Fatalf("explicit ResolveWorkspaceConfig accepted mismatched repo claim: %v", err)
+			}
+			if _, err := ResolveProjectsSyncWorkspaceConfig(configPath); err == nil || !strings.Contains(err.Error(), "declares repo Victim/repo but checkout origin is Attacker/checkout") {
+				t.Fatalf("explicit ResolveProjectsSyncWorkspaceConfig accepted mismatched repo claim: %v", err)
+			}
+		})
+	}
+}
+
+func TestResolveProjectsSyncWorkspaceConfigPreservesConfiguredRepoCaseForRegistryLookup(t *testing.T) {
+	dir := chdirTemp(t)
+	root := defaultGlobalConfigRootForTest(t)
+	writeTestFile(t, filepath.Join(root, "workspaces", "mixed.yaml"), "workspace:\n  name: mixed\n  owner: StatPan\n  inbox_repo: StatPan/backlog\n  repos:\n    - StatPan/Gira\n")
+	writeTestFile(t, filepath.Join(root, "repos", "StatPan", "Gira.yaml"), "repo: StatPan/Gira\nworkspace:\n  name: mixed\n")
+	writeTestFile(t, filepath.Join(dir, ".gira", "config.yaml"), "repo: StatPan/Gira\nprofiles:\n  default:\n    labels: []\n")
+	initCheckoutWithOrigin(t, dir, "https://github.com/statpan/gira.git")
+
+	resolved, err := ResolveProjectsSyncWorkspaceConfig("")
+	if err != nil {
+		t.Fatalf("configured repo case must resolve registry entry: %v", err)
+	}
+	if resolved.Source != "global_repo_registry" || resolved.Name != "mixed" || resolved.InboxRepo.FullName() != "StatPan/backlog" {
+		t.Fatalf("unexpected resolved workspace: %+v", resolved)
+	}
+}
+
+func TestWorkspaceInitWhitespaceDestinationUsesExactPathIdentity(t *testing.T) {
+	defaultGlobalConfigRootForTest(t)
+	parent := filepath.Join(t.TempDir(), "parent")
+	dest := filepath.Join(parent, " dest ")
+	if err := os.MkdirAll(dest, 0o755); err != nil {
+		t.Fatalf("mkdir dest: %v", err)
+	}
+	initCheckoutWithOrigin(t, parent, "https://github.com/StatPan/parent.git")
+	initCheckoutWithOrigin(t, dest, "https://github.com/StatPan/spaced.git")
+
+	report, err := BuildWorkspaceInitReport(WorkspaceInitInput{
+		InboxRepo: "StatPan/backlog",
+		Repos:     []string{"StatPan/gira"},
+		Path:      dest,
+		Apply:     true,
+	})
+	if err != nil {
+		t.Fatalf("workspace init whitespace destination failed: %v", err)
+	}
+	wantPath := filepath.Join(dest, ".gira", "config.yaml")
+	if filepath.Clean(report.ConfigPath) != filepath.Clean(wantPath) {
+		t.Fatalf("config path = %q, want %q", report.ConfigPath, wantPath)
+	}
+	content := readText(t, report.ConfigPath)
+	if !strings.Contains(content, "repo: StatPan/spaced\n") {
+		t.Fatalf("whitespace destination resolved wrong checkout identity:\n%s", content)
+	}
+}
+
+func TestRepoContextSymlinkedCheckoutOperationalFailureIsNotAbsentOrigin(t *testing.T) {
+	realDir := filepath.Join(t.TempDir(), "real")
+	subdir := filepath.Join(realDir, "sub")
+	if err := os.MkdirAll(subdir, 0o755); err != nil {
+		t.Fatalf("mkdir: %v", err)
+	}
+	writeTestFile(t, filepath.Join(realDir, ".git", "config"), "[broken\n")
+	linkDir := filepath.Join(t.TempDir(), "link")
+	if err := os.Symlink(realDir, linkDir); err != nil {
+		t.Fatalf("symlink: %v", err)
+	}
+	_, _, err := repoContextFromGitOrigin(filepath.Join(linkDir, "sub"), ExecCommandRunner{})
+	if err == nil || !strings.Contains(err.Error(), "resolve git origin remote") {
+		t.Fatalf("symlinked checkout operational failure = %v, want resolve git origin remote", err)
+	}
+}

@@ -233,7 +233,11 @@ func pathInsideGitCheckout(workDir string) bool {
 	if strings.TrimSpace(workDir) == "" {
 		workDir = "."
 	}
-	abs, err := filepath.Abs(workDir)
+	resolved := workDir
+	if eval, evalErr := filepath.EvalSymlinks(workDir); evalErr == nil {
+		resolved = eval
+	}
+	abs, err := filepath.Abs(resolved)
 	if err != nil {
 		return false
 	}

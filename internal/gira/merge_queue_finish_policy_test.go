@@ -1233,3 +1233,109 @@ func TestApplyFreshMergeQueueCheckStatusTransitions(t *testing.T) {
 		})
 	}
 }
+
+func TestMergeQueueRefreshesFreshNativeApprovalAndDraftState(t *testing.T) {
+	t.Chdir(t.TempDir())
+	const (
+		prNumber = 141
+		headSHA  = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+		baseSHA  = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+	)
+	now := time.Date(2026, 5, 1, 0, 0, 0, 0, time.UTC)
+	for _, tc := range []struct {
+		name          string
+		freshIsDraft  bool
+		freshDecision string
+		wantBlocker   string
+	}{
+		{name: "approval withdrawn", freshIsDraft: false, freshDecision: "REVIEW_REQUIRED", wantBlocker: BlockerMissingApproval},
+		{name: "draft converted", freshIsDraft: true, freshDecision: "APPROVED", wantBlocker: BlockerPolicyViolation},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			prView := mustJSON(t, map[string]any{
+				"number":         prNumber,
+				"state":          "OPEN",
+				"isDraft":        tc.freshIsDraft,
+				"reviewDecision": tc.freshDecision,
+				"headRefOid":     headSHA,
+				"baseRefOid":     baseSHA,
+				"baseRefName":    "main",
+				"url":            fmt.Sprintf("https://github.com/StatPan/gira/pull/%d", prNumber),
+				"author":         map[string]string{"login": "pr-author-fixture"},
+			})
+			runner := &finishPolicyTestRunner{
+				outputs: map[string][]byte{
+					fmt.Sprintf("gh pr view %d --repo StatPan/gira --json number,state,isDraft,reviewDecision,headRefOid,headRefName,isCrossRepository,baseRefOid,baseRefName,url,author,statusCheckRollup", prNumber): prView,
+					"gh api repos/StatPan/gira/git/ref/heads/main --jq .object.sha": []byte(baseSHA + "\n"),
+				},
+				errs: map[string]error{
+					fmt.Sprintf("gh api repos/StatPan/gira/contents/.gira/config.yaml --method GET -f ref=%s", baseSHA): fmt.Errorf("HTTP 404: Not Found"),
+					fmt.Sprintf("gh api repos/StatPan/gira/contents/.gira/config.toml --method GET -f ref=%s", baseSHA): fmt.Errorf("HTTP 404: Not Found"),
+				},
+			}
+			client := recordedOnlyMergeQueueClient(t, runner, prNumber, headSHA)
+			client.prs[0].ReviewDecision = "APPROVED"
+			client.prs[0].IsDraft = false
+			client.prs[0].CheckStatus = "passing"
+
+			report, err := BuildMergeQueue(client, now, true)
+			if err != nil {
+				t.Fatalf("BuildMergeQueue err=%v", err)
+			}
+			if len(client.merged) != 0 || len(report.Merged) != 0 || len(report.Candidates) != 0 {
+				t.Fatalf("stale native state must not merge: report=%+v merged=%v", report, client.merged)
+			}
+			if len(report.Blocked) != 1 || !contains(report.Blocked[0].Blockers, tc.wantBlocker) {
+				t.Fatalf("blocked=%+v want blocker %q", report.Blocked, tc.wantBlocker)
+			}
+		})
+	}
+}
+
+type nonPinningHeadDriftClient struct {
+	repo   RepoRef
+	prs    []ReviewPR
+	merged []int
+}
+
+func (c *nonPinningHeadDriftClient) Repo() RepoRef { return c.repo }
+func (c *nonPinningHeadDriftClient) ResolveOperationPolicy() (ResolvedOperationPolicy, error) {
+	return ResolvedOperationPolicy{OperationMode: OperationModeObservation, DeliveryPolicy: DeliveryPolicyNone, Source: "non_pinning_drift_test"}, nil
+}
+func (c *nonPinningHeadDriftClient) ListOpenPRs() ([]ReviewPR, error) { return c.prs, nil }
+func (c *nonPinningHeadDriftClient) ListOpenIssues() ([]ReviewIssue, error) {
+	return nil, nil
+}
+func (c *nonPinningHeadDriftClient) MergePR(number int) error {
+	c.merged = append(c.merged, number)
+	return nil
+}
+func (c *nonPinningHeadDriftClient) EvaluateFinishReviewPolicy(number int) (FinishPolicyDecision, error) {
+	return FinishPolicyDecision{HeadSHA: strings.Repeat("b", 40), PolicyValue: FinishReviewPolicyRecordedOnly, CheckStatus: "passing"}, nil
+}
+
+func TestMergeQueueBlocksHeadDriftForNonPinningClient(t *testing.T) {
+	repo, _ := ParseRepoRef("StatPan/gira")
+	now := time.Date(2026, 5, 1, 0, 0, 0, 0, time.UTC)
+	client := &nonPinningHeadDriftClient{
+		repo: repo,
+		prs: []ReviewPR{{
+			Number:         142,
+			Body:           "Closes #142",
+			HeadSHA:        strings.Repeat("a", 40),
+			ReviewDecision: "APPROVED",
+			CheckStatus:    "passing",
+			UpdatedAt:      "2026-04-30T00:00:00Z",
+		}},
+	}
+	report, err := BuildMergeQueue(client, now, true)
+	if err != nil {
+		t.Fatalf("BuildMergeQueue err=%v", err)
+	}
+	if len(client.merged) != 0 || len(report.Merged) != 0 || len(report.Candidates) != 0 || len(report.Blocked) != 1 {
+		t.Fatalf("non-pinning head drift must block dispatch: report=%+v merged=%v", report, client.merged)
+	}
+	if !contains(report.Blocked[0].Blockers, "merge_queue_head_changed") {
+		t.Fatalf("blockers=%v want merge_queue_head_changed", report.Blocked[0].Blockers)
+	}
+}

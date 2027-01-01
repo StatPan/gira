@@ -280,3 +280,36 @@ func TestPrepareWorkPRBranchPushAcceptsSupportedSSHTransportAliases(t *testing.T
 		}
 	}
 }
+
+func TestOpenWorkPRTerminalReconciliationAllowsHistoricalRecordedBase(t *testing.T) {
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	root := t.TempDir()
+	writeTestFile(t, filepath.Join(root, ".gira", "config.yaml"), "repo: StatPan/gira\nbranch_policy:\n  mode: github-flow\n  default_base: main\nprofiles:\n  default:\n    labels: []\n")
+	t.Chdir(root)
+	repo := ParseRepoRefMust("StatPan/gira")
+	body := RenderTicketLifecycleBlock(TicketLifecycleState{
+		BaseBranch:       "release/2.0",
+		BaseSource:       "explicit --base",
+		BranchPolicyMode: BranchPolicyModeReleaseTrain,
+		Target:           "override",
+	})
+	issueCall := "gh api repos/StatPan/gira/issues/126"
+	prCall := "gh pr list --repo StatPan/gira --state all --search repo:StatPan/gira is:pr 126 --json number,title,body,state,url,author,reviewDecision,isDraft,mergeStateStatus,statusCheckRollup,headRefName,baseRefName,headRefOid,baseRefOid --limit 20"
+	runner := &workRunner{outputs: map[string][]byte{
+		issueCall: []byte(`{"number":126,"title":"Work command","state":"closed","body":` + strconv.Quote(body) + `,"labels":[{"name":"status:done"}]}`),
+		prCall:    []byte(`[{"number":202,"title":"feat: Work command","body":"Closes #126","state":"MERGED","url":"https://github.com/StatPan/gira/pull/202","reviewDecision":"","isDraft":false,"mergeStateStatus":"UNKNOWN","headRefName":"issue-126-work-command","baseRefName":"main","headRefOid":"head220","statusCheckRollup":[]}]`),
+	}}
+
+	result, err := OpenWorkPR(repo, 126, false, false, runner)
+	if err != nil {
+		t.Fatalf("terminal reconciliation rejected historical base: %v", err)
+	}
+	if result.Status != "Done" || result.NextStatus != "Done" || result.PRNumber != 202 || len(result.Blockers) != 0 {
+		t.Fatalf("terminal reconciliation result=%+v", result)
+	}
+	for _, call := range runner.calls {
+		if strings.HasPrefix(call, "git push ") || strings.HasPrefix(call, "gh pr create ") || strings.Contains(call, "/labels") {
+			t.Fatalf("terminal reconciliation must not mutate provider state: %v", runner.calls)
+		}
+	}
+}

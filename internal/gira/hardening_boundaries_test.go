@@ -71,6 +71,7 @@ func TestRecordedTicketBaseAcceptsPolicyTargetsAndPatterns(t *testing.T) {
 	for _, state := range []TicketLifecycleState{
 		{BaseBranch: "develop", BaseSource: "branch_policy.dev", BranchPolicyMode: BranchPolicyModeGitFlow, Target: "dev"},
 		{BaseBranch: "release/2.0", BaseSource: "branch_policy.release", BranchPolicyMode: BranchPolicyModeGitFlow, Target: "release"},
+		{BaseBranch: "hotfix/urgent-fix", BaseSource: "branch_policy.hotfix", BranchPolicyMode: BranchPolicyModeGitFlow, Target: "hotfix"},
 	} {
 		issue := devStartIssue{Number: 126, Title: "Work command", Body: RenderTicketLifecycleBlock(state)}
 		start, err := resolveTicketStartBase(repo, issue, "", &workRunner{})
@@ -135,6 +136,7 @@ func TestPrepareWorkPRBranchPushVerifiesMatchingOriginBeforePush(t *testing.T) {
 		outputs: map[string][]byte{
 			"git branch --show-current":                 []byte("issue-126-work-command\n"),
 			"git remote get-url origin":                 []byte("https://github.com/StatPan/gira.git\n"),
+			"git remote get-url --push --all origin":    []byte("https://github.com/StatPan/gira.git\n"),
 			"git push -u origin issue-126-work-command": nil,
 		},
 		errs: map[string]error{
@@ -146,9 +148,52 @@ func TestPrepareWorkPRBranchPushVerifiesMatchingOriginBeforePush(t *testing.T) {
 		t.Fatalf("matching origin should allow push: push=%+v err=%v", push, err)
 	}
 	originIndex := callIndex(runner.calls, "git remote get-url origin")
+	pushURLIndex := callIndex(runner.calls, "git remote get-url --push --all origin")
 	pushIndex := callIndex(runner.calls, "git push -u origin issue-126-work-command")
-	if originIndex < 0 || pushIndex < 0 || originIndex > pushIndex {
-		t.Fatalf("origin must be verified before push, calls=%v", runner.calls)
+	if originIndex < 0 || pushURLIndex < 0 || pushIndex < 0 || originIndex > pushIndex || pushURLIndex > pushIndex {
+		t.Fatalf("origin and push URL must be verified before push, calls=%v", runner.calls)
+	}
+}
+
+func TestPrepareWorkPRBranchPushRejectsAnyEffectivePushURLOutsideTargetRepo(t *testing.T) {
+	repo := ParseRepoRefMust("StatPan/gira")
+	for _, pushURLs := range []string{
+		"git@github.com:Other/repo.git\n",
+		"https://github.com/StatPan/gira.git\nhttps://github.com/Other/repo.git\n",
+		"file://github.com/StatPan/gira.git\n",
+	} {
+		runner := &workRunner{outputs: map[string][]byte{
+			"git branch --show-current":              []byte("issue-126-work-command\n"),
+			"git remote get-url origin":              []byte("https://github.com/StatPan/gira.git\n"),
+			"git remote get-url --push --all origin": []byte(pushURLs),
+		}}
+		_, err := prepareWorkPRBranchPush(repo, devStartIssue{Number: 126, Title: "Work command"}, 126, "main", false, runner)
+		if err == nil || !strings.Contains(err.Error(), "cannot push ticket branch from local origin push URL") && !strings.Contains(err.Error(), "origin push URL must be a GitHub repository URL") {
+			t.Fatalf("push URLs %q were accepted or wrong error: %v", pushURLs, err)
+		}
+		for _, call := range runner.calls {
+			if strings.HasPrefix(call, "git push ") {
+				t.Fatalf("mismatched push URL %q reached git push: %v", pushURLs, runner.calls)
+			}
+		}
+	}
+}
+
+func TestStartWorkRejectsExplicitBaseOutsidePolicyBeforeMutation(t *testing.T) {
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	t.Chdir(t.TempDir())
+	repo := ParseRepoRefMust("StatPan/gira")
+	runner := &workRunner{outputs: map[string][]byte{
+		"gh api repos/StatPan/gira/issues/126": []byte(`{"number":126,"title":"Work command","state":"open","labels":[{"name":"status:ready"}]}`),
+	}}
+	_, err := StartWorkWithOptions(repo, 126, WorkStartOptions{BaseOverride: "release/2.0"}, runner)
+	if err == nil || !strings.Contains(err.Error(), "explicit base branch \"release/2.0\" is not allowed by repository branch policy") {
+		t.Fatalf("expected explicit base policy rejection, got %v", err)
+	}
+	for _, call := range runner.calls {
+		if strings.HasPrefix(call, "git checkout ") || strings.HasPrefix(call, "git switch ") || strings.HasPrefix(call, "git push ") || strings.Contains(call, "/labels") || strings.Contains(call, "-X PATCH -f body=") {
+			t.Fatalf("disallowed explicit base must fail before mutation: %v", runner.calls)
+		}
 	}
 }
 

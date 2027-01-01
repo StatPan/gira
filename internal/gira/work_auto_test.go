@@ -164,7 +164,7 @@ func TestStartWorkExplicitPolicyStillRequiresSelectionWithBaseOverride(t *testin
 	if err := os.MkdirAll(filepath.Join(root, ".gira"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	config := "repo: StatPan/gira\nprofiles:\n  default:\n    labels: []\n    milestones: []\n    issue_templates: []\nbranch_policy:\n  mode: github-flow\n  start_mode: explicit\n"
+	config := "repo: StatPan/gira\nprofiles:\n  default:\n    labels: []\n    milestones: []\n    issue_templates: []\nbranch_policy:\n  mode: github-flow\n  start_mode: explicit\n  release_branch_pattern: release/*\n"
 	if err := os.WriteFile(filepath.Join(root, ".gira", "config.yaml"), []byte(config), 0o644); err != nil {
 		t.Fatal(err)
 	}

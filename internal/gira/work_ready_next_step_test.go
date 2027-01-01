@@ -2,6 +2,7 @@ package gira
 
 import (
 	"fmt"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -129,6 +130,9 @@ func TestStartWorkStatuslessOpenIssueDryRunGuidesToApply(t *testing.T) {
 }
 
 func TestStartWorkStatuslessOpenIssueDryRunNextStepPreservesBranchAndBase(t *testing.T) {
+	root := t.TempDir()
+	writeTestFile(t, filepath.Join(root, ".gira", "config.yaml"), "repo: StatPan/gira\nbranch_policy:\n  mode: custom\n  default_base: main\n  targets:\n    default: main\n    release: release\nprofiles:\n  default:\n    labels: []\n")
+	t.Chdir(root)
 	repo := RepoRef{Owner: "StatPan", Name: "gira"}
 	issueJSON := []byte(`{"number":33,"title":"RAG Docling","state":"open","labels":[{"name":"type:task"}]}`)
 	runner := &workRunner{outputs: map[string][]byte{
@@ -151,6 +155,9 @@ func TestStartWorkStatuslessOpenIssueDryRunNextStepPreservesBranchAndBase(t *tes
 }
 
 func TestStartWorkStatuslessEarlyErrorNextStepDoesNotSuggestAdopt(t *testing.T) {
+	root := t.TempDir()
+	writeTestFile(t, filepath.Join(root, ".gira", "config.yaml"), "repo: StatPan/gira\nbranch_policy:\n  mode: custom\n  default_base: main\n  targets:\n    default: main\n    release: release\nprofiles:\n  default:\n    labels: []\n")
+	t.Chdir(root)
 	repo := RepoRef{Owner: "StatPan", Name: "gira"}
 	issueJSON := []byte(`{"number":33,"title":"RAG Docling","state":"open","labels":[{"name":"type:task"}]}`)
 	runner := &workRunner{outputs: map[string][]byte{

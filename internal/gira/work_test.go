@@ -67,6 +67,9 @@ func defaultBranchPolicyTestOutput(key string) ([]byte, bool) {
 	if key == "git remote get-url origin" {
 		return []byte("https://github.com/StatPan/gira.git"), true
 	}
+	if key == "git remote get-url --push --all origin" {
+		return []byte("https://github.com/StatPan/gira.git\n"), true
+	}
 	if strings.HasPrefix(key, "gh api repos/") && strings.HasSuffix(key, "/reviews --paginate --slurp") {
 		return []byte(`[[{"id":9001,"state":"APPROVED","commit_id":"head220","submitted_at":"2026-07-22T00:00:00Z","user":{"login":"native-reviewer"}}]]`), true
 	}
@@ -300,6 +303,9 @@ func TestPrepareWorkPRBranchPushRejectsResolvedNonMainBase(t *testing.T) {
 }
 
 func TestStartWorkDryRunAcceptsExplicitReleaseAndHotfixBase(t *testing.T) {
+	root := t.TempDir()
+	writeTestFile(t, filepath.Join(root, ".gira", "config.yaml"), "repo: StatPan/gira\nbranch_policy:\n  mode: github-flow\n  release_branch_pattern: release/*\n  hotfix_branch_pattern: hotfix/*\nprofiles:\n  default:\n    labels: []\n")
+	t.Chdir(root)
 	repo := RepoRef{Owner: "StatPan", Name: "gira"}
 	for _, base := range []string{"release/2.0", "hotfix/urgent-fix"} {
 		t.Run(base, func(t *testing.T) {

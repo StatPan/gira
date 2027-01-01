@@ -426,6 +426,11 @@ func ParseGitHubRemoteRepo(remoteURL string) (RepoRef, error) {
 	if err != nil {
 		return RepoRef{}, fmt.Errorf("parse remote URL: %w", err)
 	}
+	switch strings.ToLower(parsed.Scheme) {
+	case "https", "http", "ssh", "git":
+	default:
+		return RepoRef{}, fmt.Errorf("remote URL scheme is not supported for GitHub remotes")
+	}
 	if !strings.EqualFold(parsed.Hostname(), "github.com") {
 		return RepoRef{}, fmt.Errorf("remote URL host is not github.com")
 	}

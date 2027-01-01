@@ -377,6 +377,7 @@ func BuildMergeQueue(client ReviewGateClient, now time.Time, apply bool) (MergeQ
 			}
 			switch decision.CheckStatus {
 			case "failing":
+				item.PR.CheckStatus = "failing"
 				if !contains(item.Blockers, BlockerFailingChecks) {
 					// A same-head rerun can fail after the queue listing was read.
 					// Keep the existing blocker when present and add the fresh one.
@@ -390,6 +391,7 @@ func BuildMergeQueue(client ReviewGateClient, now time.Time, apply bool) (MergeQ
 					})
 				}
 			case "pending":
+				item.PR.CheckStatus = "pending"
 				if !contains(item.Blockers, BlockerChecksPending) {
 					// A same-head rerun can become pending again after the queue
 					// listing was read. Never dispatch while checks are unfinished.

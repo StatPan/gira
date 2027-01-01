@@ -15,6 +15,8 @@ func TestParseGitHubRemoteRepo(t *testing.T) {
 		want   string
 	}{
 		{name: "https", remote: "https://github.com/StatPan/gira.git", want: "StatPan/gira"},
+		{name: "http", remote: "http://github.com/StatPan/gira.git", want: "StatPan/gira"},
+		{name: "git", remote: "git://github.com/StatPan/gira.git", want: "StatPan/gira"},
 		{name: "ssh scp", remote: "git@github.com:StatPan/gira.git", want: "StatPan/gira"},
 		{name: "ssh url", remote: "ssh://git@github.com/StatPan/gira.git", want: "StatPan/gira"},
 	}
@@ -29,6 +31,19 @@ func TestParseGitHubRemoteRepo(t *testing.T) {
 				t.Fatalf("repo = %s, want %s", repo.FullName(), tc.want)
 			}
 		})
+	}
+}
+
+func TestParseGitHubRemoteRepoRejectsUnsafeTransportSchemes(t *testing.T) {
+	for _, remote := range []string{
+		"file://github.com/StatPan/gira.git",
+		"file:///tmp/github.com/StatPan/gira.git",
+		"ftp://github.com/StatPan/gira.git",
+		"ext::https://github.com/StatPan/gira.git",
+	} {
+		if repo, err := ParseGitHubRemoteRepo(remote); err == nil {
+			t.Fatalf("ParseGitHubRemoteRepo(%q) = %s, want scheme rejection", remote, repo.FullName())
+		}
 	}
 }
 

@@ -82,3 +82,58 @@ func TestResolveProjectsSyncWorkspaceConfigAcceptsLocalRepoMatchingOrigin(t *tes
 		t.Fatalf("unexpected resolved workspace: %+v", resolved)
 	}
 }
+
+func TestWorkspaceInitRepoScopeWritesCheckoutRepoAndImplicitWorkspaceResolves(t *testing.T) {
+	defaultGlobalConfigRootForTest(t)
+	dir := chdirTemp(t)
+	initCheckoutWithOrigin(t, dir, "https://github.com/StatPan/gira.git")
+	report, err := BuildWorkspaceInitReport(WorkspaceInitInput{
+		Name:      "personal",
+		Owner:     "StatPan",
+		InboxRepo: "StatPan/backlog",
+		Repos:     []string{"StatPan/gira"},
+		Path:      dir,
+		Apply:     true,
+	})
+	if err != nil {
+		t.Fatalf("BuildWorkspaceInitReport error: %v", err)
+	}
+	content := readText(t, report.ConfigPath)
+	if !strings.Contains(content, "repo: StatPan/gira\n") || !strings.Contains(content, "inbox_repo: StatPan/backlog\n") {
+		t.Fatalf("repo-scope config must separate checkout repo from inbox:\n%s", content)
+	}
+	resolved, err := ResolveWorkspaceConfig("")
+	if err != nil {
+		t.Fatalf("ResolveWorkspaceConfig implicitly rejected workspace init config: %v", err)
+	}
+	if resolved.Source != "repo_local_contract" || resolved.InboxRepo.FullName() != "StatPan/backlog" {
+		t.Fatalf("unexpected resolved workspace: %+v", resolved)
+	}
+	syncResolved, err := ResolveProjectsSyncWorkspaceConfig("")
+	if err != nil {
+		t.Fatalf("ResolveProjectsSyncWorkspaceConfig rejected workspace init config: %v", err)
+	}
+	if syncResolved.Source != "repo_local_contract" || syncResolved.InboxRepo.FullName() != "StatPan/backlog" {
+		t.Fatalf("unexpected projects-sync workspace: %+v", syncResolved)
+	}
+}
+
+func TestWorkspaceResolversAcceptLocalConfigWithoutGitOriginCheckout(t *testing.T) {
+	defaultGlobalConfigRootForTest(t)
+	dir := chdirTemp(t)
+	writeTestFile(t, filepath.Join(dir, ".gira", "config.yaml"), "repo: StatPan/gira\nworkspace:\n  name: local\n  owner: StatPan\n  inbox_repo: StatPan/backlog\n  repos:\n    - StatPan/gira\n")
+	resolved, err := ResolveWorkspaceConfig("")
+	if err != nil {
+		t.Fatalf("ResolveWorkspaceConfig non-git fallback error: %v", err)
+	}
+	if resolved.Source != "repo_local_contract" || resolved.InboxRepo.FullName() != "StatPan/backlog" {
+		t.Fatalf("unexpected resolved workspace: %+v", resolved)
+	}
+	syncResolved, err := ResolveProjectsSyncWorkspaceConfig("")
+	if err != nil {
+		t.Fatalf("ResolveProjectsSyncWorkspaceConfig non-git fallback error: %v", err)
+	}
+	if syncResolved.Source != "repo_local_contract" || syncResolved.InboxRepo.FullName() != "StatPan/backlog" {
+		t.Fatalf("unexpected projects-sync workspace: %+v", syncResolved)
+	}
+}

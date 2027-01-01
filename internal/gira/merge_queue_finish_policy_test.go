@@ -682,8 +682,8 @@ func TestMergeQueueBlocksSameHeadRerunPendingCheckFromFreshEvaluation(t *testing
 	if err != nil {
 		t.Fatalf("BuildMergeQueue err=%v", err)
 	}
-	if len(client.merged) != 0 || len(report.Merged) != 0 || len(report.Blocked) != 1 || !contains(report.Blocked[0].Blockers, BlockerChecksPending) {
-		t.Fatalf("same-head rerun pending checks must block dispatch: report=%+v merged=%v", report, client.merged)
+	if len(client.merged) != 0 || len(report.Merged) != 0 || len(report.Blocked) != 1 || !contains(report.Blocked[0].Blockers, BlockerChecksPending) || report.Blocked[0].PR.CheckStatus != "pending" {
+		t.Fatalf("same-head rerun pending checks must block dispatch and update status: report=%+v merged=%v", report, client.merged)
 	}
 	for _, call := range runner.calls {
 		if strings.HasPrefix(call, "gh pr merge ") {

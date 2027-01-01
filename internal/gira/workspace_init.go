@@ -134,7 +134,18 @@ func BuildWorkspaceInitReport(input WorkspaceInitInput) (WorkspaceInitReport, er
 	configPath := DefaultInitConfigPath(input.Path)
 	configRoot := ""
 	workspaceBlock := renderWorkspaceInitWorkspaceBlock(name, owner, inbox.FullName(), normalizedRepos, project)
-	content := renderWorkspaceInitConfig(name, owner, inbox.FullName(), normalizedRepos, project)
+	content := ""
+	if !input.Merge {
+		if scope == "global" {
+			content = renderWorkspaceGlobalConfig(name, owner, inbox.FullName(), normalizedRepos, project)
+		} else {
+			checkoutRepo, err := workspaceInitCheckoutRepo(input.Path, normalizedRepos)
+			if err != nil {
+				return WorkspaceInitReport{}, err
+			}
+			content = renderWorkspaceInitConfig(name, owner, inbox.FullName(), checkoutRepo, normalizedRepos, project)
+		}
+	}
 	if scope == "global" {
 		root, err := globalConfigRoot(input.ConfigRoot)
 		if err != nil {
@@ -145,7 +156,6 @@ func BuildWorkspaceInitReport(input WorkspaceInitInput) (WorkspaceInitReport, er
 		if err != nil {
 			return WorkspaceInitReport{}, err
 		}
-		content = renderWorkspaceGlobalConfig(name, owner, inbox.FullName(), normalizedRepos, project)
 	}
 	report := WorkspaceInitReport{
 		Command:    "workspace init",
@@ -243,9 +253,23 @@ func normalizeWorkspaceInitScope(value string) (string, error) {
 	}
 }
 
-func renderWorkspaceInitConfig(name string, owner string, inboxRepo string, repos []string, project ProjectConfig) string {
+func workspaceInitCheckoutRepo(path string, repos []string) (string, error) {
+	origin, ok, err := repoContextFromGitOrigin(path, ExecCommandRunner{})
+	if err != nil {
+		return "", fmt.Errorf("workspace init could not determine checkout repository: %w", err)
+	}
+	if ok {
+		return origin.FullName(), nil
+	}
+	if len(repos) > 0 {
+		return repos[0], nil
+	}
+	return "", fmt.Errorf("workspace init requires at least one repository")
+}
+
+func renderWorkspaceInitConfig(name string, owner string, inboxRepo string, checkoutRepo string, repos []string, project ProjectConfig) string {
 	var b strings.Builder
-	fmt.Fprintf(&b, "repo: %s\n", inboxRepo)
+	fmt.Fprintf(&b, "repo: %s\n", checkoutRepo)
 	b.WriteString("finish_review_policy: required\n\n")
 	b.WriteString(renderWorkspaceInitWorkspaceBlock(name, owner, inboxRepo, repos, project))
 	b.WriteString("\nprofiles:\n")

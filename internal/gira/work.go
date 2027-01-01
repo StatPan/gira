@@ -247,6 +247,9 @@ func resolveTicketStartBase(repo RepoRef, issue devStartIssue, explicitBase stri
 		if err != nil {
 			return ticketStartBaseResolution{}, err
 		}
+		if !branchPolicyAllowsBase(policy, base) {
+			return ticketStartBaseResolution{}, fmt.Errorf("explicit base branch %q is not allowed by repository branch policy", base)
+		}
 		return ticketStartBaseResolution{
 			BaseBranch:           base,
 			BaseSource:           "explicit --base",
@@ -1949,7 +1952,34 @@ func validateWorkPRPushRemote(repo RepoRef, runner CommandRunner) error {
 	if !sameRepoRef(origin, repo) {
 		return fmt.Errorf("cannot push ticket branch from local origin %q to target repo %q", origin.FullName(), repo.FullName())
 	}
+	pushOutput, err := runner.Run("git", "remote", "get-url", "--push", "--all", "origin")
+	if err != nil {
+		return fmt.Errorf("verify local repository push URL before pushing ticket branch: %w", err)
+	}
+	pushURLs := parseRemoteURLList(pushOutput)
+	if len(pushURLs) == 0 {
+		return fmt.Errorf("verify local repository push URL before pushing ticket branch: origin has no push URL")
+	}
+	for _, pushURL := range pushURLs {
+		pushRepo, err := ParseGitHubRemoteRepo(pushURL)
+		if err != nil {
+			return fmt.Errorf("verify local repository push URL before pushing ticket branch: origin push URL must be a GitHub repository URL")
+		}
+		if !sameRepoRef(pushRepo, repo) {
+			return fmt.Errorf("cannot push ticket branch from local origin push URL %q to target repo %q", pushRepo.FullName(), repo.FullName())
+		}
+	}
 	return nil
+}
+
+func parseRemoteURLList(output []byte) []string {
+	var urls []string
+	for _, line := range strings.Split(strings.ReplaceAll(string(output), "\r\n", "\n"), "\n") {
+		if value := strings.TrimSpace(line); value != "" {
+			urls = append(urls, value)
+		}
+	}
+	return urls
 }
 
 func validateGitPushTarget(remote string, branch string) error {

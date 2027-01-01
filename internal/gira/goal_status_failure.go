@@ -157,7 +157,7 @@ func goalStatusIdentityRefs(refs []goalChildRef) []GoalStatusChildIdentity {
 func goalStatusRefsForRepo(refs []goalChildRef, repo string) []goalChildRef {
 	out := make([]goalChildRef, 0, len(refs))
 	for _, ref := range refs {
-		if ref.Repo.FullName() == repo {
+		if strings.EqualFold(ref.Repo.FullName(), repo) {
 			out = append(out, ref)
 		}
 	}

@@ -51,6 +51,7 @@ type EpicCandidate struct {
 }
 
 type EpicChild struct {
+	Repo      string   `json:"repo,omitempty"`
 	Number    int      `json:"number"`
 	Title     string   `json:"title"`
 	State     string   `json:"state"`
@@ -130,7 +131,7 @@ func FinishEpic(input EpicInput, runner CommandRunner) (EpicReport, error) {
 	}
 	for _, child := range report.Children {
 		if strings.EqualFold(child.State, "open") {
-			report.Blockers = append(report.Blockers, fmt.Sprintf("open_child:#%d", child.Number))
+			report.Blockers = append(report.Blockers, "open_child:"+epicChildDisplayRef(child))
 		}
 	}
 	if len(report.Blockers) > 0 {
@@ -288,14 +289,29 @@ func fetchEpicChildren(repo RepoRef, epic epicRawIssue, runner CommandRunner) ([
 	if err != nil {
 		return nil, err
 	}
-	referenced := extractIssueRefs(epic.Body)
-	childrenByNumber := map[int]EpicChild{}
+	referenced := extractEpicBodyIssueRefs(repo, epic.Body)
+	childrenByKey := map[string]EpicChild{}
+	childKey := func(repoName string, number int) string {
+		return strings.ToLower(repoName) + "#" + strconv.Itoa(number)
+	}
 	if nativeChildren, err := listGitHubSubIssues(repo, epic.Number, runner); err == nil {
 		for _, issue := range nativeChildren {
-			if issue.Number == epic.Number || issue.PullRequest != nil {
+			if issue.Number <= 0 || issue.PullRequest != nil {
 				continue
 			}
-			childrenByNumber[issue.Number] = EpicChild{
+			childRepo, err := githubIssueRepository(issue)
+			if err != nil {
+				return nil, fmt.Errorf("resolve native sub-issue #%d repository: %w", issue.Number, err)
+			}
+			if sameRepoRef(childRepo, repo) && issue.Number == epic.Number {
+				continue
+			}
+			repoLabel := ""
+			if !sameRepoRef(childRepo, repo) {
+				repoLabel = childRepo.FullName()
+			}
+			childrenByKey[childKey(childRepo.FullName(), issue.Number)] = EpicChild{
+				Repo:      repoLabel,
 				Number:    issue.Number,
 				Title:     issue.Title,
 				State:     issue.State,
@@ -321,7 +337,7 @@ func fetchEpicChildren(repo RepoRef, epic epicRawIssue, runner CommandRunner) ([
 		} else if bodyRef {
 			source = "body"
 		}
-		if existing, ok := childrenByNumber[issue.Number]; ok {
+		if existing, ok := childrenByKey[childKey(repo.FullName(), issue.Number)]; ok {
 			existing.Source = appendSource(existing.Source, source)
 			if existing.Milestone == "" {
 				existing.Milestone = rawMilestone(issue)
@@ -329,10 +345,10 @@ func fetchEpicChildren(repo RepoRef, epic epicRawIssue, runner CommandRunner) ([
 			if len(existing.Labels) == 0 {
 				existing.Labels = rawLabels(issue)
 			}
-			childrenByNumber[issue.Number] = existing
+			childrenByKey[childKey(repo.FullName(), issue.Number)] = existing
 			continue
 		}
-		childrenByNumber[issue.Number] = EpicChild{
+		childrenByKey[childKey(repo.FullName(), issue.Number)] = EpicChild{
 			Number:    issue.Number,
 			Title:     issue.Title,
 			State:     issue.State,
@@ -342,12 +358,24 @@ func fetchEpicChildren(repo RepoRef, epic epicRawIssue, runner CommandRunner) ([
 			Source:    source,
 		}
 	}
-	children := make([]EpicChild, 0, len(childrenByNumber))
-	for _, child := range childrenByNumber {
+	children := make([]EpicChild, 0, len(childrenByKey))
+	for _, child := range childrenByKey {
 		children = append(children, child)
 	}
-	sort.Slice(children, func(i, j int) bool { return children[i].Number < children[j].Number })
+	sort.Slice(children, func(i, j int) bool {
+		if children[i].Number != children[j].Number {
+			return children[i].Number < children[j].Number
+		}
+		return children[i].Repo < children[j].Repo
+	})
 	return children, nil
+}
+
+func epicChildDisplayRef(child EpicChild) string {
+	if child.Repo != "" {
+		return child.Repo + "#" + strconv.Itoa(child.Number)
+	}
+	return "#" + strconv.Itoa(child.Number)
 }
 
 func appendSource(existing string, source string) string {
@@ -495,6 +523,25 @@ func extractIssueRefs(body string) map[int]struct{} {
 	return refs
 }
 
+func extractEpicBodyIssueRefs(repo RepoRef, body string) map[int]struct{} {
+	refs := map[int]struct{}{}
+	re := regexp.MustCompile(`(?:([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+))?#([1-9][0-9]*)`)
+	for _, match := range re.FindAllStringSubmatch(body, -1) {
+		owner, name := match[1], match[2]
+		if owner != "" || name != "" {
+			refRepo := RepoRef{Owner: owner, Name: name}
+			if !sameRepoRef(refRepo, repo) {
+				continue
+			}
+		}
+		n, _ := strconv.Atoi(match[3])
+		if n > 0 {
+			refs[n] = struct{}{}
+		}
+	}
+	return refs
+}
+
 func inferIssueNumberFromLocalContext(repo RepoRef, runner CommandRunner) int {
 	if out, err := runner.Run("git", "branch", "--show-current"); err == nil {
 		if n := issueNumberFromBranchRef(strings.TrimSpace(string(out))); n > 0 {
@@ -589,7 +636,7 @@ func FormatEpicReport(report EpicReport) string {
 	if len(report.Children) > 0 {
 		b.WriteString("children:\n")
 		for _, child := range report.Children {
-			fmt.Fprintf(&b, "  #%d %s state=%s source=%s\n", child.Number, child.Title, child.State, child.Source)
+			fmt.Fprintf(&b, "  %s %s state=%s source=%s\n", epicChildDisplayRef(child), child.Title, child.State, child.Source)
 		}
 	}
 	if len(report.Blockers) > 0 {

@@ -955,7 +955,7 @@ const ticketHelp = `Jira-style ticket lifecycle commands.
 
 Usage:
   gira ticket new "Title" --dry-run|--apply [--goal TEXT] [--scope TEXT] [--acceptance ITEM;ITEM] [--notes TEXT] [--type TYPE] [--priority P] [--parent N] [--body TEXT|--body-file PATH|-] [--release-impact user-facing|internal|exempt] [--start] [--branch auto|new|current|NAME] [--json]
-  gira ticket parent TICKET [--set PARENT|--clear] [--dry-run|--apply] [--repo OWNER/REPO] [--json]
+  gira ticket parent TICKET [--set PARENT|OWNER/REPO#N|--clear] [--dry-run|--apply] [--repo OWNER/REPO] [--json]
   gira ticket list [--repo OWNER/REPO] [--state open|closed|all] [--label LABEL] [--assignee LOGIN] [--milestone TITLE] [--limit N] [--json]
   gira ticket view|show [TICKET|JIRA-KEY] [--repo OWNER/REPO] [--json]
   gira ticket prompt [TICKET] [planner|implementer|reviewer] [--role planner|implementer|reviewer] [--profile default|python] [--repo OWNER/REPO] [--pr N] [--json]
@@ -1006,7 +1006,7 @@ Flags:
   --type string    Ticket type for ticket new: epic, story, task, bug, spike, or chore. Default: task
   --priority string Ticket priority for ticket new: p0, p1, p2, or p3
   --parent int     Native GitHub parent issue for ticket new
-  --set int        Set native parent issue for ticket parent
+  --set string     Set native parent issue for ticket parent (N or OWNER/REPO#N)
   --clear          Clear native parent issue for ticket parent
   --kind string    Ticket note kind: progress, blocker, decision, handoff, summary, or check. Default: progress
   --target string  Ticket note target: auto, issue, pr, or both. Default: auto
@@ -7012,6 +7012,29 @@ func runTicketNew(args []string, stdout io.Writer, stderr io.Writer) int {
 	return 0
 }
 
+func parseTicketParentSetTarget(value string) (int, gira.RepoRef, error) {
+	value = strings.TrimSpace(value)
+	if value == "" {
+		return 0, gira.RepoRef{}, nil
+	}
+	if repoText, numberText, ok := strings.Cut(value, "#"); ok {
+		repo, err := gira.ParseRepoRef(repoText)
+		if err != nil {
+			return 0, gira.RepoRef{}, fmt.Errorf("parent repository must be OWNER/REPO#N: %w", err)
+		}
+		number, err := strconv.Atoi(numberText)
+		if err != nil || number <= 0 {
+			return 0, gira.RepoRef{}, fmt.Errorf("parent issue number must be > 0")
+		}
+		return number, repo, nil
+	}
+	number, err := strconv.Atoi(value)
+	if err != nil || number <= 0 {
+		return 0, gira.RepoRef{}, fmt.Errorf("parent must be an issue number or OWNER/REPO#N")
+	}
+	return number, gira.RepoRef{}, nil
+}
+
 func runTicketParent(args []string, stdout io.Writer, stderr io.Writer) int {
 	args, positionalTicket, positionalOK := extractTicketPositional(args, stderr)
 	if !positionalOK {
@@ -7023,7 +7046,7 @@ func runTicketParent(args []string, stdout io.Writer, stderr io.Writer) int {
 	repoValue := fs.String("repo", "", "Target GitHub repo in OWNER/REPO format")
 	ticket := fs.Int("ticket", 0, "Ticket issue number")
 	issue := fs.Int("issue", 0, "Compatibility alias for --ticket")
-	setParent := fs.Int("set", 0, "Set native parent issue")
+	setParent := fs.String("set", "", "Set native parent issue (N or OWNER/REPO#N)")
 	clearParent := fs.Bool("clear", false, "Clear native parent issue")
 	dryRun := fs.Bool("dry-run", false, "Preview without mutation")
 	apply := fs.Bool("apply", false, "Apply changes")
@@ -7052,13 +7075,20 @@ func runTicketParent(args []string, stdout io.Writer, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "%v\n", err)
 		return 2
 	}
+	setParentNumber, setParentRepo, err := parseTicketParentSetTarget(*setParent)
+	if err != nil {
+		fmt.Fprintf(stderr, "invalid --set value: %v\n\n", err)
+		_, _ = io.WriteString(stderr, ticketHelp)
+		return 2
+	}
 	report, err := newTicketParentReport(gira.TicketParentInput{
-		Repo:   repo,
-		Ticket: ticketNumber,
-		Set:    *setParent,
-		Clear:  *clearParent,
-		DryRun: *dryRun,
-		Apply:  *apply,
+		Repo:    repo,
+		Ticket:  ticketNumber,
+		Set:     setParentNumber,
+		SetRepo: setParentRepo,
+		Clear:   *clearParent,
+		DryRun:  *dryRun,
+		Apply:   *apply,
 	})
 	if err != nil {
 		if *jsonOutput {

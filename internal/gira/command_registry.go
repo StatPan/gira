@@ -1223,11 +1223,11 @@ func CoreCommandSpecs() []CommandSpec {
 		},
 		{
 			Path:    []string{"ticket", "parent"},
-			Summary: "Show, set, or clear a native GitHub sub-issue parent without adding a separate link command family.",
-			Usage:   "gira ticket parent TICKET [--set PARENT|--clear] [--dry-run|--apply] [--repo OWNER/REPO] [--json]",
+			Summary: "Show, set, or clear a native GitHub sub-issue parent, including cross-repository parents without adding a separate link command family.",
+			Usage:   "gira ticket parent TICKET [--set PARENT|OWNER/REPO#N|--clear] [--dry-run|--apply] [--repo OWNER/REPO] [--json]",
 			Since:   "v1.17.0",
 			Flags: []FlagSpec{
-				{Name: "--set", Summary: "Set the native GitHub parent issue."},
+				{Name: "--set", Summary: "Set the native GitHub parent issue (N or OWNER/REPO#N)."},
 				{Name: "--clear", Summary: "Clear the native GitHub parent issue."},
 				{Name: "--dry-run", Summary: "Preview the parent mutation."},
 				{Name: "--apply", Summary: "Apply the parent mutation."},
@@ -1237,6 +1237,7 @@ func CoreCommandSpecs() []CommandSpec {
 			GuideOrder:  11,
 			Examples: []CommandExample{
 				{Summary: "Preview parent link", Command: "gira ticket parent 42 --set 10 --dry-run"},
+				{Summary: "Preview cross-repository parent link", Command: "gira ticket parent 42 --set StatPan/backlog#10 --dry-run"},
 				{Summary: "Show current parent", Command: "gira ticket parent 42"},
 			},
 		},

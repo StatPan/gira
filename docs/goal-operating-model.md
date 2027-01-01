@@ -357,10 +357,12 @@ Minimum viable GitHub mapping:
   Gira's explicit typed child-link marker.
 - Target repo: same-repo children are the default; a goal plan item can route
   work with `OWNER/REPO: title` or `target_repo: OWNER/REPO - title`.
-- Parent link: same-repo children should use `gira ticket parent CHILD --set
-  GOAL --apply` (GitHub native sub-issues). For cross-repo children, add the
-  exact marker to the parent Goal body or comment:
-  `<!-- gira:goal-child-link/v1 repo=OWNER/REPO issue=N -->`.
+- Parent link: same-repo children can use `gira ticket parent CHILD --set
+  GOAL --apply` (GitHub native sub-issues). Cross-repo children can use
+  `gira ticket parent CHILD --set OWNER/REPO#N --apply`; Gira also reads
+  cross-repository native sub-issues from their GitHub issue URLs and accepts
+  the explicit marker `<!-- gira:goal-child-link/v1 repo=OWNER/REPO issue=N -->`
+  in the parent Goal body or comment.
   `gira goal plan --apply` records this marker for every created child in its
   parent-goal comment. `goal status` and `goal next` ignore free-form issue
   references, headings, comments, and historical `Parent: #N` text; migrate

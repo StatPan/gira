@@ -144,13 +144,20 @@ func goalNextSelectChild(children []GoalStatusChild) *GoalStatusChild {
 func goalNextSkippedCandidates(children []GoalStatusChild, selected *GoalStatusChild) []GoalNextCandidate {
 	out := []GoalNextCandidate{}
 	for _, child := range children {
-		if selected != nil && child.Number == selected.Number {
+		if selected != nil && sameGoalNextChild(*selected, child) {
 			continue
 		}
 		reason := goalNextSkipReason(child, selected)
 		out = append(out, goalNextCandidateFromChild(child, reason, child.NextStep))
 	}
 	return out
+}
+
+func sameGoalNextChild(a GoalStatusChild, b GoalStatusChild) bool {
+	if a.Number != b.Number {
+		return false
+	}
+	return strings.EqualFold(strings.TrimSpace(a.Repo), strings.TrimSpace(b.Repo))
 }
 
 func goalNextSkipReason(child GoalStatusChild, selected *GoalStatusChild) string {

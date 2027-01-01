@@ -41,7 +41,7 @@ func TestBuildGoalNextReportSelectsOnlyTypedOrNativeChildrenWithProvenance(t *te
 	runner := goalStatusFixtureRunner{responses: map[string]string{
 		"gh api repos/StatPan/gira/issues/100": `{"number":100,"title":"Goal","state":"open","body":"## Goal\nShip\n\nGoal planning notes mention #203, but it is not a child.\n<!-- gira:goal-child-link/v1 repo=StatPan/gira issue=202 -->","labels":[{"name":"type:epic"},{"name":"status:ready"}]}`,
 		"gh api repos/StatPan/gira/issues/100/sub_issues -X GET -H Accept: application/vnd.github+json -H X-GitHub-Api-Version: 2026-03-10 -f per_page=100": `[{
-"number":201,"title":"Historical native child","state":"closed"}]`,
+"number":201,"title":"Historical native child","state":"closed","html_url":"https://github.com/StatPan/gira/issues/201"}]`,
 		"gh issue view 100 --repo StatPan/gira --json comments": `{"comments":[{"body":"Grounding-gap parent: #203"}]}`,
 		"gh api repos/StatPan/gira/issues/201":                  `{"number":201,"title":"Historical native child","state":"closed","body":"## Goal\nDone","labels":[{"name":"type:task"},{"name":"status:done"}]}`,
 		"gh pr list --repo StatPan/gira --state all --search repo:StatPan/gira is:pr 201 --json number,title,body,state,url,author,reviewDecision,isDraft,mergeStateStatus,statusCheckRollup,headRefName,baseRefName,headRefOid,baseRefOid --limit 20": `[]`,

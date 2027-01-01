@@ -109,7 +109,7 @@ func TestBuildGoalPlanReportDedupesExistingChildren(t *testing.T) {
 	repo := RepoRef{Owner: "StatPan", Name: "gira"}
 	runner := goalPlanRunner(
 		goalPlanGoalJSON(100, goalPlanBody("## Goal\nShip goal mode\n\n## Scope\nCLI goal planning\n\n## Goal Plan\n- Add API\n- Add CLI\n- State-aware ticket resolver hardening\n", ""), []string{"type:epic", "status:ready"}),
-		`[{"number":101},{"number":102}]`,
+		`[{"number":101,"html_url":"https://github.com/StatPan/gira/issues/101"},{"number":102,"html_url":"https://github.com/StatPan/gira/issues/102"}]`,
 		`{"comments":[]}`,
 		map[string]string{
 			"gh api repos/StatPan/gira/issues/101": `{"number":101,"title":"[Task] Add API","state":"open","body":"## Goal\nAdd API\n\n## Scope\nAPI\n\n## Acceptance Criteria\n- done","labels":[{"name":"type:task"},{"name":"status:ready"}]}`,
@@ -138,7 +138,7 @@ func TestBuildGoalPlanReportDedupesNativeChildren(t *testing.T) {
 		`[]`,
 		`{"comments":[]}`,
 		map[string]string{
-			"gh api repos/StatPan/gira/issues/100/sub_issues -X GET -H Accept: application/vnd.github+json -H X-GitHub-Api-Version: 2026-03-10 -f per_page=100": `[{"number":101,"title":"[Task] Add API","state":"closed"}]`,
+			"gh api repos/StatPan/gira/issues/100/sub_issues -X GET -H Accept: application/vnd.github+json -H X-GitHub-Api-Version: 2026-03-10 -f per_page=100": `[{"number":101,"title":"[Task] Add API","state":"closed","html_url":"https://github.com/StatPan/gira/issues/101"}]`,
 			"gh api repos/StatPan/gira/issues/101": `{"number":101,"title":"[Task] Add API","state":"closed","body":"## Goal\nAdd API\n\n## Scope\nAPI\n\n## Acceptance Criteria\n- done","labels":[{"name":"type:task"},{"name":"status:done"}]}`,
 			"gh pr list --repo StatPan/gira --state all --search repo:StatPan/gira is:pr 101 --json number,title,body,state,url,author,reviewDecision,isDraft,mergeStateStatus,statusCheckRollup,headRefName,baseRefName,headRefOid,baseRefOid --limit 20": `[]`,
 		},
@@ -293,7 +293,7 @@ func TestBuildGoalPlanReportApplySkipsDuplicateChildren(t *testing.T) {
 		responses: map[string]string{
 			"gh api repos/StatPan/gira/issues/100": goalPlanGoalJSON(100, goalPlanBody("## Goal\nShip goal mode\n\n## Scope\nCLI goal planning\n\n## Goal Plan\n- Add API\n- Add CLI\n", ""), []string{"type:epic", "priority:p1", "area:backend", "status:ready"}),
 			"gh api repos/StatPan/gira/issues/100/sub_issues -X GET -H Accept: application/vnd.github+json -H X-GitHub-Api-Version: 2026-03-10 -f per_page=100": `[{
-"number":101}]`,
+"number":101,"html_url":"https://github.com/StatPan/gira/issues/101"}]`,
 			"gh issue view 100 --repo StatPan/gira --json comments": `{"comments":[]}`,
 			"gh api repos/StatPan/gira/issues/101":                  `{"number":101,"title":"[Task] Add API","state":"open","body":"## Goal\nAdd API\n\n## Scope\nAPI\n\n## Acceptance Criteria\n- done","labels":[{"name":"type:task"},{"name":"status:ready"}]}`,
 			"gh pr list --repo StatPan/gira --state all --search repo:StatPan/gira is:pr 101 --json number,title,body,state,url,author,reviewDecision,isDraft,mergeStateStatus,statusCheckRollup,headRefName,baseRefName,headRefOid,baseRefOid --limit 20": `[]`,

@@ -302,7 +302,7 @@ func goalFinishRunner(childComments string, childPRs string, childIssue string) 
 func goalFinishRunnerWithGoalComments(goalComments string, childComments string, childPRs string, childIssue string) goalStatusFixtureRunner {
 	return goalStatusFixtureRunner{responses: map[string]string{
 		"gh api repos/StatPan/gira/issues/100": `{"number":100,"title":"Goal","state":"open","body":"## Goal\nShip\n\n## Scope\nGoal finish\n\n## Goal Plan\n- finish","labels":[{"name":"type:epic"},{"name":"status:ready"}]}`,
-		"gh api repos/StatPan/gira/issues/100/sub_issues -X GET -H Accept: application/vnd.github+json -H X-GitHub-Api-Version: 2026-03-10 -f per_page=100": `[{"number":101}]`,
+		"gh api repos/StatPan/gira/issues/100/sub_issues -X GET -H Accept: application/vnd.github+json -H X-GitHub-Api-Version: 2026-03-10 -f per_page=100": `[{"number":101,"html_url":"https://github.com/StatPan/gira/issues/101"}]`,
 		"gh issue view 100 --repo StatPan/gira --json comments": goalComments,
 		"gh api repos/StatPan/gira/issues/101":                  childIssue,
 		"gh pr list --repo StatPan/gira --state all --search repo:StatPan/gira is:pr 101 --json number,title,body,state,url,author,reviewDecision,isDraft,mergeStateStatus,statusCheckRollup,headRefName,baseRefName,headRefOid,baseRefOid --limit 20": childPRs,

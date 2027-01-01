@@ -308,11 +308,23 @@ func discoverGoalChildRefs(repo RepoRef, goal devStartIssue, runner CommandRunne
 		if len(nativeChildren) >= 100 {
 			failures = append(failures, discoveryFailure{source: "github_sub_issues", code: "source_limit"})
 		}
+		invalidRepoURL := false
 		for _, child := range nativeChildren {
-			if child.Number <= 0 || child.Number == goal.Number || child.PullRequest != nil {
+			if child.Number <= 0 || child.PullRequest != nil {
 				continue
 			}
-			goalChildRefAdd(refs, goalChildRef{Repo: repo, Number: child.Number, RelationSource: GoalChildRelationSourceGitHubSubIssue})
+			childRepo, err := githubIssueRepository(child)
+			if err != nil {
+				invalidRepoURL = true
+				continue
+			}
+			if sameRepoRef(childRepo, repo) && child.Number == goal.Number {
+				continue
+			}
+			goalChildRefAdd(refs, goalChildRef{Repo: childRepo, Number: child.Number, RelationSource: GoalChildRelationSourceGitHubSubIssue})
+		}
+		if invalidRepoURL {
+			failures = append(failures, discoveryFailure{source: "github_sub_issues", code: "invalid_repo_url"})
 		}
 	} else {
 		code := "transport_unknown"
@@ -322,7 +334,7 @@ func discoverGoalChildRefs(repo RepoRef, goal devStartIssue, runner CommandRunne
 		failures = append(failures, discoveryFailure{source: "github_sub_issues", code: code})
 	}
 	for _, ref := range goalChildRefsFromTypedLinks(goal.Body) {
-		if ref.Repo.FullName() != repo.FullName() || ref.Number != goal.Number {
+		if !sameRepoRef(ref.Repo, repo) || ref.Number != goal.Number {
 			goalChildRefAdd(refs, ref)
 		}
 	}
@@ -332,7 +344,7 @@ func discoverGoalChildRefs(repo RepoRef, goal devStartIssue, runner CommandRunne
 		failures = append(failures, discoveryFailure{source: "goal_comments", code: code})
 	}
 	for _, ref := range commentRefs {
-		if ref.Repo.FullName() != repo.FullName() || ref.Number != goal.Number {
+		if !sameRepoRef(ref.Repo, repo) || ref.Number != goal.Number {
 			goalChildRefAdd(refs, ref)
 		}
 	}
@@ -340,6 +352,7 @@ func discoverGoalChildRefs(repo RepoRef, goal devStartIssue, runner CommandRunne
 	for _, ref := range refs {
 		outRefs = append(outRefs, ref)
 	}
+	normalizeGoalChildRefRepos(outRefs)
 	sort.Slice(outRefs, func(i, j int) bool {
 		if outRefs[i].Repo.FullName() != outRefs[j].Repo.FullName() {
 			return outRefs[i].Repo.FullName() < outRefs[j].Repo.FullName()
@@ -371,11 +384,37 @@ func goalChildRefAdd(refs map[string]goalChildRef, ref goalChildRef) {
 }
 
 func goalChildRefKey(ref goalChildRef) string {
-	return ref.Repo.FullName() + "#" + strconv.Itoa(ref.Number)
+	return strings.ToLower(ref.Repo.FullName()) + "#" + strconv.Itoa(ref.Number)
+}
+
+func normalizeGoalChildRefRepos(refs []goalChildRef) {
+	chosen := map[string]RepoRef{}
+	native := map[string]bool{}
+	for _, ref := range refs {
+		key := strings.ToLower(ref.Repo.FullName())
+		existing, found := chosen[key]
+		isNative := ref.RelationSource == GoalChildRelationSourceGitHubSubIssue
+		if !found {
+			chosen[key] = ref.Repo
+			native[key] = isNative
+			continue
+		}
+		if isNative && !native[key] {
+			chosen[key] = ref.Repo
+			native[key] = true
+			continue
+		}
+		if isNative == native[key] && strings.Compare(ref.Repo.FullName(), existing.FullName()) < 0 {
+			chosen[key] = ref.Repo
+		}
+	}
+	for i := range refs {
+		refs[i].Repo = chosen[strings.ToLower(refs[i].Repo.FullName())]
+	}
 }
 
 func goalStatusChildBlockerKey(parentRepo RepoRef, childRepo RepoRef, number int) string {
-	if childRepo.FullName() == parentRepo.FullName() {
+	if sameRepoRef(childRepo, parentRepo) {
 		return fmt.Sprintf("child_%d", number)
 	}
 	return fmt.Sprintf("child_%s_%d", goalChildRefSlug(childRepo.FullName()), number)

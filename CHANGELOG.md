@@ -211,16 +211,21 @@ Fixed:
   through a result-holding supervisor that passes its live result descriptor
   path without writing a verified seal, preserving ordinary completion
   classification; the supervisor reports the actual executor PID and process
-  identity so termination and process-tree behavior stay on the executor. It
-  records the reserved result identity in the manifest, removes empty
-  reservations after no-output exits (or the watcher removes them under the run
-  lock after abrupt termination) so external completion remains available, and
-  rejects replacement result entries; renaming and replacing the physical run
-  directory cannot redirect result writes or finalize unrelated files.
-  They then start a detached exit watcher bound to the physical
+  identity so direct termination targets the executor. It records the reserved
+  result identity in the manifest, removes empty reservations after no-output
+  exits (or the watcher or manual locked status refresh removes an
+  identity-matching zero-byte reservation after abrupt termination, while
+  preserving nonempty whitespace output) so external completion remains
+  available, and rejects replacement result entries; renaming and replacing
+  the physical run directory cannot redirect result writes or finalize
+  unrelated files on descriptor-path platforms, while platforms without
+  descriptor paths retain the pathname fallback and its documented replacement
+  limitation. They then start a detached exit watcher bound to the physical
   manifest path, run-directory identity, run ID, repository, ticket, executor
-  PID, process identity, and launch-time reserved result identity. The watcher
-  refreshes and persists the
+  PID, process identity, launch-time reserved result identity, and launch-time
+  seal requirement. The watcher waits for both executor and supervisor exits
+  before refreshing so supervisor finalization completes first, then refreshes
+  and persists the
   exact manifest after the executor process exits, so completed runs and
   zero-tool reviewer runs do not remain `running` until a later status,
   receipt, or finish command, including when the runs directory is symlinked at
@@ -229,10 +234,11 @@ Fixed:
   revalidates the bound path, rejects manifests whose recorded manifest or
   result destination no longer resolves to the bound directory (including via
   symlink and parent-directory components), rejects manifests whose result
-  identity was dropped or changed, rejects result entries that no longer match
-  the reserved identity, checks unchanged manifest bytes before the manifest
-  rename, and revalidates terminal result presence, identity, exit state, and
-  digest before publishing; treats indeterminate
+  identity or seal requirement was dropped or changed, rejects result entries
+  that no longer match the reserved identity, checks the directory entry still
+  identifies the inspected inode after reading, checks unchanged manifest bytes
+  before the manifest rename, and revalidates terminal result presence,
+  identity, exit state, and digest before publishing; treats indeterminate
   process probes as still running instead of finalizing a live executor (with
   Darwin zero-length lookups confirmed absent through a separate existence
   probe), leaves already completed, replaced, or rebound runs unchanged, and

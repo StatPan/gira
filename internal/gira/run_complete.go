@@ -245,6 +245,9 @@ func BuildRunCompleteReport(input RunCompleteInput) (RunCompleteReport, error) {
 	if err := verifyNoSupervisorSeal(); err != nil {
 		return RunCompleteReport{}, err
 	}
+	if err := reconcileEmptyOrdinaryReservation(runDirHandle, manifest); err != nil {
+		return RunCompleteReport{}, fmt.Errorf("reconcile empty run result reservation: %w", err)
+	}
 	resultExists, _, err := runDirHandle.resultEntryState("result.md")
 	if err != nil {
 		return RunCompleteReport{}, fmt.Errorf("inspect run result: %w", err)

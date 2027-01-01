@@ -501,12 +501,91 @@ exit 7
 	}
 }
 
+func TestStartRunProcessPreservesWhitespaceOnlyOrdinaryResult(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("test uses a shell fake codex executable")
+	}
+	if gira.RunProcessIdentity(os.Getpid()) == "" {
+		t.Skip("process identity capture is not available on this platform")
+	}
+	fakeBin := t.TempDir()
+	script := `#!/bin/sh
+exec 3>&-
+out=""
+prev=""
+for arg in "$@"; do
+  if [ "$prev" = "-o" ]; then out="$arg"; fi
+  prev="$arg"
+done
+printf '\n' > "$out"
+exit 0
+`
+	if err := os.WriteFile(filepath.Join(fakeBin, "codex"), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", fakeBin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	stateRoot := t.TempDir()
+	start, err := gira.BuildRunStartReport(gira.RunStartInput{
+		Repo:      gira.RepoRef{Owner: "StatPan", Name: "gira"},
+		Ticket:    1082,
+		Role:      "",
+		RunID:     "watch-whitespace-result",
+		StateRoot: stateRoot,
+		WorkDir:   t.TempDir(),
+		Apply:     true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	manifest := start.Manifest
+	if err := os.WriteFile(manifest.PromptPath, []byte("{}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := startRunProcessImpl(manifest, func(pid int, started gira.RunManifest) error {
+		started.Status = "running"
+		started.PID = pid
+		started.ResultSealRequired = gira.HasVerifiedRunStorage(started)
+		started.FillStoredResultIdentity()
+		return gira.WriteRunManifest(started)
+	}, io.Discard); err != nil {
+		t.Fatalf("startRunProcessImpl returned error: %v", err)
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	var persisted gira.RunManifest
+	for {
+		data, readErr := os.ReadFile(manifest.ManifestPath)
+		if readErr != nil {
+			t.Fatal(readErr)
+		}
+		if err := json.Unmarshal(data, &persisted); err != nil {
+			t.Fatal(err)
+		}
+		if persisted.Status != "running" {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("watcher did not refresh whitespace-only ordinary exit: %+v", persisted)
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	if persisted.Status != "exited" {
+		t.Fatalf("whitespace-only ordinary result status = %q, want exited", persisted.Status)
+	}
+	result, err := os.ReadFile(persisted.ResultPath)
+	if err != nil || string(result) != "\n" {
+		t.Fatalf("whitespace-only ordinary result was not preserved: %q err=%v", result, err)
+	}
+}
+
 func TestStartRunProcessRecordsWatcherRefreshFailureInStderrLog(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("test uses a shell fake codex executable")
 	}
 	if gira.RunProcessIdentity(os.Getpid()) == "" {
 		t.Skip("process identity capture is not available on this platform")
+	}
+	if !gira.VerifiedExecutorSupported() {
+		t.Skip("test relies on descriptor-backed result reservation")
 	}
 	fakeBin := t.TempDir()
 	trigger := filepath.Join(t.TempDir(), "trigger")

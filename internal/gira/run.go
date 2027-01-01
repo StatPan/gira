@@ -638,6 +638,11 @@ func refreshAndPersistSelectedRunManifest(manifest RunManifest, now time.Time) (
 		if err != nil {
 			return err
 		}
+		if strings.EqualFold(strings.TrimSpace(updated.Status), "exited") && !updated.ResultSealRequired {
+			if err := reconcileEmptyOrdinaryReservation(runDir, updated); err != nil {
+				return err
+			}
+		}
 		refreshed = updated
 		if !changed {
 			return nil
@@ -1010,6 +1015,28 @@ func readRunResultBytes(manifest RunManifest) ([]byte, error) {
 	return data, nil
 }
 
+func verifyResultEntryMatches(runDir *anchoredDir, expected os.FileInfo, checkSize bool) error {
+	entry, err := runDir.openRead("result.md")
+	if err != nil {
+		return fmt.Errorf("verify run result directory entry: %w", err)
+	}
+	entryInfo, statErr := entry.Stat()
+	closeErr := entry.Close()
+	if statErr != nil {
+		return fmt.Errorf("inspect run result directory entry: %w", statErr)
+	}
+	if closeErr != nil {
+		return fmt.Errorf("close run result directory entry: %w", closeErr)
+	}
+	if !os.SameFile(expected, entryInfo) {
+		return fmt.Errorf("run result directory entry changed during inspection")
+	}
+	if checkSize && entryInfo.Size() != expected.Size() {
+		return fmt.Errorf("run result directory entry size changed during inspection")
+	}
+	return nil
+}
+
 func inspectRunResultInDir(manifest RunManifest, runDir *anchoredDir, requireSeal bool, finalized bool) (bool, bool, string, string, int, error) {
 	seal, sealErr := readRunResultSeal(runDir)
 	if sealErr != nil {
@@ -1053,6 +1080,9 @@ func inspectRunResultInDir(manifest RunManifest, runDir *anchoredDir, requireSea
 	exitCode := 0
 	if seal != nil {
 		exitCode = seal.ExitCode
+	}
+	if entryErr := verifyResultEntryMatches(runDir, info, finalized); entryErr != nil {
+		return false, false, "", "", 0, entryErr
 	}
 	if !finalized {
 		return true, hasContent, digest, identity, exitCode, nil

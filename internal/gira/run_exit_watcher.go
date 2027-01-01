@@ -17,15 +17,18 @@ import (
 )
 
 type runExitWatchInput struct {
-	ManifestPath   string
-	DirectoryID    string
-	RunID          string
-	Repo           string
-	Ticket         int
-	PID            int
-	PIDIdentity    string
-	ResultIdentity string
-	PollInterval   time.Duration
+	ManifestPath          string
+	DirectoryID           string
+	RunID                 string
+	Repo                  string
+	Ticket                int
+	PID                   int
+	PIDIdentity           string
+	ResultIdentity        string
+	ResultSealRequired    bool
+	SupervisorPID         int
+	SupervisorPIDIdentity string
+	PollInterval          time.Duration
 }
 
 // RunExitWatcherBinding captures the launch-time run directory handle and
@@ -309,25 +312,34 @@ func RunExitWatcher(args []string) int {
 	pid := fs.Int("pid", 0, "launched executor process id")
 	identity := fs.String("pid-identity", "", "launched executor process identity")
 	resultIdentity := fs.String("result-identity", "", "launch-time reserved result identity")
+	resultSealRequired := fs.Bool("result-seal-required", false, "whether the launch requires a verified result seal")
+	supervisorPID := fs.Int("supervisor-pid", 0, "launch supervisor process id when present")
+	supervisorIdentity := fs.String("supervisor-pid-identity", "", "launch supervisor process identity when present")
 	pollInterval := fs.Duration("poll-interval", time.Second, "process liveness poll interval")
 	if err := fs.Parse(args); err != nil || fs.NArg() > 0 {
 		return 2
 	}
 	input := runExitWatchInput{
-		ManifestPath:   strings.TrimSpace(*manifestPath),
-		DirectoryID:    strings.TrimSpace(*dirIdentity),
-		RunID:          strings.TrimSpace(*runID),
-		Repo:           strings.TrimSpace(*repo),
-		Ticket:         *ticket,
-		PID:            *pid,
-		PIDIdentity:    strings.TrimSpace(*identity),
-		ResultIdentity: strings.TrimSpace(*resultIdentity),
-		PollInterval:   *pollInterval,
+		ManifestPath:          strings.TrimSpace(*manifestPath),
+		DirectoryID:           strings.TrimSpace(*dirIdentity),
+		RunID:                 strings.TrimSpace(*runID),
+		Repo:                  strings.TrimSpace(*repo),
+		Ticket:                *ticket,
+		PID:                   *pid,
+		PIDIdentity:           strings.TrimSpace(*identity),
+		ResultIdentity:        strings.TrimSpace(*resultIdentity),
+		ResultSealRequired:    *resultSealRequired,
+		SupervisorPID:         *supervisorPID,
+		SupervisorPIDIdentity: strings.TrimSpace(*supervisorIdentity),
+		PollInterval:          *pollInterval,
 	}
 	if input.ManifestPath == "" || input.DirectoryID == "" || input.RunID == "" || input.Repo == "" || input.Ticket <= 0 || input.PID <= 0 || input.PIDIdentity == "" || input.PollInterval <= 0 {
 		return 2
 	}
 	if input.ResultIdentity == "" && VerifiedExecutorSupported() {
+		return 2
+	}
+	if input.SupervisorPID < 0 || (input.SupervisorPID > 0 && input.SupervisorPIDIdentity == "") {
 		return 2
 	}
 	if err := waitForRunExit(input); err != nil {
@@ -341,13 +353,22 @@ func waitForRunExit(input runExitWatchInput) error {
 	if input.ManifestPath == "" || input.DirectoryID == "" || input.RunID == "" || input.Repo == "" || input.Ticket <= 0 || input.PID <= 0 || input.PIDIdentity == "" {
 		return fmt.Errorf("manifest path, directory identity, run binding, process id, and process identity are required")
 	}
+	if input.SupervisorPID < 0 || (input.SupervisorPID > 0 && input.SupervisorPIDIdentity == "") {
+		return fmt.Errorf("launch supervisor process id requires its process identity")
+	}
 	pollInterval := input.PollInterval
 	if pollInterval <= 0 {
 		pollInterval = time.Second
 	}
 	for {
-		for processProbeStillRunning(runProcessProbe(input.PID, input.PIDIdentity)) {
+		if processProbeStillRunning(runProcessProbe(input.PID, input.PIDIdentity)) {
 			time.Sleep(pollInterval)
+			continue
+		}
+		if input.SupervisorPID > 0 && input.SupervisorPID != input.PID &&
+			processProbeStillRunning(runProcessProbe(input.SupervisorPID, input.SupervisorPIDIdentity)) {
+			time.Sleep(pollInterval)
+			continue
 		}
 		manifest, matched, err := refreshExitedRunAtManifestPath(
 			input.ManifestPath,
@@ -358,6 +379,7 @@ func waitForRunExit(input runExitWatchInput) error {
 			input.PID,
 			input.PIDIdentity,
 			input.ResultIdentity,
+			input.ResultSealRequired,
 			time.Now().UTC(),
 		)
 		if err != nil {
@@ -472,7 +494,7 @@ func reconcileEmptyOrdinaryReservation(runDir *anchoredDir, manifest RunManifest
 	identity := fileSystemIdentity(file, info)
 	_ = file.Close()
 	if info.Size() != 0 {
-		return fmt.Errorf("run result changed before empty reservation cleanup")
+		return nil
 	}
 	if identity == "" || identity != manifest.ResultIdentity {
 		return fmt.Errorf("run result identity changed before empty reservation cleanup")
@@ -501,7 +523,7 @@ func reconcileEmptyOrdinaryReservation(runDir *anchoredDir, manifest RunManifest
 // with the recorded process identity, so it cannot overwrite a completed run,
 // a replaced run directory, a changed task binding, or a different process
 // that reused the run id.
-func refreshExitedRunAtManifestPath(manifestPath, dirIdentity, runID, repo string, ticket, pid int, identity, expectedResultIdentity string, now time.Time) (RunManifest, bool, error) {
+func refreshExitedRunAtManifestPath(manifestPath, dirIdentity, runID, repo string, ticket, pid int, identity, expectedResultIdentity string, expectedSealRequired bool, now time.Time) (RunManifest, bool, error) {
 	manifestPath = strings.TrimSpace(manifestPath)
 	if manifestPath == "" || !filepath.IsAbs(manifestPath) || filepath.Base(manifestPath) != "manifest.json" {
 		return RunManifest{}, false, fmt.Errorf("run manifest path must be an absolute path to manifest.json")
@@ -547,6 +569,9 @@ func refreshExitedRunAtManifestPath(manifestPath, dirIdentity, runID, repo strin
 	}
 	if strings.TrimSpace(current.ResultIdentity) != expectedResultIdentity {
 		return RunManifest{}, false, fmt.Errorf("run manifest result binding changed after launch")
+	}
+	if current.ResultSealRequired != expectedSealRequired {
+		return RunManifest{}, false, fmt.Errorf("run manifest result seal binding changed after launch")
 	}
 	current.ManifestPath = manifestPath
 	current.ResultPath = filepath.Join(runDirPath, "result.md")

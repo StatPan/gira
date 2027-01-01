@@ -335,20 +335,24 @@ seal, preserving ordinary completion classification while wrapper processes
 that drop inherited descriptors cannot break result delivery. The supervisor
 reports the actual executor PID and process identity in its startup
 acknowledgement, and that executor PID is published and watched instead of the
-supervisor PID so termination and process-tree behavior stay on the executor.
-Renaming the physical run directory and installing a replacement cannot
-redirect result writes; empty reservations are removed by the supervisor or,
-after an abrupt termination, by the watcher under the run lock only when the
-entry still matches the reserved identity and zero size, so external
-completion remains available, while replacement result entries fail the
-recorded identity check instead of being finalized. Platforms without
-descriptor paths retain the rebound pathname. Manifest publication revalidates
+supervisor PID so direct termination targets the executor. Renaming the
+physical run directory and installing a replacement cannot redirect result
+writes; empty reservations are removed by the supervisor or, after an abrupt
+termination, by the watcher or manual locked status refresh only when the entry
+still matches the reserved identity and zero size, so external completion
+remains available, while replacement result entries fail the recorded identity
+check instead of being finalized. Platforms without descriptor paths retain
+the rebound pathname fallback, where renaming the physical run directory and
+installing a replacement during execution can still redirect later
+pathname-based result writes. Manifest publication revalidates
 the bound path and identity before rename; a binding mismatch aborts before the
 executor starts or the manifest is published. After publication the launcher
 starts a detached internal exit watcher bound to the physical manifest path,
 run-directory identity, run ID, repository, ticket, executor PID, process-instance
-identity, and launch-time reserved result identity. When that executor exits,
-the watcher refreshes and persists the
+identity, launch-time reserved result identity, and whether a verified result
+seal is required. It waits for both the executor and the launch supervisor to
+exit before refreshing, so supervisor finalization such as verified seal
+publication completes first; then it refreshes and persists the
 exact manifest without requiring a later status, receipt, or finish command, so
 completed and zero-tool reviewer runs leave `running` promptly and runs
 directories symlinked at launch still resolve to the bound physical directory;

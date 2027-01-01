@@ -10241,8 +10241,8 @@ func TestDevStartJSONDryRun(t *testing.T) {
 			"gh api repos/StatPan/gira/issues/59": []byte(`{"number":59,"title":"Start branch","state":"open","labels":[{"name":"status:ready"}]}`),
 		},
 		errs: map[string]error{
-			"git show-ref --verify --quiet refs/heads/issue-59-start-branch": fmt.Errorf("exit status 1"),
-			"git ls-remote --exit-code --heads origin issue-59-start-branch": fmt.Errorf("exit status 2"),
+			"git show-ref --verify --quiet refs/heads/issue-59-start-branch":            fmt.Errorf("exit status 1"),
+			"git ls-remote --exit-code --heads origin refs/heads/issue-59-start-branch": fmt.Errorf("exit status 2"),
 		},
 	}
 
@@ -10261,10 +10261,10 @@ func TestDevStartJSONReusesLocalBranch(t *testing.T) {
 	t.Cleanup(func() { devCommandRunner = original })
 	devCommandRunner = devCLIRunner{
 		outputs: map[string][]byte{
-			"gh api repos/StatPan/gira/issues/59":                            []byte(`{"number":59,"title":"Start branch","state":"open","labels":[{"name":"status:ready"}]}`),
-			"git show-ref --verify --quiet refs/heads/issue-59-start-branch": nil,
-			"git ls-remote --exit-code --heads origin issue-59-start-branch": []byte("abc\trefs/heads/issue-59-start-branch"),
-			"git checkout issue-59-start-branch":                             nil,
+			"gh api repos/StatPan/gira/issues/59":                                       []byte(`{"number":59,"title":"Start branch","state":"open","labels":[{"name":"status:ready"}]}`),
+			"git show-ref --verify --quiet refs/heads/issue-59-start-branch":            nil,
+			"git ls-remote --exit-code --heads origin refs/heads/issue-59-start-branch": []byte("abc\trefs/heads/issue-59-start-branch"),
+			"git checkout issue-59-start-branch":                                        nil,
 		},
 	}
 

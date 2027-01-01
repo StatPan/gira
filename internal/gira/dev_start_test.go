@@ -31,8 +31,8 @@ func TestStartDevBranchDryRunReadyIssue(t *testing.T) {
 		"gh api repos/StatPan/gira/issues/59":                                    []byte(issueJSON),
 		"git show-ref --verify --quiet refs/heads/issue-59-add-api-start-branch": nil,
 	}, errs: map[string]error{
-		"git show-ref --verify --quiet refs/heads/issue-59-add-api-start-branch": fmt.Errorf("exit status 1"),
-		"git ls-remote --exit-code --heads origin issue-59-add-api-start-branch": fmt.Errorf("exit status 2"),
+		"git show-ref --verify --quiet refs/heads/issue-59-add-api-start-branch":            fmt.Errorf("exit status 1"),
+		"git ls-remote --exit-code --heads origin refs/heads/issue-59-add-api-start-branch": fmt.Errorf("exit status 2"),
 	}}
 
 	result, err := StartDevBranch(repo, 59, DefaultDevBranchPattern, true, false, runner)
@@ -49,8 +49,8 @@ func TestStartDevBranchSupportsConfiguredTemplatePattern(t *testing.T) {
 	runner := &devStartRunner{outputs: map[string][]byte{
 		"gh api repos/StatPan/gira/issues/59": []byte(`{"number":59,"title":"Add API Adapter","state":"open","labels":[{"name":"status:ready"}]}`),
 	}, errs: map[string]error{
-		"git show-ref --verify --quiet refs/heads/feat/i59-add-api-adapter": fmt.Errorf("exit status 1"),
-		"git ls-remote --exit-code --heads origin feat/i59-add-api-adapter": fmt.Errorf("exit status 2"),
+		"git show-ref --verify --quiet refs/heads/feat/i59-add-api-adapter":            fmt.Errorf("exit status 1"),
+		"git ls-remote --exit-code --heads origin refs/heads/feat/i59-add-api-adapter": fmt.Errorf("exit status 2"),
 	}}
 
 	result, err := StartDevBranchWithOptions(repo, 59, DevStartOptions{Pattern: "feat/i{number}-{slug}", DryRun: true}, runner)
@@ -80,8 +80,8 @@ func TestStartDevBranchStatuslessOpenIssueIsReady(t *testing.T) {
 	runner := &devStartRunner{outputs: map[string][]byte{
 		"gh api repos/StatPan/gira/issues/59": []byte(issueJSON),
 	}, errs: map[string]error{
-		"git show-ref --verify --quiet refs/heads/issue-59-add-api-start-branch": fmt.Errorf("exit status 1"),
-		"git ls-remote --exit-code --heads origin issue-59-add-api-start-branch": fmt.Errorf("exit status 2"),
+		"git show-ref --verify --quiet refs/heads/issue-59-add-api-start-branch":            fmt.Errorf("exit status 1"),
+		"git ls-remote --exit-code --heads origin refs/heads/issue-59-add-api-start-branch": fmt.Errorf("exit status 2"),
 	}}
 
 	result, err := StartDevBranch(repo, 59, DefaultDevBranchPattern, true, false, runner)
@@ -97,8 +97,8 @@ func TestStartDevBranchRemoteConflict(t *testing.T) {
 	repo := RepoRef{Owner: "StatPan", Name: "gira"}
 	issueJSON := `{"number":59,"title":"Add API: start branch","state":"open","labels":[{"name":"status:ready"}]}`
 	runner := &devStartRunner{outputs: map[string][]byte{
-		"gh api repos/StatPan/gira/issues/59":                                    []byte(issueJSON),
-		"git ls-remote --exit-code --heads origin issue-59-add-api-start-branch": []byte("abc\trefs/heads/issue-59-add-api-start-branch"),
+		"gh api repos/StatPan/gira/issues/59":                                               []byte(issueJSON),
+		"git ls-remote --exit-code --heads origin refs/heads/issue-59-add-api-start-branch": []byte("abc\trefs/heads/issue-59-add-api-start-branch"),
 	}, errs: map[string]error{
 		"git show-ref --verify --quiet refs/heads/issue-59-add-api-start-branch": fmt.Errorf("exit status 1"),
 	}}
@@ -112,10 +112,10 @@ func TestStartDevBranchReusesExistingLocalBranch(t *testing.T) {
 	repo := RepoRef{Owner: "StatPan", Name: "gira"}
 	issueJSON := `{"number":59,"title":"Add API: start branch","state":"open","labels":[{"name":"status:ready"}]}`
 	runner := &devStartRunner{outputs: map[string][]byte{
-		"gh api repos/StatPan/gira/issues/59":                                    []byte(issueJSON),
-		"git show-ref --verify --quiet refs/heads/issue-59-add-api-start-branch": nil,
-		"git ls-remote --exit-code --heads origin issue-59-add-api-start-branch": []byte("abc\trefs/heads/issue-59-add-api-start-branch"),
-		"git checkout issue-59-add-api-start-branch":                             nil,
+		"gh api repos/StatPan/gira/issues/59":                                               []byte(issueJSON),
+		"git show-ref --verify --quiet refs/heads/issue-59-add-api-start-branch":            nil,
+		"git ls-remote --exit-code --heads origin refs/heads/issue-59-add-api-start-branch": []byte("abc\trefs/heads/issue-59-add-api-start-branch"),
+		"git checkout issue-59-add-api-start-branch":                                        nil,
 	}}
 
 	result, err := StartDevBranch(repo, 59, DefaultDevBranchPattern, false, false, runner)

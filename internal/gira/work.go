@@ -1455,6 +1455,12 @@ func OpenWorkPRWithOptions(repo RepoRef, issueNumber int, options WorkPROptions,
 		result.Blockers = appendUniqueStrings(result.Blockers, workPRTerminalBlocker(err))
 		return result, err
 	}
+	if freshPR.PRNumber != opened.PRNumber {
+		return result, fmt.Errorf("created PR #%d but provider revalidation returned PR #%d; refusing to update issue status", opened.PRNumber, freshPR.PRNumber)
+	}
+	if strings.TrimSpace(freshPR.Binding.HeadRef) != strings.TrimSpace(push.Branch) || strings.TrimSpace(freshPR.HeadSHA) != strings.TrimSpace(push.Commit) {
+		return result, fmt.Errorf("refusing to update issue status: PR #%d head %q@%q does not match published branch %q@%q", freshPR.PRNumber, strings.TrimSpace(freshPR.Binding.HeadRef), strings.TrimSpace(freshPR.HeadSHA), strings.TrimSpace(push.Branch), strings.TrimSpace(push.Commit))
+	}
 	terminal, terminalErr := classifyWorkPRProviderPair(freshIssue, freshPR)
 	if terminalErr != nil {
 		result.Blockers = appendUniqueStrings(result.Blockers, workPRTerminalBlocker(terminalErr))
@@ -2298,7 +2304,7 @@ func liveRemoteBranchHeadSHA(remote string, branch string, runner CommandRunner)
 	if err := validateGitBranchPushName(branch); err != nil {
 		return "", fmt.Errorf("verify live remote branch before PR create: %w", err)
 	}
-	out, err := runner.Run("git", "ls-remote", "--exit-code", "--heads", remote, branch)
+	out, err := runner.Run("git", "ls-remote", "--exit-code", "--heads", remote, "refs/heads/"+branch)
 	if err != nil {
 		if isGitRemoteBranchAbsentError(err) {
 			return "", nil

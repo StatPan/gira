@@ -14,8 +14,8 @@ func autoStartRunner(issue int, title string, current string, apply bool) *workR
 		"git branch --show-current":                               []byte(current + "\n"),
 	}
 	errs := map[string]error{
-		"git show-ref --verify --quiet refs/heads/issue-956-automatic-branch": fmt.Errorf("exit status 1"),
-		"git ls-remote --exit-code --heads origin issue-956-automatic-branch": fmt.Errorf("exit status 2"),
+		"git show-ref --verify --quiet refs/heads/issue-956-automatic-branch":            fmt.Errorf("exit status 1"),
+		"git ls-remote --exit-code --heads origin refs/heads/issue-956-automatic-branch": fmt.Errorf("exit status 2"),
 	}
 	if apply {
 		outputs[fmt.Sprintf("gh api repos/StatPan/gira/issues/%d/labels/status:ready -X DELETE", issue)] = nil

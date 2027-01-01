@@ -1004,3 +1004,54 @@ func TestExplicitRepoLocalWorkspaceConfigRejectsConflictingSiblingClaims(t *test
 		})
 	}
 }
+
+func TestWorkspaceInitOverwriteRepairsStaleDestinationIdentity(t *testing.T) {
+	dir := chdirTemp(t)
+	defaultGlobalConfigRootForTest(t)
+	initCheckoutWithOrigin(t, dir, "https://github.com/StatPan/checkout.git")
+	configPath := filepath.Join(dir, ".gira", "config.yaml")
+	writeTestFile(t, configPath, "repo: Old/repo\nprofiles:\n  default:\n    labels: []\n")
+	report, err := BuildWorkspaceInitReport(WorkspaceInitInput{
+		InboxRepo: "StatPan/backlog",
+		Repos:     []string{"StatPan/checkout"},
+		Path:      dir,
+		Overwrite: true,
+		Apply:     true,
+	})
+	if err != nil {
+		t.Fatalf("workspace init overwrite failed to repair stale destination identity: %v", err)
+	}
+	if !report.Overwritten || !report.Applied {
+		t.Fatalf("overwrite did not report replacement: %+v", report)
+	}
+	if got := readText(t, configPath); !strings.HasPrefix(got, "repo: StatPan/checkout\n") {
+		t.Fatalf("stale destination identity was not repaired:\n%s", got)
+	}
+}
+
+func TestWorkspaceInitOverwriteStillRejectsConflictingSiblingIdentity(t *testing.T) {
+	for _, dryRun := range []bool{true, false} {
+		t.Run(fmt.Sprintf("dryRun=%t", dryRun), func(t *testing.T) {
+			dir := chdirTemp(t)
+			defaultGlobalConfigRootForTest(t)
+			initCheckoutWithOrigin(t, dir, "https://github.com/StatPan/checkout.git")
+			configPath := filepath.Join(dir, ".gira", "config.yaml")
+			writeTestFile(t, configPath, "repo: Old/repo\nprofiles:\n  default:\n    labels: []\n")
+			writeTestFile(t, filepath.Join(dir, ".gira", "config.toml"), "repo = \"Other/repo\"\n")
+			_, err := BuildWorkspaceInitReport(WorkspaceInitInput{
+				InboxRepo: "StatPan/backlog",
+				Repos:     []string{"StatPan/checkout"},
+				Path:      dir,
+				Overwrite: true,
+				DryRun:    dryRun,
+				Apply:     !dryRun,
+			})
+			if err == nil || !strings.Contains(err.Error(), "conflicting identities") {
+				t.Fatalf("overwrite accepted conflicting sibling identity: %v", err)
+			}
+			if got := readText(t, configPath); !strings.HasPrefix(got, "repo: Old/repo\n") {
+				t.Fatalf("conflicting overwrite changed config.yaml:\n%s", got)
+			}
+		})
+	}
+}

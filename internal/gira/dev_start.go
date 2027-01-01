@@ -352,16 +352,18 @@ func gitLocalBranchExists(branch string, runner CommandRunner) (bool, error) {
 }
 
 func gitRemoteBranchExists(branch string, runner CommandRunner) (bool, error) {
-	if _, err := runner.Run("git", "ls-remote", "--exit-code", "--heads", "origin", branch); err != nil {
-		if strings.Contains(err.Error(), "exit status 2") {
-			return false, nil
-		}
-		if strings.Contains(err.Error(), "exit status 1") {
+	if err := validateGitBranchPushName(branch); err != nil {
+		return false, err
+	}
+	out, err := runner.Run("git", "ls-remote", "--exit-code", "--heads", "origin", "refs/heads/"+branch)
+	if err != nil {
+		if isGitRemoteBranchAbsentError(err) {
 			return false, nil
 		}
 		return false, err
 	}
-	return true, nil
+	_, ok := exactRemoteBranchHeadFromLSRemote(out, branch)
+	return ok, nil
 }
 
 func validateRemoteBranchExists(remote string, branch string, runner CommandRunner) error {
@@ -371,7 +373,7 @@ func validateRemoteBranchExists(remote string, branch string, runner CommandRunn
 	if err := validateGitBranchPushName(branch); err != nil {
 		return fmt.Errorf("invalid base branch %q: %w", branch, err)
 	}
-	out, err := runner.Run("git", "ls-remote", "--exit-code", "--heads", remote, branch)
+	out, err := runner.Run("git", "ls-remote", "--exit-code", "--heads", remote, "refs/heads/"+branch)
 	if err != nil {
 		if isGitRemoteBranchAbsentError(err) {
 			return fmt.Errorf("base branch %q does not exist on %s", branch, remote)

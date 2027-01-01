@@ -374,14 +374,14 @@ func TestOpenWorkPRApplyCreatedPRRevalidatesChangedRecordedBase(t *testing.T) {
 	openPR := []byte(`[{"number":203,"title":"feat: Work command","body":"Closes #126","state":"OPEN","url":"https://github.com/StatPan/gira/pull/203","reviewDecision":"","isDraft":false,"mergeStateStatus":"CLEAN","headRefName":"issue-126-work-command","baseRefName":"main","headRefOid":"head220","statusCheckRollup":[]}]`)
 	runner := &workRunner{
 		outputs: map[string][]byte{
-			"git branch --show-current":                                       []byte("issue-126-work-command\n"),
-			"git rev-parse --abbrev-ref --symbolic-full-name @{u}":            []byte("origin/issue-126-work-command\n"),
-			"git rev-list --left-right --count HEAD...@{u}":                   []byte("0\t0\n"),
-			"git ls-remote --exit-code --heads origin issue-126-work-command": []byte("abc123\trefs/heads/issue-126-work-command"),
-			"git rev-parse @{u}":                                              []byte("abc123\n"),
-			"git rev-parse --verify refs/heads/issue-126-work-command":        []byte("abc123\n"),
-			"gh api repos/StatPan/gira/issues/126/timeline --paginate":        workTimelineEmpty(),
-			"gh api repos/StatPan/gira/pulls/203":                             workRESTPullFixture(203, "open", false, "issue-126-work-command", "main"),
+			"git branch --show-current":                                                  []byte("issue-126-work-command\n"),
+			"git rev-parse --abbrev-ref --symbolic-full-name @{u}":                       []byte("origin/issue-126-work-command\n"),
+			"git rev-list --left-right --count HEAD...@{u}":                              []byte("0\t0\n"),
+			"git ls-remote --exit-code --heads origin refs/heads/issue-126-work-command": []byte("abc123\trefs/heads/issue-126-work-command"),
+			"git rev-parse @{u}":                                                         []byte("abc123\n"),
+			"git rev-parse --verify refs/heads/issue-126-work-command":                   []byte("abc123\n"),
+			"gh api repos/StatPan/gira/issues/126/timeline --paginate":                   workTimelineEmpty(),
+			"gh api repos/StatPan/gira/pulls/203":                                        workRESTPullFixtureWithHeadSHA(203, "open", false, "issue-126-work-command", "main", "abc123"),
 			"gh pr create --repo StatPan/gira --title feat: Work command --body Closes #126 --base main --head issue-126-work-command": []byte("https://github.com/StatPan/gira/pull/203\n"),
 		},
 		queues: map[string][][]byte{
@@ -418,7 +418,7 @@ func TestOpenWorkPRApplyDoesNotCreatePRWhenRecordedBaseChangesBeforeCreate(t *te
 			"git branch --show-current":                                                                  []byte("issue-126-work-command\n"),
 			"git rev-parse --abbrev-ref --symbolic-full-name @{u}":                                       []byte("origin/issue-126-work-command\n"),
 			"git rev-list --left-right --count HEAD...@{u}":                                              []byte("0\t0\n"),
-			"git ls-remote --exit-code --heads origin issue-126-work-command":                            []byte("abc123\trefs/heads/issue-126-work-command"),
+			"git ls-remote --exit-code --heads origin refs/heads/issue-126-work-command":                 []byte("abc123\trefs/heads/issue-126-work-command"),
 			"git rev-parse @{u}":                                                                         []byte("abc123\n"),
 			"gh api repos/StatPan/gira/issues/126/timeline --paginate":                                   workTimelineEmpty(),
 			"gh pr create --repo StatPan/gira --title feat: Work command --body Closes #126 --base main": []byte("https://github.com/StatPan/gira/pull/204\n"),
@@ -473,7 +473,7 @@ func TestOpenWorkPRApplyRejectsChangedAllowedBaseEqualToCurrentBranchOrMissingRe
 				},
 			}
 			if tc.remoteErr != nil {
-				runner.errs = map[string]error{"git ls-remote --exit-code --heads origin release/2.0": tc.remoteErr}
+				runner.errs = map[string]error{"git ls-remote --exit-code --heads origin refs/heads/release/2.0": tc.remoteErr}
 			}
 			_, err := OpenWorkPR(repo, 126, false, false, runner)
 			if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
@@ -731,7 +731,7 @@ type failSecondMainRemoteRunner struct {
 
 func (r *failSecondMainRemoteRunner) Run(name string, args ...string) ([]byte, error) {
 	key := name + " " + strings.Join(args, " ")
-	if key == "git ls-remote --exit-code --heads origin main" {
+	if key == "git ls-remote --exit-code --heads origin refs/heads/main" {
 		r.mainRemoteCalls++
 		if r.mainRemoteCalls >= 2 {
 			return nil, errors.New("exit status 2")
@@ -760,7 +760,7 @@ func TestOpenWorkPRApplyVerifiesFinalRemoteBaseAfterBaseRoundTrip(t *testing.T) 
 			"git config branch.issue-126-work-command.remote origin":                           nil,
 			"git config branch.issue-126-work-command.merge refs/heads/issue-126-work-command": nil,
 			"gh api repos/StatPan/gira/issues/126/timeline --paginate":                         workTimelineEmpty(),
-			"git ls-remote --exit-code --heads origin develop":                                 []byte("abc\trefs/heads/develop"),
+			"git ls-remote --exit-code --heads origin refs/heads/develop":                      []byte("abc\trefs/heads/develop"),
 		},
 		queues: map[string][][]byte{
 			issueCall: {mainIssue, developIssue, mainIssue},
@@ -996,7 +996,7 @@ func TestOpenWorkPRApplyRejectsRecordedBaseChangeDuringFinalDiscovery(t *testing
 			issueCall: {mainIssue, mainIssue, mainIssue, developIssue},
 		},
 		errs: map[string]error{
-			"git ls-remote --exit-code --heads origin develop": errors.New("exit status 2"),
+			"git ls-remote --exit-code --heads origin refs/heads/develop": errors.New("exit status 2"),
 		},
 	}
 	_, err := OpenWorkPR(repo, 126, false, false, runner)
@@ -1044,13 +1044,13 @@ func TestOpenWorkPRApplyRejectsCheckoutSwitchToOriginalBaseDuringRemoteLookup(t 
 	developIssue := []byte(`{"number":126,"title":"Work command","state":"open","body":` + strconv.Quote(developBody) + `,"labels":[{"name":"status:in-progress"}]}`)
 	runner := &switchToBaseOnRemoteLookupRunner{
 		base:   "main",
-		lookup: "git ls-remote --exit-code --heads origin develop",
+		lookup: "git ls-remote --exit-code --heads origin refs/heads/develop",
 		workRunner: &workRunner{
 			outputs: map[string][]byte{
 				"gh api repos/StatPan/gira/issues/126/timeline --paginate": workTimelineEmpty(),
 				prCall: []byte(`[]`),
-				"git ls-remote --exit-code --heads origin develop": []byte("abc\trefs/heads/develop"),
-				"git branch --show-current":                        []byte("issue-126-work-command\n"),
+				"git ls-remote --exit-code --heads origin refs/heads/develop": []byte("abc\trefs/heads/develop"),
+				"git branch --show-current":                                   []byte("issue-126-work-command\n"),
 			},
 			queues: map[string][][]byte{
 				issueCall: {mainIssue, developIssue},
@@ -1079,12 +1079,12 @@ func TestOpenWorkPRApplyPushesWhenMatchingUpstreamHasLocalCommits(t *testing.T) 
 		outputs: map[string][]byte{
 			issueCall: openIssue,
 			"gh api repos/StatPan/gira/issues/126/timeline --paginate":                         workTimelineEmpty(),
-			"gh api repos/StatPan/gira/pulls/207":                                              workRESTPullFixture(207, "open", false, "issue-126-work-command", "main"),
+			"gh api repos/StatPan/gira/pulls/207":                                              workRESTPullFixtureWithHeadSHA(207, "open", false, "issue-126-work-command", "main", "new999"),
 			prCall:                                                                             []byte(`[]`),
 			"git branch --show-current":                                                        []byte("issue-126-work-command\n"),
 			"git rev-parse --abbrev-ref --symbolic-full-name @{u}":                             []byte("origin/issue-126-work-command\n"),
 			"git rev-list --left-right --count HEAD...@{u}":                                    []byte("1\t0\n"),
-			"git ls-remote --exit-code --heads origin issue-126-work-command":                  []byte("abc123\trefs/heads/issue-126-work-command"),
+			"git ls-remote --exit-code --heads origin refs/heads/issue-126-work-command":       []byte("abc123\trefs/heads/issue-126-work-command"),
 			"git rev-parse @{u}":                                                               []byte("abc123\n"),
 			"git rev-parse --verify refs/heads/issue-126-work-command":                         []byte("new999\n"),
 			"git push --no-follow-tags origin new999:refs/heads/issue-126-work-command":        nil,
@@ -1095,8 +1095,8 @@ func TestOpenWorkPRApplyPushesWhenMatchingUpstreamHasLocalCommits(t *testing.T) 
 			"gh api repos/StatPan/gira/issues/126/labels -X POST -f labels[]=status:in-review":                                         nil,
 		},
 		queues: map[string][][]byte{
-			"gh api repos/StatPan/gira/issues/126/timeline --paginate":        {workTimelineEmpty(), workTimelineEmpty(), workTimelinePR(207)},
-			"git ls-remote --exit-code --heads origin issue-126-work-command": {[]byte("abc123\trefs/heads/issue-126-work-command"), []byte("new999\trefs/heads/issue-126-work-command")},
+			"gh api repos/StatPan/gira/issues/126/timeline --paginate":                   {workTimelineEmpty(), workTimelineEmpty(), workTimelinePR(207)},
+			"git ls-remote --exit-code --heads origin refs/heads/issue-126-work-command": {[]byte("abc123\trefs/heads/issue-126-work-command"), []byte("new999\trefs/heads/issue-126-work-command")},
 		},
 	}
 	result, err := OpenWorkPR(repo, 126, false, false, runner)
@@ -1227,7 +1227,7 @@ func TestPrepareWorkPRBranchPushHandlesLiveRemoteDivergenceAndDisappearance(t *t
 			"git rev-parse --abbrev-ref --symbolic-full-name @{u}":                             []byte("origin/issue-126-work-command\n"),
 			"git rev-list --left-right --count HEAD...@{u}":                                    []byte("0\t0\n"),
 			"git rev-parse @{u}":                                                               []byte("tracked111\n"),
-			"git ls-remote --exit-code --heads origin issue-126-work-command":                  []byte("tracked111\trefs/heads/issue-126-work-command"),
+			"git ls-remote --exit-code --heads origin refs/heads/issue-126-work-command":       []byte("tracked111\trefs/heads/issue-126-work-command"),
 			"git rev-parse --verify refs/heads/issue-126-work-command":                         []byte("abc123\n"),
 			"git push --no-follow-tags origin abc123:refs/heads/issue-126-work-command":        nil,
 			"git config branch.issue-126-work-command.remote origin":                           nil,
@@ -1264,7 +1264,7 @@ func TestPrepareWorkPRBranchPushHandlesLiveRemoteDivergenceAndDisappearance(t *t
 	})
 	t.Run("stale tracking ref live remote advanced", func(t *testing.T) {
 		outputs := baseOutputs()
-		outputs["git ls-remote --exit-code --heads origin issue-126-work-command"] = []byte("live999\trefs/heads/issue-126-work-command")
+		outputs["git ls-remote --exit-code --heads origin refs/heads/issue-126-work-command"] = []byte("live999\trefs/heads/issue-126-work-command")
 		runner := &workRunner{outputs: outputs}
 		_, err := prepareWorkPRBranchPush(repo, devStartIssue{Number: 126, Title: "Work command"}, 126, "main", false, runner)
 		if err == nil || !strings.Contains(err.Error(), "does not match local tracking ref") {
@@ -1281,7 +1281,7 @@ func TestPrepareWorkPRBranchPushHandlesLiveRemoteDivergenceAndDisappearance(t *t
 		runner := &workRunner{
 			outputs: outputs,
 			errs: map[string]error{
-				"git ls-remote --exit-code --heads origin issue-126-work-command": errors.New("exit status 2"),
+				"git ls-remote --exit-code --heads origin refs/heads/issue-126-work-command": errors.New("exit status 2"),
 			},
 		}
 		push, err := prepareWorkPRBranchPush(repo, devStartIssue{Number: 126, Title: "Work command"}, 126, "main", false, runner)
@@ -1336,7 +1336,7 @@ func (r *advancingTrackingRefRaceRunner) Run(name string, args ...string) ([]byt
 	if r.diverged && key == "git rev-parse @{u}" {
 		return []byte("live222\n"), nil
 	}
-	if r.diverged && key == "git ls-remote --exit-code --heads origin issue-126-work-command" {
+	if r.diverged && key == "git ls-remote --exit-code --heads origin refs/heads/issue-126-work-command" {
 		return []byte("live222\trefs/heads/issue-126-work-command"), nil
 	}
 	return r.workRunner.Run(name, args...)
@@ -1351,7 +1351,7 @@ func TestPrepareWorkPRBranchPushRejectsTrackingRefFetchBetweenDivergenceAndLiveL
 		"git rev-parse --abbrev-ref --symbolic-full-name @{u}":                             []byte("origin/issue-126-work-command\n"),
 		"git rev-parse @{u}":                                                               []byte("tracked111\n"),
 		"git rev-list --left-right --count HEAD...@{u}":                                    []byte("0\t0\n"),
-		"git ls-remote --exit-code --heads origin issue-126-work-command":                  []byte("tracked111\trefs/heads/issue-126-work-command"),
+		"git ls-remote --exit-code --heads origin refs/heads/issue-126-work-command":       []byte("tracked111\trefs/heads/issue-126-work-command"),
 		"git rev-parse --verify refs/heads/issue-126-work-command":                         []byte("tracked111\n"),
 		"git push --no-follow-tags origin abc123:refs/heads/issue-126-work-command":        nil,
 		"git config branch.issue-126-work-command.remote origin":                           nil,
@@ -1457,7 +1457,7 @@ func TestOpenWorkPRApplyRejectsRemoteAdvanceAfterPushDuringDiscovery(t *testing.
 		"git push --no-follow-tags origin abc123:refs/heads/issue-126-work-command":        nil,
 		"git config branch.issue-126-work-command.remote origin":                           nil,
 		"git config branch.issue-126-work-command.merge refs/heads/issue-126-work-command": nil,
-		"git ls-remote --exit-code --heads origin issue-126-work-command":                  []byte("advanced999\trefs/heads/issue-126-work-command"),
+		"git ls-remote --exit-code --heads origin refs/heads/issue-126-work-command":       []byte("advanced999\trefs/heads/issue-126-work-command"),
 	}}
 	_, err := OpenWorkPR(repo, 126, false, false, runner)
 	if err == nil || !strings.Contains(err.Error(), "no longer matches validated commit") {
@@ -1653,13 +1653,13 @@ func TestBranchPolicyAndRemoteValidationRejectWildcardAndSuffixBaseMatches(t *te
 		t.Fatalf("wildcard base validation called remote: %v", runner.calls)
 	}
 	suffixRunner := &workRunner{outputs: map[string][]byte{
-		"git ls-remote --exit-code --heads origin 2.0": []byte("abc\trefs/heads/release/2.0"),
+		"git ls-remote --exit-code --heads origin refs/heads/2.0": []byte("abc\trefs/heads/release/2.0"),
 	}}
 	if err := validateRemoteBranchExists("origin", "2.0", suffixRunner); err == nil || !strings.Contains(err.Error(), `base branch "2.0" does not exist`) {
 		t.Fatalf("remote validation accepted suffix-only ref match: %v", err)
 	}
 	exactRunner := &workRunner{outputs: map[string][]byte{
-		"git ls-remote --exit-code --heads origin release/2.0": []byte("abc\trefs/heads/release/2.0"),
+		"git ls-remote --exit-code --heads origin refs/heads/release/2.0": []byte("abc\trefs/heads/release/2.0"),
 	}}
 	if err := validateRemoteBranchExists("origin", "release/2.0", exactRunner); err != nil {
 		t.Fatalf("exact remote ref validation failed: %v", err)
@@ -1686,7 +1686,7 @@ func TestLSRemoteOperationalExitCodesAreNotTreatedAsMissingBranch(t *testing.T) 
 			baseRunner := &workRunner{
 				outputs: map[string][]byte{},
 				errs: map[string]error{
-					"git ls-remote --exit-code --heads origin main": exitErr,
+					"git ls-remote --exit-code --heads origin refs/heads/main": exitErr,
 				},
 			}
 			if err := validateRemoteBranchExists("origin", "main", baseRunner); err == nil || !strings.Contains(err.Error(), "validate base branch") || strings.Contains(err.Error(), "does not exist") {
@@ -1704,7 +1704,7 @@ func TestLSRemoteOperationalExitCodesAreNotTreatedAsMissingBranch(t *testing.T) 
 					"git push --no-follow-tags origin tracked111:refs/heads/issue-126-work-command": nil,
 				},
 				errs: map[string]error{
-					"git ls-remote --exit-code --heads origin issue-126-work-command": exitErr,
+					"git ls-remote --exit-code --heads origin refs/heads/issue-126-work-command": exitErr,
 				},
 			}
 			_, err := prepareWorkPRBranchPush(repo, devStartIssue{Number: 126, Title: "Work command"}, 126, "main", false, liveRunner)
@@ -1749,7 +1749,7 @@ func TestPrepareWorkPRBranchPushRejectsCheckoutSwitchDuringUpstreamInspection(t 
 		"git rev-parse --abbrev-ref --symbolic-full-name @{u}":                             []byte("origin/issue-126-work-command\n"),
 		"git rev-parse @{u}":                                                               []byte("tracked111\n"),
 		"git rev-list --left-right --count HEAD...@{u}":                                    []byte("1\t0\n"),
-		"git ls-remote --exit-code --heads origin issue-126-work-command":                  []byte("tracked111\trefs/heads/issue-126-work-command"),
+		"git ls-remote --exit-code --heads origin refs/heads/issue-126-work-command":       []byte("tracked111\trefs/heads/issue-126-work-command"),
 		"git rev-parse --verify refs/heads/issue-126-work-command":                         []byte("new999\n"),
 		"git push --no-follow-tags origin new999:refs/heads/issue-126-work-command":        nil,
 		"git config branch.issue-126-work-command.remote origin":                           nil,
@@ -1783,6 +1783,10 @@ func TestRecordedTicketBaseRejectsReleaseOrHotfixTargetWithUnrelatedBase(t *test
 		{
 			state:   TicketLifecycleState{BaseBranch: "main", BaseSource: "branch_policy.hotfix", BranchPolicyMode: BranchPolicyModeGitFlow, Target: "hotfix"},
 			wantErr: "does not match branch policy hotfix pattern",
+		},
+		{
+			state:   TicketLifecycleState{BaseBranch: "develop", BaseSource: "branch_policy.unknown", BranchPolicyMode: BranchPolicyModeGitFlow, Target: "unknown-target"},
+			wantErr: "references unknown branch policy target",
 		},
 	} {
 		issue := devStartIssue{Number: 126, Title: "Work command", Body: RenderTicketLifecycleBlock(tc.state)}
@@ -1880,11 +1884,12 @@ func TestOpenWorkPRApplySingleBranchClonePinsPushAndCreatesPR(t *testing.T) {
 	issueCall := "gh api repos/StatPan/gira/issues/126"
 	prListCall := "gh pr list --repo StatPan/gira --state all --search repo:StatPan/gira is:pr 126 --json number,title,body,state,url,author,reviewDecision,isDraft,mergeStateStatus,statusCheckRollup,headRefName,baseRefName,headRefOid,baseRefOid --limit 20"
 	timelineCall := "gh api repos/StatPan/gira/issues/126/timeline --paginate"
+	ticketHead := gitTestOutput(t, local, "rev-parse", "refs/heads/issue-126-work-command")
 	ghRunner := &workRunner{
 		outputs: map[string][]byte{
 			issueCall:                             []byte(`{"number":126,"title":"Work command","state":"open","labels":[{"name":"status:in-progress"}]}`),
 			timelineCall:                          workTimelineEmpty(),
-			"gh api repos/StatPan/gira/pulls/200": workRESTPullFixture(200, "open", false, "issue-126-work-command", "main"),
+			"gh api repos/StatPan/gira/pulls/200": workRESTPullFixtureWithHeadSHA(200, "open", false, "issue-126-work-command", "main", ticketHead),
 			prListCall:                            []byte(`[]`),
 			"gh pr create --repo StatPan/gira --title feat: Work command --body Closes #126 --base main --head issue-126-work-command": []byte("https://github.com/StatPan/gira/pull/200\n"),
 			"gh api repos/StatPan/gira/issues/126/labels/status:in-progress -X DELETE":                                                 nil,
@@ -1920,5 +1925,43 @@ func TestOpenWorkPRApplySingleBranchClonePinsPushAndCreatesPR(t *testing.T) {
 	remoteHead := gitTestOutput(t, "", "--git-dir", remote, "rev-parse", "refs/heads/issue-126-work-command")
 	if localHead != remoteHead {
 		t.Fatalf("remote branch head %q != local head %q", remoteHead, localHead)
+	}
+}
+
+func TestOpenWorkPRApplyRejectsPostCreateProviderHeadDriftBeforeStatusMutation(t *testing.T) {
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	t.Chdir(t.TempDir())
+	repo := ParseRepoRefMust("StatPan/gira")
+	issueCall := "gh api repos/StatPan/gira/issues/126"
+	prCall := "gh pr list --repo StatPan/gira --state all --search repo:StatPan/gira is:pr 126 --json number,title,body,state,url,author,reviewDecision,isDraft,mergeStateStatus,statusCheckRollup,headRefName,baseRefName,headRefOid,baseRefOid --limit 20"
+	timelineCall := "gh api repos/StatPan/gira/issues/126/timeline --paginate"
+	openPR := []byte(`[{"number":200,"title":"feat: Work command","body":"Closes #126","state":"OPEN","url":"https://github.com/StatPan/gira/pull/200","reviewDecision":"","isDraft":false,"mergeStateStatus":"CLEAN","headRefName":"issue-126-work-command","baseRefName":"main","headRefOid":"drifted999","statusCheckRollup":[]}]`)
+	runner := &workRunner{
+		outputs: map[string][]byte{
+			issueCall:                             []byte(`{"number":126,"title":"Work command","state":"open","labels":[{"name":"status:in-progress"}]}`),
+			timelineCall:                          workTimelineEmpty(),
+			"gh api repos/StatPan/gira/pulls/200": workRESTPullFixtureWithHeadSHA(200, "open", false, "issue-126-work-command", "main", "drifted999"),
+			prCall:                                []byte(`[]`),
+			"git branch --show-current":           []byte("issue-126-work-command\n"),
+			"git rev-parse --abbrev-ref --symbolic-full-name @{u}":                       []byte("origin/issue-126-work-command\n"),
+			"git rev-list --left-right --count HEAD...@{u}":                              []byte("0\t0\n"),
+			"git ls-remote --exit-code --heads origin refs/heads/issue-126-work-command": []byte("abc123\trefs/heads/issue-126-work-command"),
+			"git rev-parse @{u}": []byte("abc123\n"),
+			"git rev-parse --verify refs/heads/issue-126-work-command":                                                                 []byte("abc123\n"),
+			"gh pr create --repo StatPan/gira --title feat: Work command --body Closes #126 --base main --head issue-126-work-command": []byte("https://github.com/StatPan/gira/pull/200\n"),
+		},
+		queues: map[string][][]byte{
+			timelineCall: {workTimelineEmpty(), workTimelineEmpty(), workTimelinePR(200)},
+			prCall:       {[]byte(`[]`), []byte(`[]`), openPR},
+		},
+	}
+	_, err := OpenWorkPR(repo, 126, false, false, runner)
+	if err == nil || !strings.Contains(err.Error(), "does not match published branch") {
+		t.Fatalf("expected post-create provider head drift rejection, got %v", err)
+	}
+	for _, call := range runner.calls {
+		if strings.Contains(call, "/labels") {
+			t.Fatalf("provider head drift must prevent issue status mutation: %v", runner.calls)
+		}
 	}
 }

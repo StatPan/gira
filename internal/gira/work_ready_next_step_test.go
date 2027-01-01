@@ -112,8 +112,8 @@ func TestStartWorkStatuslessOpenIssueDryRunGuidesToApply(t *testing.T) {
 		"gh api repos/StatPan/gira/issues/33": issueJSON,
 		"git branch --show-current":           []byte("main\n"),
 	}, errs: map[string]error{
-		"git show-ref --verify --quiet refs/heads/issue-33-rag-docling": fmt.Errorf("exit status 1"),
-		"git ls-remote --exit-code --heads origin issue-33-rag-docling": fmt.Errorf("exit status 2"),
+		"git show-ref --verify --quiet refs/heads/issue-33-rag-docling":            fmt.Errorf("exit status 1"),
+		"git ls-remote --exit-code --heads origin refs/heads/issue-33-rag-docling": fmt.Errorf("exit status 2"),
 	}}
 
 	result, err := StartWorkWithOptions(repo, 33, WorkStartOptions{DryRun: true, Branch: "auto"}, runner)
@@ -136,9 +136,9 @@ func TestStartWorkStatuslessOpenIssueDryRunNextStepPreservesBranchAndBase(t *tes
 	repo := RepoRef{Owner: "StatPan", Name: "gira"}
 	issueJSON := []byte(`{"number":33,"title":"RAG Docling","state":"open","labels":[{"name":"type:task"}]}`)
 	runner := &workRunner{outputs: map[string][]byte{
-		"gh api repos/StatPan/gira/issues/33":              issueJSON,
-		"git branch --show-current":                        []byte("feature/current\n"),
-		"git ls-remote --exit-code --heads origin release": []byte("abc\trefs/heads/release\n"),
+		"gh api repos/StatPan/gira/issues/33":                         issueJSON,
+		"git branch --show-current":                                   []byte("feature/current\n"),
+		"git ls-remote --exit-code --heads origin refs/heads/release": []byte("abc\trefs/heads/release\n"),
 	}}
 
 	result, err := StartWorkWithOptions(repo, 33, WorkStartOptions{DryRun: true, Branch: "current", BaseOverride: "release"}, runner)
@@ -161,9 +161,9 @@ func TestStartWorkStatuslessEarlyErrorNextStepDoesNotSuggestAdopt(t *testing.T) 
 	repo := RepoRef{Owner: "StatPan", Name: "gira"}
 	issueJSON := []byte(`{"number":33,"title":"RAG Docling","state":"open","labels":[{"name":"type:task"}]}`)
 	runner := &workRunner{outputs: map[string][]byte{
-		"gh api repos/StatPan/gira/issues/33":              issueJSON,
-		"git branch --show-current":                        []byte("release\n"),
-		"git ls-remote --exit-code --heads origin release": []byte("abc\trefs/heads/release\n"),
+		"gh api repos/StatPan/gira/issues/33":                         issueJSON,
+		"git branch --show-current":                                   []byte("release\n"),
+		"git ls-remote --exit-code --heads origin refs/heads/release": []byte("abc\trefs/heads/release\n"),
 	}}
 
 	result, err := StartWorkWithOptions(repo, 33, WorkStartOptions{DryRun: true, Branch: "current", BaseOverride: "release"}, runner)

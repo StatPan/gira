@@ -59,15 +59,15 @@ branch_policy:
 	runner := &workRunner{outputs: map[string][]byte{
 		"gh api repos/StatPan/gira/issues/126":                     []byte(`{"number":126,"title":"Work command","state":"open","labels":[{"name":"status:in-progress"}]}`),
 		"gh api repos/StatPan/gira/issues/126/timeline --paginate": workTimelineEmpty(),
-		"gh api repos/StatPan/gira/pulls/201":                      workRESTPullFixture(201, "open", false, "issue-126-work-command", "dev"),
+		"gh api repos/StatPan/gira/pulls/201":                      workRESTPullFixtureWithHeadSHA(201, "open", false, "issue-126-work-command", "dev", "abc123"),
 		"gh pr list --repo StatPan/gira --state all --search repo:StatPan/gira is:pr 126 --json number,title,body,state,url,author,reviewDecision,isDraft,mergeStateStatus,statusCheckRollup,headRefName,baseRefName,headRefOid,baseRefOid --limit 20": []byte(`[]`),
-		"git ls-remote --exit-code --heads origin dev":                    []byte("abc\trefs/heads/dev"),
-		"git branch --show-current":                                       []byte("issue-126-work-command\n"),
-		"git rev-parse --abbrev-ref --symbolic-full-name @{u}":            []byte("origin/issue-126-work-command\n"),
-		"git rev-list --left-right --count HEAD...@{u}":                   []byte("0\t0\n"),
-		"git ls-remote --exit-code --heads origin issue-126-work-command": []byte("abc123\trefs/heads/issue-126-work-command"),
-		"git rev-parse @{u}":                                              []byte("abc123\n"),
-		"git rev-parse --verify refs/heads/issue-126-work-command":        []byte("abc123\n"),
+		"git ls-remote --exit-code --heads origin refs/heads/dev":                    []byte("abc\trefs/heads/dev"),
+		"git branch --show-current":                                                  []byte("issue-126-work-command\n"),
+		"git rev-parse --abbrev-ref --symbolic-full-name @{u}":                       []byte("origin/issue-126-work-command\n"),
+		"git rev-list --left-right --count HEAD...@{u}":                              []byte("0\t0\n"),
+		"git ls-remote --exit-code --heads origin refs/heads/issue-126-work-command": []byte("abc123\trefs/heads/issue-126-work-command"),
+		"git rev-parse @{u}":                                                         []byte("abc123\n"),
+		"git rev-parse --verify refs/heads/issue-126-work-command":                   []byte("abc123\n"),
 		"gh pr create --repo StatPan/gira --title feat: Work command --body Closes #126 --base dev --head issue-126-work-command": []byte("https://github.com/StatPan/gira/pull/201\n"),
 		"gh api repos/StatPan/gira/issues/126/labels/status:in-progress -X DELETE":                                                nil,
 		"gh api repos/StatPan/gira/issues/126/labels -X POST -f labels[]=status:in-review":                                        nil,
@@ -147,7 +147,7 @@ func TestOpenWorkPRFailsBeforeMutationWhenRecordedBaseIsMissing(t *testing.T) {
 			"gh pr list --repo StatPan/gira --state all --search repo:StatPan/gira is:pr 126 --json number,title,body,state,url,author,reviewDecision,isDraft,mergeStateStatus,statusCheckRollup,headRefName,baseRefName,headRefOid,baseRefOid --limit 20": []byte(`[]`),
 		},
 		errs: map[string]error{
-			"git ls-remote --exit-code --heads origin dev": errors.New("exit status 2"),
+			"git ls-remote --exit-code --heads origin refs/heads/dev": errors.New("exit status 2"),
 		},
 	}
 

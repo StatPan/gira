@@ -140,7 +140,7 @@ func BuildWorkspaceInitReport(input WorkspaceInitInput) (WorkspaceInitReport, er
 		if scope == "global" {
 			content = renderWorkspaceGlobalConfig(name, owner, inbox.FullName(), normalizedRepos, project)
 		} else {
-			checkoutRepo, err := workspaceInitCheckoutRepo(input.ConfigRoot, input.Path, inbox.FullName(), normalizedRepos)
+			checkoutRepo, err := workspaceInitCheckoutRepo(input.ConfigRoot, input.Path, inbox.FullName(), normalizedRepos, configPath)
 			if err != nil {
 				return WorkspaceInitReport{}, err
 			}
@@ -262,10 +262,19 @@ func normalizeWorkspaceInitScope(value string) (string, error) {
 	}
 }
 
-func workspaceInitCheckoutRepo(configRoot string, path string, inboxRepo string, repos []string) (string, error) {
+func workspaceInitCheckoutRepo(configRoot string, path string, inboxRepo string, repos []string, excludeConfigPaths ...string) (string, error) {
 	probe, err := nearestExistingCheckoutPath(path)
 	if err != nil {
 		return "", err
+	}
+	excluded := map[string]struct{}{}
+	for _, excludePath := range excludeConfigPaths {
+		if strings.TrimSpace(excludePath) == "" {
+			continue
+		}
+		if abs, err := filepath.Abs(excludePath); err == nil {
+			excluded[filepath.Clean(abs)] = struct{}{}
+		}
 	}
 	matched := map[string]RepoRef{}
 	record := func(repo RepoRef) {
@@ -299,6 +308,13 @@ func workspaceInitCheckoutRepo(configRoot string, path string, inboxRepo string,
 	}
 	for _, base := range bases {
 		for _, configPath := range []string{filepath.Join(base, ".gira", "config.toml"), filepath.Join(base, ".gira", "config.yaml")} {
+			if len(excluded) > 0 {
+				if abs, err := filepath.Abs(configPath); err == nil {
+					if _, skip := excluded[filepath.Clean(abs)]; skip {
+						continue
+					}
+				}
+			}
 			repo, ok, err := repoContextFromConfig(configPath)
 			if err != nil {
 				return "", fmt.Errorf("workspace init could not read existing checkout repository: %w", err)

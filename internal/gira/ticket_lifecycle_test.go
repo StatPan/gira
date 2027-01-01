@@ -17,11 +17,11 @@ func TestRecordedLifecycleStartModeControlsRetries(t *testing.T) {
 		BaseBranch: "main", BaseSource: "recorded_ticket_base", BranchPolicyMode: BranchPolicyModeGitHubFlow,
 		StartMode: BranchStartModeExplicit, WorkBranch: "team/work", WorkBranchSource: "current",
 	})}
-	start, err := resolveTicketStartBase(RepoRef{Owner: "StatPan", Name: "gira"}, issue, "", nil)
+	start, err := resolveTicketStartBase(RepoRef{Owner: "StatPan", Name: "gira"}, issue, "", &workRunner{})
 	if err != nil || start.StartMode != BranchStartModeExplicit {
 		t.Fatalf("recorded start mode lost on ticket start retry: %+v err=%v", start, err)
 	}
-	pr, err := resolveTicketPRBase(RepoRef{Owner: "StatPan", Name: "gira"}, issue, nil)
+	pr, err := resolveTicketPRBase(RepoRef{Owner: "StatPan", Name: "gira"}, issue, &workRunner{})
 	if err != nil || pr.StartMode != BranchStartModeExplicit {
 		t.Fatalf("recorded start mode lost on PR resolution: %+v err=%v", pr, err)
 	}

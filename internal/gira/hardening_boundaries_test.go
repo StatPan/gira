@@ -1,0 +1,174 @@
+package gira
+
+import (
+	"errors"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"testing"
+)
+
+func TestRecordedTicketBaseRejectsBranchesOutsideRepositoryPolicy(t *testing.T) {
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	t.Chdir(t.TempDir())
+	repo := ParseRepoRefMust("StatPan/gira")
+	states := []TicketLifecycleState{
+		{
+			BaseBranch:       "release/2.0",
+			BaseSource:       "branch_policy.release",
+			BranchPolicyMode: BranchPolicyModeReleaseTrain,
+			Target:           "release",
+		},
+		{
+			BaseBranch:       "release/2.0",
+			BaseSource:       "explicit --base",
+			BranchPolicyMode: BranchPolicyModeReleaseTrain,
+			Target:           "override",
+		},
+	}
+	for _, state := range states {
+		issue := devStartIssue{Number: 126, Title: "Work command", Body: RenderTicketLifecycleBlock(state)}
+		if _, err := resolveTicketStartBase(repo, issue, "", &workRunner{}); err == nil || !strings.Contains(err.Error(), "not allowed by repository branch policy") {
+			t.Fatalf("start accepted recorded base outside policy for state %+v: err=%v", state, err)
+		}
+		if _, err := resolveTicketPRBase(repo, issue, &workRunner{}); err == nil || !strings.Contains(err.Error(), "not allowed by repository branch policy") {
+			t.Fatalf("PR resolution accepted recorded base outside policy for state %+v: err=%v", state, err)
+		}
+	}
+}
+
+func TestRecordedTicketBaseRejectsPolicyTargetMismatch(t *testing.T) {
+	root := t.TempDir()
+	writeTestFile(t, filepath.Join(root, ".gira", "config.yaml"), "repo: StatPan/gira\nbranch_policy:\n  mode: git-flow\n  default_target: dev\n  targets:\n    dev: develop\n    production: main\nprofiles:\n  default:\n    labels: []\n")
+	t.Chdir(root)
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	repo := ParseRepoRefMust("StatPan/gira")
+	issue := devStartIssue{Number: 126, Title: "Work command", Body: RenderTicketLifecycleBlock(TicketLifecycleState{
+		BaseBranch: "main", BaseSource: "branch_policy.production", BranchPolicyMode: BranchPolicyModeGitFlow, Target: "dev",
+	})}
+	for name, resolve := range map[string]func() error{
+		"start": func() error {
+			_, err := resolveTicketStartBase(repo, issue, "", &workRunner{})
+			return err
+		},
+		"pr": func() error {
+			_, err := resolveTicketPRBase(repo, issue, &workRunner{})
+			return err
+		},
+	} {
+		if err := resolve(); err == nil || !strings.Contains(err.Error(), `does not match branch policy target "dev"`) {
+			t.Fatalf("%s accepted recorded base with a mismatched target: err=%v", name, err)
+		}
+	}
+}
+
+func TestRecordedTicketBaseAcceptsPolicyTargetsAndPatterns(t *testing.T) {
+	root := t.TempDir()
+	writeTestFile(t, filepath.Join(root, ".gira", "config.yaml"), "repo: StatPan/gira\nbranch_policy:\n  mode: git-flow\n  default_target: dev\n  release_branch_pattern: release/*\n  targets:\n    dev: develop\n    production: main\nprofiles:\n  default:\n    labels: []\n")
+	t.Chdir(root)
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	repo := ParseRepoRefMust("StatPan/gira")
+	for _, state := range []TicketLifecycleState{
+		{BaseBranch: "develop", BaseSource: "branch_policy.dev", BranchPolicyMode: BranchPolicyModeGitFlow, Target: "dev"},
+		{BaseBranch: "release/2.0", BaseSource: "branch_policy.release", BranchPolicyMode: BranchPolicyModeGitFlow, Target: "release"},
+	} {
+		issue := devStartIssue{Number: 126, Title: "Work command", Body: RenderTicketLifecycleBlock(state)}
+		start, err := resolveTicketStartBase(repo, issue, "", &workRunner{})
+		if err != nil || start.BaseBranch != state.BaseBranch {
+			t.Fatalf("start rejected policy-allowed base %q: result=%+v err=%v", state.BaseBranch, start, err)
+		}
+		pr, err := resolveTicketPRBase(repo, issue, &workRunner{})
+		if err != nil || pr.BaseBranch != state.BaseBranch {
+			t.Fatalf("PR resolution rejected policy-allowed base %q: result=%+v err=%v", state.BaseBranch, pr, err)
+		}
+	}
+}
+
+func TestOpenWorkPRRejectsRecordedBaseOutsidePolicyBeforeMutation(t *testing.T) {
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	t.Chdir(t.TempDir())
+	repo := ParseRepoRefMust("StatPan/gira")
+	body := RenderTicketLifecycleBlock(TicketLifecycleState{
+		BaseBranch: "release/2.0", BaseSource: "explicit --base", BranchPolicyMode: BranchPolicyModeReleaseTrain, Target: "override",
+	})
+	runner := &workRunner{outputs: map[string][]byte{
+		"gh api repos/StatPan/gira/issues/126": []byte(`{"number":126,"title":"Work command","state":"open","body":` + strconv.Quote(body) + `,"labels":[{"name":"status:in-progress"}]}`),
+	}}
+	_, err := OpenWorkPR(repo, 126, false, false, runner)
+	if err == nil || !strings.Contains(err.Error(), "not allowed by repository branch policy") {
+		t.Fatalf("expected recorded base policy rejection, got %v", err)
+	}
+	for _, call := range runner.calls {
+		if strings.HasPrefix(call, "git push ") || strings.HasPrefix(call, "gh pr create ") || strings.Contains(call, "/labels") {
+			t.Fatalf("disallowed recorded base must fail before mutation: %v", runner.calls)
+		}
+	}
+}
+
+func TestPrepareWorkPRBranchPushRejectsOriginMismatchOrNonGitHubURL(t *testing.T) {
+	repo := ParseRepoRefMust("StatPan/gira")
+	for _, origin := range []string{
+		"git@github.com:Other/repo.git\n",
+		"https://github.com/Other/repo.git\n",
+		"file:///tmp/local-hook-repo.git\n",
+		"/tmp/local-hook-repo.git\n",
+	} {
+		runner := &workRunner{outputs: map[string][]byte{
+			"git branch --show-current": []byte("issue-126-work-command\n"),
+			"git remote get-url origin": []byte(origin),
+		}}
+		_, err := prepareWorkPRBranchPush(repo, devStartIssue{Number: 126, Title: "Work command"}, 126, "main", false, runner)
+		if err == nil {
+			t.Fatalf("origin %q was accepted for target %s", origin, repo.FullName())
+		}
+		for _, call := range runner.calls {
+			if strings.HasPrefix(call, "git push ") {
+				t.Fatalf("origin %q reached git push: %v", origin, runner.calls)
+			}
+		}
+	}
+}
+
+func TestPrepareWorkPRBranchPushVerifiesMatchingOriginBeforePush(t *testing.T) {
+	repo := ParseRepoRefMust("StatPan/gira")
+	runner := &workRunner{
+		outputs: map[string][]byte{
+			"git branch --show-current":                 []byte("issue-126-work-command\n"),
+			"git remote get-url origin":                 []byte("https://github.com/StatPan/gira.git\n"),
+			"git push -u origin issue-126-work-command": nil,
+		},
+		errs: map[string]error{
+			"git rev-parse --abbrev-ref --symbolic-full-name @{u}": errors.New("fatal: no upstream configured"),
+		},
+	}
+	push, err := prepareWorkPRBranchPush(repo, devStartIssue{Number: 126, Title: "Work command"}, 126, "main", false, runner)
+	if err != nil || push.Status != "applied" {
+		t.Fatalf("matching origin should allow push: push=%+v err=%v", push, err)
+	}
+	originIndex := callIndex(runner.calls, "git remote get-url origin")
+	pushIndex := callIndex(runner.calls, "git push -u origin issue-126-work-command")
+	if originIndex < 0 || pushIndex < 0 || originIndex > pushIndex {
+		t.Fatalf("origin must be verified before push, calls=%v", runner.calls)
+	}
+}
+
+func TestOpenWorkPRApplyRejectsOriginMismatchBeforeRemoteOrPush(t *testing.T) {
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	t.Chdir(t.TempDir())
+	repo := ParseRepoRefMust("StatPan/gira")
+	runner := &workRunner{outputs: map[string][]byte{
+		"gh api repos/StatPan/gira/issues/126": []byte(`{"number":126,"title":"Work command","state":"open","labels":[{"name":"status:in-progress"}]}`),
+		"gh pr list --repo StatPan/gira --state all --search repo:StatPan/gira is:pr 126 --json number,title,body,state,url,author,reviewDecision,isDraft,mergeStateStatus,statusCheckRollup,headRefName,baseRefName,headRefOid,baseRefOid --limit 20": []byte(`[]`),
+		"git branch --show-current": []byte("issue-126-work-command\n"),
+		"git remote get-url origin": []byte("git@github.com:Other/repo.git\n"),
+	}}
+	_, err := OpenWorkPR(repo, 126, false, false, runner)
+	if err == nil || !strings.Contains(err.Error(), "cannot push ticket branch") {
+		t.Fatalf("expected origin mismatch rejection, got %v", err)
+	}
+	for _, call := range runner.calls {
+		if strings.HasPrefix(call, "git ls-remote ") || strings.HasPrefix(call, "git push ") || strings.HasPrefix(call, "gh pr create ") || strings.Contains(call, "/labels") {
+			t.Fatalf("origin mismatch must fail before remote access or mutation: %v", runner.calls)
+		}
+	}
+}

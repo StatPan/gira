@@ -2,6 +2,7 @@ package gira
 
 import (
 	"fmt"
+	"path"
 	"sort"
 	"strings"
 )
@@ -261,6 +262,33 @@ func validateResolvedBranchPolicy(policy ResolvedBranchPolicy) error {
 		return fmt.Errorf("branch_policy default_target %q must resolve to a base branch", policy.DefaultTarget)
 	}
 	return nil
+}
+
+func branchPolicyAllowsBase(policy ResolvedBranchPolicy, branch string) bool {
+	branch = strings.TrimSpace(branch)
+	if branch == "" {
+		return false
+	}
+	for _, candidate := range policy.Targets {
+		if strings.TrimSpace(candidate) == branch {
+			return true
+		}
+	}
+	for _, candidate := range []string{policy.DefaultBase, policy.DevelopmentBase, policy.ProductionBase} {
+		if strings.TrimSpace(candidate) == branch {
+			return true
+		}
+	}
+	for _, pattern := range []string{policy.ReleaseBranchPattern, policy.HotfixBranchPattern} {
+		pattern = strings.TrimSpace(pattern)
+		if pattern == "" {
+			continue
+		}
+		if matched, err := path.Match(pattern, branch); err == nil && matched {
+			return true
+		}
+	}
+	return false
 }
 
 func validateBranchPolicyConfig(source string, field string, config *BranchPolicyConfig) error {

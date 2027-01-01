@@ -221,7 +221,15 @@ func ResolveWorkspaceConfig(path string) (WorkspaceConfigResolved, error) {
 	} else if ok {
 		return resolved, nil
 	}
-	return resolveWorkspaceConfigFile(DefaultInitConfigPath("."), "repo_local_contract")
+	localPath := DefaultInitConfigPath(".")
+	resolved, err := resolveWorkspaceConfigFile(localPath, "repo_local_contract")
+	if err != nil {
+		return WorkspaceConfigResolved{}, err
+	}
+	if err := validateRepoLocalConfigRepo(localPath); err != nil {
+		return WorkspaceConfigResolved{}, err
+	}
+	return resolved, nil
 }
 
 func ResolveProjectsSyncWorkspaceConfig(path string) (WorkspaceConfigResolved, error) {
@@ -238,6 +246,9 @@ func ResolveProjectsSyncWorkspaceConfig(path string) (WorkspaceConfigResolved, e
 	if _, err := os.Stat(localPath); err == nil {
 		resolved, err := resolveWorkspaceConfigFile(localPath, "repo_local_contract")
 		if err == nil {
+			if err := validateRepoLocalConfigRepo(localPath); err != nil {
+				return WorkspaceConfigResolved{}, err
+			}
 			return resolved, nil
 		}
 		localErr = err
@@ -258,6 +269,9 @@ func ResolveProjectsSyncWorkspaceConfig(path string) (WorkspaceConfigResolved, e
 		resolved, err := resolveGlobalWorkspaceConfig(root, cfg.DefaultWorkspace)
 		if err != nil {
 			return resolved, err
+		}
+		if err := verifyGlobalWorkspaceMatchesCheckout(resolved, root); err != nil {
+			return WorkspaceConfigResolved{}, err
 		}
 		resolved.Warnings = append(warnings, fmt.Sprintf("using global default workspace %q", cfg.DefaultWorkspace))
 		return resolved, nil
@@ -336,22 +350,55 @@ func resolveWorkspaceConfigFromGlobalRegistry(configRoot string) (WorkspaceConfi
 		resolved, err := resolveGlobalWorkspaceConfig(root, ctx.GlobalRepo.Workspace.Name)
 		return resolved, err == nil, err
 	}
-	repo, hasRepo, err := repoContextFromConfig(DefaultInitConfigPath("."))
+	repo, hasRepo, err := checkoutRepoForWorkspaceSelector(root)
 	if err != nil {
 		return WorkspaceConfigResolved{}, false, err
-	}
-	if !hasRepo {
-		if repoFromPath, ok, err := repoContextFromGlobalPath(root, "."); err != nil {
-			return WorkspaceConfigResolved{}, false, err
-		} else if ok {
-			repo = repoFromPath.Repo
-			hasRepo = true
-		}
 	}
 	if !hasRepo {
 		return WorkspaceConfigResolved{}, false, nil
 	}
 	return resolveGlobalWorkspaceContainingRepo(root, repo)
+}
+
+func checkoutRepoForWorkspaceSelector(configRoot string) (RepoRef, bool, error) {
+	configured, hasConfig, err := repoContextFromConfig(DefaultInitConfigPath("."))
+	if err != nil {
+		return RepoRef{}, false, err
+	}
+	origin, hasOrigin, err := repoContextFromGitOrigin(".", ExecCommandRunner{})
+	if err != nil {
+		return RepoRef{}, false, err
+	}
+	if hasOrigin {
+		if hasConfig && !sameRepoRef(configured, origin) {
+			return RepoRef{}, false, fmt.Errorf("repo-local config %s declares repo %s but checkout origin is %s", DefaultInitConfigPath("."), configured.FullName(), origin.FullName())
+		}
+		return origin, true, nil
+	}
+	if hasConfig {
+		return configured, true, nil
+	}
+	if ctx, ok, err := repoContextFromGlobalPath(configRoot, "."); err != nil {
+		return RepoRef{}, false, err
+	} else if ok {
+		return ctx.Repo, true, nil
+	}
+	return RepoRef{}, false, nil
+}
+
+func validateRepoLocalConfigRepo(path string) error {
+	configured, hasConfig, err := repoContextFromConfig(path)
+	if err != nil || !hasConfig {
+		return err
+	}
+	origin, hasOrigin, err := repoContextFromGitOrigin(".", ExecCommandRunner{})
+	if err != nil {
+		return err
+	}
+	if hasOrigin && !sameRepoRef(configured, origin) {
+		return fmt.Errorf("repo-local config %s declares repo %s but checkout origin is %s", path, configured.FullName(), origin.FullName())
+	}
+	return nil
 }
 
 func resolveProjectsSyncWorkspaceFromRepoRegistry(configRoot string) (WorkspaceConfigResolved, bool, error) {
@@ -365,15 +412,9 @@ func resolveProjectsSyncWorkspaceFromRepoRegistry(configRoot string) (WorkspaceC
 		resolved.Source = "global_repo_registry"
 		return resolved, true, nil
 	}
-	repo, hasRepo, err := repoContextFromConfig(DefaultInitConfigPath("."))
+	repo, hasRepo, err := checkoutRepoForWorkspaceSelector(configRoot)
 	if err != nil {
 		return WorkspaceConfigResolved{}, false, err
-	}
-	if !hasRepo {
-		repo, hasRepo, err = repoContextFromGitOrigin(".", ExecCommandRunner{})
-		if err != nil {
-			return WorkspaceConfigResolved{}, false, err
-		}
 	}
 	if !hasRepo {
 		return WorkspaceConfigResolved{}, false, nil

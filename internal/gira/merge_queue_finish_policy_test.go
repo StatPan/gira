@@ -605,6 +605,93 @@ func TestMergeQueueRecordedReceiptStillBlocksFailingCheckRun(t *testing.T) {
 	}
 }
 
+func TestMergeQueueRecordedReceiptStillBlocksPendingCheckRun(t *testing.T) {
+	t.Chdir(t.TempDir())
+	const (
+		prNumber = 113
+		headSHA  = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+		baseSHA  = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+	)
+	now := time.Date(2026, 5, 1, 0, 0, 0, 0, time.UTC)
+	status := DevPRStatusResult{
+		PRNumber:       prNumber,
+		HeadSHA:        headSHA,
+		BaseSHA:        baseSHA,
+		ReviewDecision: "REVIEW_REQUIRED",
+		Binding:        DevPRBinding{Trusted: true, BaseRef: "main"},
+	}
+	receipt := qaIndependentReceipt(status, "qa-recorder")
+	reviews := []finishReview{qaReceiptReview(t, 709, "qa-recorder", receipt)}
+	runner := recordedOnlyMergeQueueRunner(t, prNumber, headSHA, baseSHA, reviews)
+	client := recordedOnlyMergeQueueClient(t, runner, prNumber, headSHA)
+	client.prs[0].ReviewDecision = "REVIEW_REQUIRED"
+	client.prs[0].CheckStatus = "pending"
+
+	report, err := BuildMergeQueue(client, now, true)
+	if err != nil {
+		t.Fatalf("BuildMergeQueue err=%v", err)
+	}
+	if len(client.merged) != 0 || len(report.Merged) != 0 || len(report.Blocked) != 1 || !contains(report.Blocked[0].Blockers, BlockerChecksPending) {
+		t.Fatalf("pending Actions check must block even with a valid receipt: report=%+v merged=%v", report, client.merged)
+	}
+	for _, call := range runner.calls {
+		if strings.HasPrefix(call, "gh pr merge ") {
+			t.Fatalf("pending-check PR must not be merged: %v", runner.calls)
+		}
+	}
+}
+
+func TestMergeQueueBlocksSameHeadRerunPendingCheckFromFreshEvaluation(t *testing.T) {
+	t.Chdir(t.TempDir())
+	const (
+		prNumber = 124
+		headSHA  = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+		baseSHA  = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+	)
+	now := time.Date(2026, 5, 1, 0, 0, 0, 0, time.UTC)
+	status := DevPRStatusResult{
+		PRNumber:       prNumber,
+		HeadSHA:        headSHA,
+		BaseSHA:        baseSHA,
+		ReviewDecision: "REVIEW_REQUIRED",
+		Binding:        DevPRBinding{Trusted: true, BaseRef: "main"},
+	}
+	receipt := qaIndependentReceipt(status, "qa-recorder")
+	reviews := []finishReview{qaReceiptReview(t, 710, "qa-recorder", receipt)}
+	runner := recordedOnlyMergeQueueRunner(t, prNumber, headSHA, baseSHA, reviews)
+	prView := mustJSON(t, map[string]any{
+		"number":         prNumber,
+		"state":          "OPEN",
+		"isDraft":        false,
+		"reviewDecision": "APPROVED",
+		"headRefOid":     headSHA,
+		"baseRefOid":     baseSHA,
+		"baseRefName":    "main",
+		"url":            "https://github.com/StatPan/gira/pull/124",
+		"author":         map[string]string{"login": "pr-author-fixture"},
+		"statusCheckRollup": []map[string]any{
+			{"__typename": "CheckRun", "status": "IN_PROGRESS", "conclusion": ""},
+		},
+	})
+	runner.outputs[fmt.Sprintf("gh pr view %d --repo StatPan/gira --json number,state,isDraft,reviewDecision,headRefOid,headRefName,isCrossRepository,baseRefOid,baseRefName,url,author,statusCheckRollup", prNumber)] = prView
+	client := recordedOnlyMergeQueueClient(t, runner, prNumber, headSHA)
+	client.prs[0].ReviewDecision = "REVIEW_REQUIRED"
+	client.prs[0].CheckStatus = "passing"
+
+	report, err := BuildMergeQueue(client, now, true)
+	if err != nil {
+		t.Fatalf("BuildMergeQueue err=%v", err)
+	}
+	if len(client.merged) != 0 || len(report.Merged) != 0 || len(report.Blocked) != 1 || !contains(report.Blocked[0].Blockers, BlockerChecksPending) {
+		t.Fatalf("same-head rerun pending checks must block dispatch: report=%+v merged=%v", report, client.merged)
+	}
+	for _, call := range runner.calls {
+		if strings.HasPrefix(call, "gh pr merge ") {
+			t.Fatalf("pending rerun must not issue merge: %v", runner.calls)
+		}
+	}
+}
+
 func TestMergeQueueKeepsReviewLabelBlockerBehavior(t *testing.T) {
 	t.Chdir(t.TempDir())
 	repo, _ := ParseRepoRef("StatPan/gira")

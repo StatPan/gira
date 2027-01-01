@@ -293,7 +293,7 @@ func TestPrepareWorkPRBranchPushRejectsResolvedNonMainBase(t *testing.T) {
 	runner := &workRunner{outputs: map[string][]byte{
 		"git branch --show-current": []byte("develop\n"),
 	}}
-	_, err := prepareWorkPRBranchPush(devStartIssue{Number: 126, Title: "Work command"}, 126, "develop", true, runner)
+	_, err := prepareWorkPRBranchPush(RepoRef{Owner: "StatPan", Name: "gira"}, devStartIssue{Number: 126, Title: "Work command"}, 126, "develop", true, runner)
 	if err == nil || !strings.Contains(err.Error(), "resolved base branch develop") {
 		t.Fatalf("expected resolved base branch guard, got %v", err)
 	}
@@ -1036,6 +1036,9 @@ func TestOpenWorkPRApplyNonDraftMovesInReview(t *testing.T) {
 }
 
 func TestOpenWorkPRApplyUsesRecordedLifecycleBase(t *testing.T) {
+	root := t.TempDir()
+	writeTestFile(t, filepath.Join(root, ".gira", "config.yaml"), "repo: StatPan/gira\nbranch_policy:\n  mode: release-train\n  release_branch_pattern: release/*\nprofiles:\n  default:\n    labels: []\n")
+	t.Chdir(root)
 	repo := RepoRef{Owner: "StatPan", Name: "gira"}
 	body := RenderTicketLifecycleBlock(TicketLifecycleState{BaseBranch: "release/2.0", BaseSource: "branch_policy.release", BranchPolicyMode: BranchPolicyModeReleaseTrain, Target: "release"})
 	runner := &workRunner{outputs: map[string][]byte{

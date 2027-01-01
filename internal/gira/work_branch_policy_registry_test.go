@@ -127,6 +127,9 @@ profiles:
 }
 
 func TestOpenWorkPRFailsBeforeMutationWhenRecordedBaseIsMissing(t *testing.T) {
+	root := t.TempDir()
+	writeTestFile(t, filepath.Join(root, ".gira", "config.yaml"), "repo: StatPan/gira\nbranch_policy:\n  mode: git-flow\n  default_target: dev\n  targets:\n    dev: dev\n    production: main\nprofiles:\n  default:\n    labels: []\n")
+	t.Chdir(root)
 	repo := ParseRepoRefMust("StatPan/gira")
 	body := RenderTicketLifecycleBlock(TicketLifecycleState{BaseBranch: "dev", BaseSource: "branch_policy.global_repo_registry.dev"})
 	runner := &workRunner{

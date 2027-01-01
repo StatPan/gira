@@ -13,6 +13,7 @@ import (
 const (
 	BlockerMissingApproval   = "missing_approval"
 	BlockerFailingChecks     = "failing_checks"
+	BlockerChecksPending     = "checks_pending"
 	BlockerUnresolvedBlocker = "unresolved_blockers"
 	BlockerPolicyViolation   = "policy_violation"
 
@@ -374,17 +375,33 @@ func BuildMergeQueue(client ReviewGateClient, now time.Time, apply bool) (MergeQ
 				blocked = append(blocked, item)
 				continue
 			}
-			if decision.CheckStatus == "failing" && !contains(item.Blockers, BlockerFailingChecks) {
-				// A same-head rerun can fail after the queue listing was read.
-				// Keep the existing blocker when present and add the fresh one.
-				item.Blockers = append(item.Blockers, BlockerFailingChecks)
-				item.Findings = append(item.Findings, ReviewGateFinding{
-					FindingClass: ReviewFindingClassProvider,
-					Code:         BlockerFailingChecks,
-					Enforced:     false,
-					Message:      "pull request checks are failing",
-					Target:       fmt.Sprintf("pr#%d", item.PR.Number),
-				})
+			switch decision.CheckStatus {
+			case "failing":
+				if !contains(item.Blockers, BlockerFailingChecks) {
+					// A same-head rerun can fail after the queue listing was read.
+					// Keep the existing blocker when present and add the fresh one.
+					item.Blockers = append(item.Blockers, BlockerFailingChecks)
+					item.Findings = append(item.Findings, ReviewGateFinding{
+						FindingClass: ReviewFindingClassProvider,
+						Code:         BlockerFailingChecks,
+						Enforced:     false,
+						Message:      "pull request checks are failing",
+						Target:       fmt.Sprintf("pr#%d", item.PR.Number),
+					})
+				}
+			case "pending":
+				if !contains(item.Blockers, BlockerChecksPending) {
+					// A same-head rerun can become pending again after the queue
+					// listing was read. Never dispatch while checks are unfinished.
+					item.Blockers = append(item.Blockers, BlockerChecksPending)
+					item.Findings = append(item.Findings, ReviewGateFinding{
+						FindingClass: ReviewFindingClassProvider,
+						Code:         BlockerChecksPending,
+						Enforced:     false,
+						Message:      "pull request checks are still pending",
+						Target:       fmt.Sprintf("pr#%d", item.PR.Number),
+					})
+				}
 			}
 			if canPinHead {
 				if !isFullCommitSHA(decision.HeadSHA) {
@@ -480,7 +497,7 @@ func BuildReleaseReadiness(client ReviewGateClient, now time.Time) (ReleaseReadi
 		findings = append(findings, managedPolicyFindingForTarget(policy, "must_fix_issue", "open issue has a must-fix label", fmt.Sprintf("issue#%d", issue)))
 	}
 	ready := len(blockingPRs) == 0 && (!policy.RequiresManagedDelivery() || (len(blockers) == 0 && len(mustFix) == 0))
-	return ReleaseReadinessReport{Repo: client.Repo().FullName(), Generated: now.UTC().Format(time.RFC3339), Policy: policy, Ready: ready, BlockingPRs: blockingPRs, OpenBlockers: blockers, OpenMustFix: mustFix, BlockerTaxonomy: []string{BlockerMissingApproval, BlockerFailingChecks, BlockerUnresolvedBlocker, BlockerPolicyViolation}, Findings: findings}, nil
+	return ReleaseReadinessReport{Repo: client.Repo().FullName(), Generated: now.UTC().Format(time.RFC3339), Policy: policy, Ready: ready, BlockingPRs: blockingPRs, OpenBlockers: blockers, OpenMustFix: mustFix, BlockerTaxonomy: []string{BlockerMissingApproval, BlockerFailingChecks, BlockerChecksPending, BlockerUnresolvedBlocker, BlockerPolicyViolation}, Findings: findings}, nil
 }
 
 func FormatReviewQueueText(report ReviewQueueReport) string {
@@ -544,9 +561,13 @@ func classifyPRBlockersWithPolicy(pr ReviewPR, policy ResolvedOperationPolicy) (
 			blockers = append(blockers, BlockerMissingApproval)
 		}
 	}
-	if pr.CheckStatus == "failing" {
+	switch strings.ToLower(strings.TrimSpace(pr.CheckStatus)) {
+	case "failing":
 		blockers = append(blockers, BlockerFailingChecks)
 		findings = append(findings, ReviewGateFinding{FindingClass: ReviewFindingClassProvider, Code: BlockerFailingChecks, Enforced: false, Message: "pull request checks are failing", Target: fmt.Sprintf("pr#%d", pr.Number)})
+	case "pending":
+		blockers = append(blockers, BlockerChecksPending)
+		findings = append(findings, ReviewGateFinding{FindingClass: ReviewFindingClassProvider, Code: BlockerChecksPending, Enforced: false, Message: "pull request checks are still pending", Target: fmt.Sprintf("pr#%d", pr.Number)})
 	}
 	if len(ExtractClosureIssueNumbers(pr.Body)) == 0 && !hasSubstring(pr.Labels, "docs") && !hasSubstring(pr.Labels, "chore") {
 		finding := managedPolicyFinding(policy, BlockerPolicyViolation, "pull request has no Gira closure link", pr.Number)

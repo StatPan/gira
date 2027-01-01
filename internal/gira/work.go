@@ -239,6 +239,9 @@ type ticketStartBaseResolution struct {
 }
 
 func resolveTicketStartBase(repo RepoRef, issue devStartIssue, explicitBase string, runner CommandRunner) (ticketStartBaseResolution, error) {
+	if runner == nil {
+		runner = ExecCommandRunner{}
+	}
 	if base := strings.TrimSpace(explicitBase); base != "" {
 		policy, err := resolveRepoBranchPolicy(repo, runner)
 		if err != nil {
@@ -255,15 +258,14 @@ func resolveTicketStartBase(repo RepoRef, issue devStartIssue, explicitBase stri
 	}
 	recorded := ParseTicketLifecycleState(issue.Body)
 	if strings.TrimSpace(recorded.BaseBranch) != "" {
-		source := strings.TrimSpace(recorded.BaseSource)
-		if source == "" {
-			source = "recorded_ticket_base"
+		policy, err := resolveRepoBranchPolicy(repo, runner)
+		if err != nil {
+			return ticketStartBaseResolution{}, err
 		}
-		startMode := strings.TrimSpace(recorded.StartMode)
-		if startMode == "" {
-			startMode = BranchStartModeLegacyCreate
+		if err := validateRecordedTicketBase(policy, recorded); err != nil {
+			return ticketStartBaseResolution{}, err
 		}
-		return ticketStartBaseResolution{BaseBranch: strings.TrimSpace(recorded.BaseBranch), BaseSource: source, PolicyMode: recorded.BranchPolicyMode, Target: recorded.Target, WorkBranch: strings.TrimSpace(recorded.WorkBranch), WorkBranchSource: strings.TrimSpace(recorded.WorkBranchSource), StartMode: startMode}, nil
+		return recordedTicketStartBase(recorded), nil
 	}
 	policy, err := resolveRepoBranchPolicy(repo, runner)
 	if err != nil {
@@ -285,17 +287,19 @@ func resolveTicketStartBase(repo RepoRef, issue devStartIssue, explicitBase stri
 }
 
 func resolveTicketPRBase(repo RepoRef, issue devStartIssue, runner CommandRunner) (ticketStartBaseResolution, error) {
+	if runner == nil {
+		runner = ExecCommandRunner{}
+	}
 	recorded := ParseTicketLifecycleState(issue.Body)
 	if strings.TrimSpace(recorded.BaseBranch) != "" {
-		source := strings.TrimSpace(recorded.BaseSource)
-		if source == "" {
-			source = "recorded_ticket_base"
+		policy, err := resolveRepoBranchPolicy(repo, runner)
+		if err != nil {
+			return ticketStartBaseResolution{}, err
 		}
-		startMode := strings.TrimSpace(recorded.StartMode)
-		if startMode == "" {
-			startMode = BranchStartModeLegacyCreate
+		if err := validateRecordedTicketBase(policy, recorded); err != nil {
+			return ticketStartBaseResolution{}, err
 		}
-		return ticketStartBaseResolution{BaseBranch: strings.TrimSpace(recorded.BaseBranch), BaseSource: source, PolicyMode: recorded.BranchPolicyMode, Target: recorded.Target, WorkBranch: strings.TrimSpace(recorded.WorkBranch), WorkBranchSource: strings.TrimSpace(recorded.WorkBranchSource), StartMode: startMode}, nil
+		return recordedTicketStartBase(recorded), nil
 	}
 	policy, err := resolveRepoBranchPolicy(repo, runner)
 	if err != nil {
@@ -307,6 +311,40 @@ func resolveTicketPRBase(repo RepoRef, issue devStartIssue, runner CommandRunner
 		base = strings.TrimSpace(policy.DefaultBase)
 	}
 	return ticketStartBaseResolution{BaseBranch: base, BaseSource: branchPolicyBaseSource(policy, target), PolicyMode: policy.Mode, Target: target, FeatureBranchPattern: configuredFeatureBranchPattern(policy), StartMode: policy.StartMode}, nil
+}
+
+func recordedTicketStartBase(recorded TicketLifecycleState) ticketStartBaseResolution {
+	source := strings.TrimSpace(recorded.BaseSource)
+	if source == "" {
+		source = "recorded_ticket_base"
+	}
+	startMode := strings.TrimSpace(recorded.StartMode)
+	if startMode == "" {
+		startMode = BranchStartModeLegacyCreate
+	}
+	return ticketStartBaseResolution{
+		BaseBranch:       strings.TrimSpace(recorded.BaseBranch),
+		BaseSource:       source,
+		PolicyMode:       recorded.BranchPolicyMode,
+		Target:           recorded.Target,
+		WorkBranch:       strings.TrimSpace(recorded.WorkBranch),
+		WorkBranchSource: strings.TrimSpace(recorded.WorkBranchSource),
+		StartMode:        startMode,
+	}
+}
+
+func validateRecordedTicketBase(policy ResolvedBranchPolicy, recorded TicketLifecycleState) error {
+	base := strings.TrimSpace(recorded.BaseBranch)
+	if !branchPolicyAllowsBase(policy, base) {
+		return fmt.Errorf("recorded base branch %q is not allowed by repository branch policy", base)
+	}
+	target := strings.TrimSpace(recorded.Target)
+	if target != "" {
+		if mapped, ok := policy.Targets[target]; ok && strings.TrimSpace(mapped) != "" && strings.TrimSpace(mapped) != base {
+			return fmt.Errorf("recorded base branch %q does not match branch policy target %q (%q)", base, target, strings.TrimSpace(mapped))
+		}
+	}
+	return nil
 }
 
 func branchPolicyBaseSource(policy ResolvedBranchPolicy, target string) string {
@@ -1111,6 +1149,9 @@ func OpenWorkPRWithOptions(repo RepoRef, issueNumber int, options WorkPROptions,
 		result.Blockers = appendUniqueStrings(result.Blockers, workPRTerminalBlocker(terminalErr))
 		return result, terminalErr
 	}
+	if err := validateWorkPRPushRemote(repo, runner); err != nil {
+		return result, err
+	}
 	if err := validateRemoteBranchExists("origin", base.BaseBranch, runner); err != nil {
 		return result, err
 	}
@@ -1121,7 +1162,7 @@ func OpenWorkPRWithOptions(repo RepoRef, issueNumber int, options WorkPROptions,
 		}
 	}
 	if dryRun {
-		push, err := prepareWorkPRBranchPush(issue, issueNumber, base.BaseBranch, dryRun, runner)
+		push, err := prepareWorkPRBranchPush(repo, issue, issueNumber, base.BaseBranch, dryRun, runner)
 		if err != nil {
 			return result, err
 		}
@@ -1137,7 +1178,7 @@ func OpenWorkPRWithOptions(repo RepoRef, issueNumber int, options WorkPROptions,
 		return result, nil
 	}
 
-	push, err := prepareWorkPRBranchPush(issue, issueNumber, base.BaseBranch, dryRun, runner)
+	push, err := prepareWorkPRBranchPush(repo, issue, issueNumber, base.BaseBranch, dryRun, runner)
 	if err != nil {
 		return result, err
 	}
@@ -1852,7 +1893,10 @@ type workPRBranchPush struct {
 	Warnings []string
 }
 
-func prepareWorkPRBranchPush(issue devStartIssue, issueNumber int, resolvedBase string, dryRun bool, runner CommandRunner) (workPRBranchPush, error) {
+func prepareWorkPRBranchPush(repo RepoRef, issue devStartIssue, issueNumber int, resolvedBase string, dryRun bool, runner CommandRunner) (workPRBranchPush, error) {
+	if err := validateWorkPRPushRemote(repo, runner); err != nil {
+		return workPRBranchPush{}, err
+	}
 	state := ParseTicketLifecycleState(issue.Body)
 	expectedBranch := strings.TrimSpace(state.WorkBranch)
 	if expectedBranch == "" {
@@ -1891,6 +1935,21 @@ func prepareWorkPRBranchPush(issue devStartIssue, issueNumber int, resolvedBase 
 		return workPRBranchPush{Branch: currentBranch, Remote: remote, Status: "failed", LocalGit: localGit, Warnings: warnings}, fmt.Errorf("push ticket branch before PR create failed; inspect local git output and credentials outside Gira logs")
 	}
 	return workPRBranchPush{Branch: currentBranch, Remote: remote, Status: "applied", LocalGit: localGit, Warnings: warnings}, nil
+}
+
+func validateWorkPRPushRemote(repo RepoRef, runner CommandRunner) error {
+	output, err := runner.Run("git", "remote", "get-url", "origin")
+	if err != nil {
+		return fmt.Errorf("verify local repository origin before pushing ticket branch: %w", err)
+	}
+	origin, err := ParseGitHubRemoteRepo(strings.TrimSpace(string(output)))
+	if err != nil {
+		return fmt.Errorf("verify local repository origin before pushing ticket branch: origin must be a GitHub repository URL")
+	}
+	if !sameRepoRef(origin, repo) {
+		return fmt.Errorf("cannot push ticket branch from local origin %q to target repo %q", origin.FullName(), repo.FullName())
+	}
+	return nil
 }
 
 func validateGitPushTarget(remote string, branch string) error {

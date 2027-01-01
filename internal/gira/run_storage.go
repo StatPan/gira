@@ -629,6 +629,9 @@ func OpenRunPromptFile(manifest RunManifest) (*os.File, error) {
 		}
 		return snapshotPromptBytes(data)
 	}
+	if manifest.launchAnchor != nil && manifest.launchAnchor.dir != nil {
+		return manifest.launchAnchor.dir.openRead("prompt.json")
+	}
 	return os.Open(manifest.PromptPath)
 }
 
@@ -673,6 +676,9 @@ func OpenRunEventLogFile(manifest RunManifest) (*os.File, error) {
 	if manifest.storage != nil {
 		return manifest.storage.dir.createExclusive("events.jsonl")
 	}
+	if manifest.launchAnchor != nil && manifest.launchAnchor.dir != nil {
+		return manifest.launchAnchor.dir.openAppend("events.jsonl")
+	}
 	return os.OpenFile(manifest.EventLogPath, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
 }
 
@@ -681,6 +687,9 @@ func OpenRunEventLogFile(manifest RunManifest) (*os.File, error) {
 func OpenRunStderrLogFile(manifest RunManifest) (*os.File, error) {
 	if manifest.storage != nil {
 		return manifest.storage.dir.createExclusive("stderr.log")
+	}
+	if manifest.launchAnchor != nil && manifest.launchAnchor.dir != nil {
+		return manifest.launchAnchor.dir.openAppend("stderr.log")
 	}
 	return os.OpenFile(manifest.StderrLogPath, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
 }

@@ -29,14 +29,14 @@ func captureProcessIdentity(pid int) string {
 	return fmt.Sprintf("linux:%s:%s", strings.TrimSpace(string(boot)), start)
 }
 
-func processRunning(pid int, identity string) bool {
+func probeProcess(pid int, identity string) processProbeState {
 	if pid <= 0 {
-		return false
+		return processProbeExited
 	}
 	state, start, err := readLinuxProcessStat(pid)
 	if err == nil {
 		if linuxProcessExited(state) {
-			return false
+			return processProbeExited
 		}
 		if identity != "" {
 			boot, bootErr := os.ReadFile(linuxBootIDPath)
@@ -44,21 +44,31 @@ func processRunning(pid int, identity string) bool {
 				return linuxKillProbe(pid)
 			}
 			current := fmt.Sprintf("linux:%s:%s", strings.TrimSpace(string(boot)), start)
-			return current == identity
+			if current == identity {
+				return processProbeRunning
+			}
+			return processProbeMismatch
 		}
 		return linuxKillProbe(pid)
 	}
 	if errors.Is(err, fs.ErrNotExist) {
 		if _, selfErr := os.Stat("/proc/self/stat"); selfErr == nil {
-			return false
+			return processProbeExited
 		}
 	}
 	return linuxKillProbe(pid)
 }
 
-func linuxKillProbe(pid int) bool {
+func linuxKillProbe(pid int) processProbeState {
 	err := syscall.Kill(pid, 0)
-	return err == nil || err == syscall.EPERM
+	switch {
+	case err == nil || err == syscall.EPERM:
+		return processProbeRunning
+	case errors.Is(err, syscall.ESRCH):
+		return processProbeExited
+	default:
+		return processProbeIndeterminate
+	}
 }
 
 func linuxProcessExited(state string) bool {

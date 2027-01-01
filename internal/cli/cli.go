@@ -4915,7 +4915,7 @@ func runRunStart(args []string, stdout io.Writer, stderr io.Writer) int {
 				return err
 			}
 			report.Exec = true
-			report.Manifest = started
+			report.Manifest = gira.DetachRunLaunchAnchor(started)
 			return nil
 		}
 		pid, err := startRunProcess(report.Manifest, publishStarted)
@@ -5247,6 +5247,12 @@ func startRunProcessImpl(manifest gira.RunManifest, publish runProcessPublisher)
 	if err := gira.VerifyRunStoragePath(manifest); err != nil {
 		return 0, err
 	}
+	binding, err := gira.BindRunExitWatcher(manifest)
+	if err != nil {
+		return 0, fmt.Errorf("bind run launch directory: %w", err)
+	}
+	defer func() { _ = binding.Close() }()
+	manifest = binding.BindManifest(manifest)
 	prompt, err := gira.OpenRunPromptFile(manifest)
 	if err != nil {
 		return 0, fmt.Errorf("open run prompt: %w", err)
@@ -5324,10 +5330,6 @@ func startRunProcessImpl(manifest gira.RunManifest, publish runProcessPublisher)
 		return 0, err
 	}
 	pid := cmd.Process.Pid
-	binding, bindingErr := gira.BindRunExitWatcher(manifest)
-	if bindingErr == nil {
-		defer func() { _ = binding.Close() }()
-	}
 	if err := publish(pid, manifest); err != nil {
 		killRunProcessTree(cmd)
 		_ = cmd.Wait()
@@ -5337,11 +5339,8 @@ func startRunProcessImpl(manifest gira.RunManifest, publish runProcessPublisher)
 		}
 		return 0, fmt.Errorf("publish running run manifest: %w", err)
 	}
-	if bindingErr == nil {
-		bindingErr = binding.VerifyPublished(manifest, pid)
-	}
-	if bindingErr != nil {
-		fmt.Fprintf(os.Stderr, "run start: start exit watcher: %v\n", bindingErr)
+	if err := binding.VerifyPublished(manifest, pid); err != nil {
+		fmt.Fprintf(os.Stderr, "run start: start exit watcher: %v\n", err)
 	} else if err := startRunExitWatcher(binding, manifest, pid); err != nil {
 		fmt.Fprintf(os.Stderr, "run start: start exit watcher: %v\n", err)
 	}
@@ -5379,7 +5378,7 @@ func startRunExitWatcherImpl(binding gira.RunExitWatcherBinding, manifest gira.R
 	if err := detachRunExitWatcher(watcher); err != nil {
 		return err
 	}
-	watcher.Dir = filepath.Dir(binding.ManifestPath)
+	watcher.Dir = os.TempDir()
 	if err := watcher.Start(); err != nil {
 		return err
 	}

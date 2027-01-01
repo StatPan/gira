@@ -15,6 +15,9 @@ func TestStartRunProcessUpdatesManifestAfterExitWithoutStatusCommand(t *testing.
 	if runtime.GOOS == "windows" {
 		t.Skip("test uses a shell fake codex executable")
 	}
+	if gira.RunProcessIdentity(os.Getpid()) == "" {
+		t.Skip("process identity capture is not available on this platform")
+	}
 	for _, tc := range []struct {
 		name        string
 		role        string

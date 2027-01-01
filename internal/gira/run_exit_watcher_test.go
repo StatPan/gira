@@ -363,17 +363,24 @@ func TestRunExitWatcherRetriesAfterTransientLivenessFailure(t *testing.T) {
 	if err := os.WriteFile(manifest.ManifestPath, append(encoded, '\n'), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	previous := runProcessRunning
-	t.Cleanup(func() { runProcessRunning = previous })
+	previous := runProcessProbe
+	t.Cleanup(func() { runProcessProbe = previous })
 	calls := 0
-	results := []bool{false, true, false, false}
-	runProcessRunning = func(pid int, identity string) bool {
+	results := []processProbeState{
+		processProbeIndeterminate,
+		processProbeIndeterminate,
+		processProbeExited,
+		processProbeIndeterminate,
+		processProbeExited,
+		processProbeExited,
+	}
+	runProcessProbe = func(pid int, identity string) processProbeState {
 		index := calls
 		calls++
 		if index < len(results) {
 			return results[index]
 		}
-		return false
+		return processProbeExited
 	}
 	if err := waitForRunExit(exitWatchInput(t, manifest, manifest.PID, manifest.PIDIdentity, time.Millisecond)); err != nil {
 		t.Fatalf("waitForRunExit returned error: %v", err)
@@ -467,17 +474,36 @@ func TestRunExitWatcherBindingRejectsDirectoryReplacedBeforePublication(t *testi
 		t.Fatal(err)
 	}
 	defer func() { _ = binding.Close() }()
+	bound := binding.BindManifest(manifest)
 	physicalRunDir := filepath.Dir(binding.ManifestPath)
-	if err := os.Rename(physicalRunDir, physicalRunDir+"-original"); err != nil {
+	originalDir := physicalRunDir + "-original"
+	if err := os.Rename(physicalRunDir, originalDir); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.Mkdir(physicalRunDir, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	published := manifest
+	published := bound
 	published.Status = "running"
 	published.PID = 999999
 	published.PIDIdentity = "test-identity"
+	if err := WriteRunManifest(published); err == nil {
+		t.Fatal("WriteRunManifest published into a replaced run directory")
+	}
+	if _, err := os.Stat(filepath.Join(physicalRunDir, "manifest.json")); !os.IsNotExist(err) {
+		t.Fatalf("replacement directory received a manifest: err=%v", err)
+	}
+	originalData, err := os.ReadFile(filepath.Join(originalDir, "manifest.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var originalPersisted RunManifest
+	if err := json.Unmarshal(originalData, &originalPersisted); err != nil {
+		t.Fatal(err)
+	}
+	if originalPersisted.Status != "prepared" {
+		t.Fatalf("blocked publication changed the bound original manifest: %+v", originalPersisted)
+	}
 	writeRunTestFile(t, published.ResultPath, "replacement\n")
 	encoded, err := json.MarshalIndent(published, "", "  ")
 	if err != nil {

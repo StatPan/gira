@@ -59,6 +59,7 @@ type RunManifest struct {
 	storage            *runStorageAnchor
 	runDirInfo         os.FileInfo
 	runDir             *anchoredDir
+	launchAnchor       *runLaunchAnchor
 }
 
 type RunStartInput struct {
@@ -401,6 +402,9 @@ func WriteRunManifest(manifest RunManifest) error {
 	data = append(data, '\n')
 	if manifest.storage != nil {
 		return manifest.storage.writeManifest(manifest.ManifestPath, data)
+	}
+	if manifest.launchAnchor != nil {
+		return manifest.launchAnchor.writeManifest(data)
 	}
 	if err := writeRunManifestFileAtomic(manifest.ManifestPath, data); err != nil {
 		return fmt.Errorf("write run manifest: %w", err)

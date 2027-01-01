@@ -3,6 +3,7 @@
 package gira
 
 import (
+	"errors"
 	"fmt"
 
 	"golang.org/x/sys/windows"
@@ -20,24 +21,40 @@ func captureProcessIdentity(pid int) string {
 	return windowsProcessIdentity(handle)
 }
 
-func processRunning(pid int, identity string) bool {
+func probeProcess(pid int, identity string) processProbeState {
 	if pid <= 0 {
-		return false
+		return processProbeExited
 	}
 	handle, err := windows.OpenProcess(windows.PROCESS_QUERY_LIMITED_INFORMATION|windows.SYNCHRONIZE, false, uint32(pid))
 	if err != nil {
-		return false
+		if errors.Is(err, windows.ERROR_INVALID_PARAMETER) {
+			return processProbeExited
+		}
+		return processProbeIndeterminate
 	}
 	defer windows.CloseHandle(handle)
 	event, err := windows.WaitForSingleObject(handle, 0)
-	if err != nil || event != uint32(windows.WAIT_TIMEOUT) {
-		return false
+	if err != nil {
+		return processProbeIndeterminate
+	}
+	switch event {
+	case uint32(windows.WAIT_OBJECT_0):
+		return processProbeExited
+	case uint32(windows.WAIT_TIMEOUT):
+	default:
+		return processProbeIndeterminate
 	}
 	if identity != "" {
 		current := windowsProcessIdentity(handle)
-		return current != "" && current == identity
+		if current == "" {
+			return processProbeIndeterminate
+		}
+		if current == identity {
+			return processProbeRunning
+		}
+		return processProbeMismatch
 	}
-	return true
+	return processProbeRunning
 }
 
 func windowsProcessIdentity(handle windows.Handle) string {

@@ -36,6 +36,53 @@ type RunExitWatcherBinding struct {
 	ownsDir      bool
 }
 
+type runLaunchAnchor struct {
+	dir         *anchoredDir
+	physicalDir string
+	dirIdentity string
+}
+
+func (a *runLaunchAnchor) verify() error {
+	if a == nil || a.dir == nil {
+		return fmt.Errorf("run launch directory binding is missing")
+	}
+	if err := verifyAnchoredDirPath(a.dir, a.physicalDir); err != nil {
+		return fmt.Errorf("verify launch run directory: %w", err)
+	}
+	if currentIdentity := a.dir.identityString(); currentIdentity == "" || currentIdentity != a.dirIdentity {
+		return fmt.Errorf("run directory identity changed after launch binding")
+	}
+	return nil
+}
+
+func (a *runLaunchAnchor) writeManifest(data []byte) error {
+	if a == nil || a.dir == nil {
+		return fmt.Errorf("run launch directory binding is missing")
+	}
+	return a.dir.writeFileAtomicChecked("manifest.json", data, a.verify)
+}
+
+// BindManifest returns a copy of manifest that publishes prompt, log, and
+// manifest files through the binding's pinned directory handle.
+func (b RunExitWatcherBinding) BindManifest(manifest RunManifest) RunManifest {
+	if b.runDir == nil {
+		return manifest
+	}
+	manifest.launchAnchor = &runLaunchAnchor{
+		dir:         b.runDir,
+		physicalDir: filepath.Dir(b.ManifestPath),
+		dirIdentity: b.DirectoryID,
+	}
+	return manifest
+}
+
+// DetachRunLaunchAnchor clears the in-memory publication binding before a
+// manifest copy is retained after the launcher releases its directory handle.
+func DetachRunLaunchAnchor(manifest RunManifest) RunManifest {
+	manifest.launchAnchor = nil
+	return manifest
+}
+
 // BindRunExitWatcher resolves and pins the physical run directory for a
 // launched run. It must be called before the running manifest is published so
 // publication and watcher preparation use the same directory binding.
@@ -206,7 +253,7 @@ func waitForRunExit(input runExitWatchInput) error {
 		pollInterval = time.Second
 	}
 	for {
-		for runProcessRunning(input.PID, input.PIDIdentity) {
+		for processProbeStillRunning(runProcessProbe(input.PID, input.PIDIdentity)) {
 			time.Sleep(pollInterval)
 		}
 		manifest, matched, err := refreshExitedRunAtManifestPath(

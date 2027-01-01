@@ -201,19 +201,24 @@ Changed:
 
 Fixed:
 
-- Local runs started with `--exec` now start a detached exit watcher bound
-  before publication to the physical manifest path, run-directory identity,
-  run ID, repository, ticket, PID, and process identity resolved at launch. It
-  refreshes and persists the exact manifest after the executor process exits,
-  so completed runs and zero-tool reviewer runs do not remain `running` until
-  a later status, receipt, or finish command, including when the runs directory
-  is symlinked at launch. The watcher writes only while that directory
-  identity and the reloaded manifest binding still match the launch binding and
-  the run remains running, revalidates the bound path before the manifest
-  rename, leaves already completed, replaced, or rebound runs unchanged, and
-  does not degrade to PID-only monitoring when process identity is unavailable.
-  A watcher launch failure is reported on stderr without stopping the executor
-  (#1082).
+- Local runs started with `--exec` now pin the physical run-directory handle
+  and identity before executor startup and open prompt/log files and publish
+  the running manifest through that handle with pre-rename path and identity
+  revalidation, aborting on a replaced directory or binding mismatch. They
+  then start a detached exit watcher bound to the physical manifest path,
+  run-directory identity, run ID, repository, ticket, PID, and process
+  identity resolved at launch. The watcher refreshes and persists the exact
+  manifest after the executor process exits, so completed runs and zero-tool
+  reviewer runs do not remain `running` until a later status, receipt, or
+  finish command, including when the runs directory is symlinked at launch. It
+  writes only while that directory identity and the reloaded manifest binding
+  still match the launch binding and the run remains running, revalidates the
+  bound path before the manifest rename, treats indeterminate process probes
+  as still running instead of finalizing a live executor, leaves already
+  completed, replaced, or rebound runs unchanged, and does not degrade to
+  PID-only monitoring when process identity is unavailable. A watcher spawn
+  failure or unavailable process identity after publication is reported on
+  stderr without stopping the executor (#1082).
 
 - Reviewer runs whose event log exists but records no tool execution now
   refresh and complete as `not_reviewed` instead of `completed`, and

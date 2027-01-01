@@ -1543,3 +1543,135 @@ func TestMergeQueueIncompleteLivePRStateDoesNotClearDraftOrAssumeOpen(t *testing
 		})
 	}
 }
+
+func TestMergeQueueLabelsNullPreservesBlockerButExplicitEmptyClears(t *testing.T) {
+	t.Chdir(t.TempDir())
+	const (
+		prNumber = 147
+		headSHA  = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+		baseSHA  = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+	)
+	now := time.Date(2026, 5, 1, 0, 0, 0, 0, time.UTC)
+	for _, tc := range []struct {
+		name        string
+		labelsValue any
+		wantBlocked bool
+		wantMerged  bool
+	}{
+		{name: "null labels preserve listed blocker", labelsValue: nil, wantBlocked: true},
+		{name: "explicit empty labels clear blocker", labelsValue: []any{}, wantMerged: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			status := DevPRStatusResult{
+				PRNumber:       prNumber,
+				HeadSHA:        headSHA,
+				BaseSHA:        baseSHA,
+				ReviewDecision: "APPROVED",
+				Binding:        DevPRBinding{Trusted: true, BaseRef: "main"},
+			}
+			receipt := qaIndependentReceipt(status, "qa-recorder")
+			reviews := []finishReview{qaReceiptReview(t, 817, "qa-recorder", receipt)}
+			runner := recordedOnlyMergeQueueRunner(t, prNumber, headSHA, baseSHA, reviews)
+			runner.outputs[fmt.Sprintf("gh pr view %d --repo StatPan/gira --json number,state,isDraft,reviewDecision,headRefOid,headRefName,isCrossRepository,baseRefOid,baseRefName,url,author,statusCheckRollup,body,labels", prNumber)] = mustJSON(t, map[string]any{
+				"number":         prNumber,
+				"state":          "OPEN",
+				"isDraft":        false,
+				"reviewDecision": "APPROVED",
+				"headRefOid":     headSHA,
+				"baseRefOid":     baseSHA,
+				"baseRefName":    "main",
+				"url":            fmt.Sprintf("https://github.com/StatPan/gira/pull/%d", prNumber),
+				"author":         map[string]string{"login": "pr-author-fixture"},
+				"body":           fmt.Sprintf("Closes #%d", prNumber),
+				"labels":         tc.labelsValue,
+				"statusCheckRollup": []map[string]any{
+					{"__typename": "CheckRun", "status": "COMPLETED", "conclusion": "SUCCESS"},
+				},
+			})
+			client := recordedOnlyMergeQueueClient(t, runner, prNumber, headSHA)
+			client.prs[0].Labels = []string{"blocker"}
+			client.prs[0].CheckStatus = "passing"
+			client.prs[0].ReviewDecision = "APPROVED"
+
+			report, err := BuildMergeQueue(client, now, true)
+			if err != nil {
+				t.Fatalf("BuildMergeQueue err=%v", err)
+			}
+			if tc.wantBlocked {
+				if len(client.merged) != 0 || len(report.Merged) != 0 || len(report.Candidates) != 0 || len(report.Blocked) != 1 || !contains(report.Blocked[0].Blockers, BlockerUnresolvedBlocker) {
+					t.Fatalf("null labels must preserve blocker: report=%+v merged=%v", report, client.merged)
+				}
+			}
+			if tc.wantMerged {
+				if len(client.merged) != 1 || len(report.Merged) != 1 || len(report.Candidates) != 1 || len(report.Blocked) != 0 {
+					t.Fatalf("explicit empty labels must clear blocker: report=%+v merged=%v", report, client.merged)
+				}
+			}
+		})
+	}
+}
+
+type nonPinningHeadStateClient struct {
+	repo     RepoRef
+	prs      []ReviewPR
+	decision FinishPolicyDecision
+	merged   []int
+}
+
+func (c *nonPinningHeadStateClient) Repo() RepoRef { return c.repo }
+func (c *nonPinningHeadStateClient) ResolveOperationPolicy() (ResolvedOperationPolicy, error) {
+	return ResolvedOperationPolicy{OperationMode: OperationModeObservation, DeliveryPolicy: DeliveryPolicyNone, Source: "non_pinning_state_test"}, nil
+}
+func (c *nonPinningHeadStateClient) ListOpenPRs() ([]ReviewPR, error) { return c.prs, nil }
+func (c *nonPinningHeadStateClient) ListOpenIssues() ([]ReviewIssue, error) {
+	return nil, nil
+}
+func (c *nonPinningHeadStateClient) MergePR(number int) error {
+	c.merged = append(c.merged, number)
+	return nil
+}
+func (c *nonPinningHeadStateClient) EvaluateFinishReviewPolicy(number int) (FinishPolicyDecision, error) {
+	return c.decision, nil
+}
+
+func TestMergeQueueBlocksNonPinningMissingHeadIdentity(t *testing.T) {
+	repo, _ := ParseRepoRef("StatPan/gira")
+	now := time.Date(2026, 5, 1, 0, 0, 0, 0, time.UTC)
+	fullHead := strings.Repeat("a", 40)
+	for _, tc := range []struct {
+		name         string
+		listedHead   string
+		decisionHead string
+	}{
+		{name: "missing listed head", listedHead: "", decisionHead: fullHead},
+		{name: "missing evaluated head", listedHead: fullHead, decisionHead: ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			client := &nonPinningHeadStateClient{
+				repo: repo,
+				prs: []ReviewPR{{
+					Number:         148,
+					Body:           "Closes #148",
+					HeadSHA:        tc.listedHead,
+					ReviewDecision: "APPROVED",
+					CheckStatus:    "failing",
+					UpdatedAt:      "2026-04-30T00:00:00Z",
+				}},
+				decision: FinishPolicyDecision{HeadSHA: tc.decisionHead, PolicyValue: FinishReviewPolicyRecordedOnly, CheckStatus: "passing"},
+			}
+			report, err := BuildMergeQueue(client, now, true)
+			if err != nil {
+				t.Fatalf("BuildMergeQueue err=%v", err)
+			}
+			if len(client.merged) != 0 || len(report.Merged) != 0 || len(report.Candidates) != 0 || len(report.Blocked) != 1 {
+				t.Fatalf("missing head identity must block: report=%+v merged=%v", report, client.merged)
+			}
+			if !contains(report.Blocked[0].Blockers, "merge_queue_head_changed") {
+				t.Fatalf("blockers=%v want merge_queue_head_changed", report.Blocked[0].Blockers)
+			}
+			if contains(report.Blocked[0].Blockers, BlockerFailingChecks) == false {
+				t.Fatalf("fresh passing checks must not clear listed failure without head identity: %v", report.Blocked[0].Blockers)
+			}
+		})
+	}
+}

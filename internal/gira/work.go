@@ -1242,7 +1242,31 @@ func OpenWorkPRWithOptions(repo RepoRef, issueNumber int, options WorkPROptions,
 		return result, nil
 	}
 
-	push, err := prepareWorkPRBranchPush(repo, issue, issueNumber, base.BaseBranch, dryRun, runner)
+	prePushIssue, err := fetchDevIssue(repo, issueNumber, runner)
+	if err != nil {
+		return result, err
+	}
+	prePushBase, err := resolveTicketPRBase(repo, prePushIssue, runner)
+	if err != nil {
+		return result, err
+	}
+	if strings.TrimSpace(prePushBase.BaseBranch) != strings.TrimSpace(base.BaseBranch) {
+		currentOut, err := runner.Run("git", "branch", "--show-current")
+		if err != nil {
+			return result, fmt.Errorf("read current branch before PR create: %w", err)
+		}
+		currentBranch := strings.TrimSpace(string(currentOut))
+		if currentBranch == "" {
+			return result, fmt.Errorf("cannot create PR from detached HEAD; checkout the ticket branch, then run `gira ticket pr --apply`")
+		}
+		if currentBranch == strings.TrimSpace(prePushBase.BaseBranch) {
+			return result, fmt.Errorf("refusing to create ticket PR from resolved base branch %s; choose a work branch before opening the PR", prePushBase.BaseBranch)
+		}
+		if err := validateRemoteBranchExists("origin", prePushBase.BaseBranch, runner); err != nil {
+			return result, err
+		}
+	}
+	push, err := prepareWorkPRBranchPush(repo, prePushIssue, issueNumber, prePushBase.BaseBranch, dryRun, runner)
 	if err != nil {
 		return result, err
 	}
@@ -1259,28 +1283,13 @@ func OpenWorkPRWithOptions(repo RepoRef, issueNumber int, options WorkPROptions,
 	if customBody {
 		createBody = prBody
 	}
-	createdBase := base
-	opened, err := openDevPRWithCreateOptions(repo, issueNumber, DevPRCreateOptions{Draft: draft, Base: base.BaseBranch, Title: createTitle, Body: createBody}, runner, func(freshIssue devStartIssue) (DevPRCreateOptions, error) {
-		freshBase, err := resolveTicketPRBase(repo, freshIssue, runner)
-		if err != nil {
-			return DevPRCreateOptions{}, err
-		}
-		if strings.TrimSpace(freshBase.BaseBranch) != strings.TrimSpace(base.BaseBranch) {
-			if strings.TrimSpace(push.Branch) == strings.TrimSpace(freshBase.BaseBranch) {
-				return DevPRCreateOptions{}, fmt.Errorf("refusing to create ticket PR from resolved base branch %s; choose a work branch before opening the PR", freshBase.BaseBranch)
-			}
-			if err := validateRemoteBranchExists("origin", freshBase.BaseBranch, runner); err != nil {
-				return DevPRCreateOptions{}, err
-			}
-		}
-		createdBase = freshBase
-		return DevPRCreateOptions{Draft: draft, Base: freshBase.BaseBranch, Title: createTitle, Body: createBody}, nil
-	})
+	createdBase := prePushBase
+	result.RecordedBase = createdBase.BaseBranch
+	result.RecordedBaseSource = createdBase.BaseSource
+	opened, err := openDevPRForIssue(repo, issueNumber, prePushIssue, DevPRCreateOptions{Draft: draft, Base: createdBase.BaseBranch, Title: createTitle, Body: createBody}, runner)
 	if err != nil {
 		return result, err
 	}
-	result.RecordedBase = createdBase.BaseBranch
-	result.RecordedBaseSource = createdBase.BaseSource
 	result.Title = opened.Title
 	result.Body = opened.Body
 	result.ClosingBody = opened.Body

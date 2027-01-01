@@ -216,6 +216,9 @@ func ResolveWorkspaceConfig(path string) (WorkspaceConfigResolved, error) {
 	if strings.TrimSpace(path) != "" {
 		return resolveExplicitWorkspaceConfig(path)
 	}
+	if err := validateRepoLocalConfigClaims(); err != nil {
+		return WorkspaceConfigResolved{}, err
+	}
 	if resolved, ok, err := resolveWorkspaceConfigFromGlobalRegistry(""); err != nil {
 		return WorkspaceConfigResolved{}, err
 	} else if ok {
@@ -226,7 +229,7 @@ func ResolveWorkspaceConfig(path string) (WorkspaceConfigResolved, error) {
 	if err != nil {
 		return WorkspaceConfigResolved{}, err
 	}
-	if err := validateRepoLocalConfigRepo(localPath); err != nil {
+	if err := validateRepoLocalConfigClaims(); err != nil {
 		return WorkspaceConfigResolved{}, err
 	}
 	return resolved, nil
@@ -235,6 +238,9 @@ func ResolveWorkspaceConfig(path string) (WorkspaceConfigResolved, error) {
 func ResolveProjectsSyncWorkspaceConfig(path string) (WorkspaceConfigResolved, error) {
 	if strings.TrimSpace(path) != "" {
 		return resolveExplicitWorkspaceConfig(path)
+	}
+	if err := validateRepoLocalConfigClaims(); err != nil {
+		return WorkspaceConfigResolved{}, err
 	}
 	root, err := globalConfigRoot("")
 	if err != nil {
@@ -246,7 +252,7 @@ func ResolveProjectsSyncWorkspaceConfig(path string) (WorkspaceConfigResolved, e
 	if _, err := os.Stat(localPath); err == nil {
 		resolved, err := resolveWorkspaceConfigFile(localPath, "repo_local_contract")
 		if err == nil {
-			if err := validateRepoLocalConfigRepo(localPath); err != nil {
+			if err := validateRepoLocalConfigClaims(); err != nil {
 				return WorkspaceConfigResolved{}, err
 			}
 			return resolved, nil
@@ -373,7 +379,7 @@ func resolveWorkspaceConfigFromGlobalRegistry(configRoot string) (WorkspaceConfi
 	if ctx, ok, err := repoContextFromGlobalPath(root, "."); err != nil {
 		return WorkspaceConfigResolved{}, false, err
 	} else if ok && ctx.GlobalRepo != nil && strings.TrimSpace(ctx.GlobalRepo.Workspace.Name) != "" {
-		if err := validateRepoLocalConfigRepo(DefaultInitConfigPath(".")); err != nil {
+		if err := validateRepoLocalConfigClaims(); err != nil {
 			return WorkspaceConfigResolved{}, false, err
 		}
 		if err := validateRegisteredPathCheckout(ctx); err != nil {
@@ -388,7 +394,7 @@ func resolveWorkspaceConfigFromGlobalRegistry(configRoot string) (WorkspaceConfi
 		return WorkspaceConfigResolved{}, false, err
 	}
 	if hasRepo {
-		if err := validateRepoLocalConfigRepo(localPath); err != nil {
+		if err := validateRepoLocalConfigClaims(); err != nil {
 			return WorkspaceConfigResolved{}, false, err
 		}
 	} else if ctx, ok, err := repoContextFromGlobalPath(root, "."); err != nil {
@@ -453,11 +459,20 @@ func validateRepoLocalConfigRepo(path string) error {
 	return nil
 }
 
+func validateRepoLocalConfigClaims() error {
+	for _, path := range []string{DefaultInitConfigPath("."), filepath.Join(".gira", "config.toml")} {
+		if err := validateRepoLocalConfigRepo(path); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 func resolveProjectsSyncWorkspaceFromRepoRegistry(configRoot string) (WorkspaceConfigResolved, bool, error) {
 	if ctx, ok, err := repoContextFromGlobalPath(configRoot, "."); err != nil {
 		return WorkspaceConfigResolved{}, false, err
 	} else if ok && ctx.GlobalRepo != nil && strings.TrimSpace(ctx.GlobalRepo.Workspace.Name) != "" {
-		if err := validateRepoLocalConfigRepo(DefaultInitConfigPath(".")); err != nil {
+		if err := validateRepoLocalConfigClaims(); err != nil {
 			return WorkspaceConfigResolved{}, false, err
 		}
 		if err := validateRegisteredPathCheckout(ctx); err != nil {
@@ -504,7 +519,7 @@ func validateRegisteredPathCheckout(ctx ResolvedRepoContext) error {
 }
 
 func verifyGlobalWorkspaceMatchesCheckout(workspace WorkspaceConfigResolved, configRoot string) error {
-	if err := validateRepoLocalConfigRepo(DefaultInitConfigPath(".")); err != nil {
+	if err := validateRepoLocalConfigClaims(); err != nil {
 		return err
 	}
 	repo, ok, err := repoContextFromGitOrigin(".", ExecCommandRunner{})

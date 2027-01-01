@@ -435,8 +435,7 @@ func TestOpenWorkPRApplyRejectsChangedAllowedBaseEqualToCurrentBranchOrMissingRe
 			changedIssue := []byte(`{"number":126,"title":"Work command","state":"open","body":` + strconv.Quote(changedBody) + `,"labels":[{"name":"status:in-progress"}]}`)
 			runner := &workRunner{
 				outputs: map[string][]byte{
-					"git branch --show-current":                            []byte(tc.currentBranch + "\n"),
-					"git rev-parse --abbrev-ref --symbolic-full-name @{u}": []byte("origin/" + tc.currentBranch + "\n"),
+					"git branch --show-current": []byte(tc.currentBranch + "\n"),
 					"gh pr create --repo StatPan/gira --title feat: Work command --body Closes #126 --base release/2.0": []byte("https://github.com/StatPan/gira/pull/206\n"),
 				},
 				queues: map[string][][]byte{
@@ -452,8 +451,8 @@ func TestOpenWorkPRApplyRejectsChangedAllowedBaseEqualToCurrentBranchOrMissingRe
 				t.Fatalf("err=%v want %q", err, tc.wantErr)
 			}
 			for _, call := range runner.calls {
-				if strings.HasPrefix(call, "gh pr create ") || strings.Contains(call, "/labels") {
-					t.Fatalf("unsafe changed base must fail before PR create or label mutation: %v", runner.calls)
+				if strings.HasPrefix(call, "git push ") || strings.HasPrefix(call, "gh pr create ") || strings.Contains(call, "/labels") {
+					t.Fatalf("unsafe changed base must fail before push, PR create, or label mutation: %v", runner.calls)
 				}
 			}
 		})

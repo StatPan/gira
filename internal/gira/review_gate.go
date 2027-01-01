@@ -749,7 +749,7 @@ func (c GHReviewGateClient) EvaluateFinishReviewPolicy(number int) (FinishPolicy
 		}
 		decision.Body = &body
 	}
-	if len(pr.Labels) > 0 {
+	if len(pr.Labels) > 0 && strings.TrimSpace(string(pr.Labels)) != "null" {
 		labels, err := parseFreshPRLabels(pr.Labels)
 		if err != nil {
 			return FinishPolicyDecision{}, fmt.Errorf("parse pr view labels: %w", err)
@@ -778,8 +778,8 @@ func (c GHReviewGateClient) EvaluateFinishReviewPolicy(number int) (FinishPolicy
 func mergeQueueFreshHeadMatches(decisionHead, listedHead string) bool {
 	decisionHead = strings.TrimSpace(decisionHead)
 	listedHead = strings.TrimSpace(listedHead)
-	if decisionHead == "" || listedHead == "" {
-		return true
+	if !isFullCommitSHA(decisionHead) || !isFullCommitSHA(listedHead) {
+		return false
 	}
 	return strings.EqualFold(decisionHead, listedHead)
 }

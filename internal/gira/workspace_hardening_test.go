@@ -450,3 +450,21 @@ func TestResolveWorkspaceConfigRejectsStaleRegisteredCheckoutWithoutWorkspaceNam
 		t.Fatalf("fallback registered path accepted stale checkout registration: %v", err)
 	}
 }
+
+func TestImplicitWorkspaceResolutionRejectsConflictingTOMLRepoClaim(t *testing.T) {
+	dir := chdirTemp(t)
+	root := defaultGlobalConfigRootForTest(t)
+	writeTestFile(t, filepath.Join(root, "config.yaml"), "default_workspace: other\n")
+	writeTestFile(t, filepath.Join(root, "workspaces", "other.yaml"), "workspace:\n  name: other\n  owner: Origin\n  inbox_repo: Origin/backlog\n  repos:\n    - Origin/repo\n")
+	writeTestFile(t, filepath.Join(root, "workspaces", "registered.yaml"), "workspace:\n  name: registered\n  owner: Origin\n  inbox_repo: Origin/backlog\n  repos:\n    - Origin/repo\n")
+	writeTestFile(t, filepath.Join(root, "repos", "Origin", "repo.yaml"), "repo: Origin/repo\nworkspace:\n  name: registered\n")
+	writeTestFile(t, filepath.Join(dir, ".gira", "config.toml"), "repo = \"Claim/repo\"\n")
+	initCheckoutWithOrigin(t, dir, "https://github.com/Origin/repo.git")
+
+	if _, err := ResolveWorkspaceConfig(""); err == nil || !strings.Contains(err.Error(), "declares repo Claim/repo but checkout origin is Origin/repo") {
+		t.Fatalf("implicit workspace resolution accepted conflicting TOML repo claim: %v", err)
+	}
+	if _, err := ResolveProjectsSyncWorkspaceConfig(""); err == nil || !strings.Contains(err.Error(), "declares repo Claim/repo but checkout origin is Origin/repo") {
+		t.Fatalf("implicit projects sync accepted conflicting TOML repo claim: %v", err)
+	}
+}

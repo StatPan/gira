@@ -319,7 +319,7 @@ func resolveExplicitWorkspaceConfig(path string) (WorkspaceConfigResolved, error
 		return WorkspaceConfigResolved{}, err
 	}
 	if isRepoLocalConfigFilePath(path) {
-		if err := validateRepoLocalConfigRepo(path); err != nil {
+		if err := validateRepoLocalConfigClaimsForPath(path); err != nil {
 			return WorkspaceConfigResolved{}, err
 		}
 	}
@@ -459,6 +459,10 @@ func repoLocalConfigCandidatePaths() ([]string, error) {
 	} else if !isGitOriginAbsentError(err, ".") {
 		return nil, fmt.Errorf("resolve git checkout root: %w", err)
 	}
+	return repoLocalConfigCandidatePathsForBases(bases), nil
+}
+
+func repoLocalConfigCandidatePathsForBases(bases []string) []string {
 	seen := map[string]struct{}{}
 	paths := make([]string, 0, len(bases)*2)
 	for _, base := range bases {
@@ -471,7 +475,55 @@ func repoLocalConfigCandidatePaths() ([]string, error) {
 			paths = append(paths, clean)
 		}
 	}
-	return paths, nil
+	return paths
+}
+
+func repoLocalConfigCandidatePathsForPath(path string) ([]string, error) {
+	absPath, err := filepath.Abs(path)
+	if err != nil {
+		return nil, fmt.Errorf("resolve repo-local config path %q: %w", path, err)
+	}
+	root := filepath.Dir(filepath.Dir(filepath.Clean(absPath)))
+	bases := []string{root}
+	if output, err := (ExecCommandRunner{}).Run("git", "-C", root, "rev-parse", "--show-toplevel"); err == nil {
+		top := strings.TrimRight(string(output), "\r\n")
+		if top != "" && filepath.Clean(top) != filepath.Clean(root) {
+			bases = append(bases, top)
+		}
+	} else if !isGitOriginAbsentError(err, root) {
+		return nil, fmt.Errorf("resolve git checkout root: %w", err)
+	}
+	return repoLocalConfigCandidatePathsForBases(bases), nil
+}
+
+func validateRepoLocalConfigClaimsForPath(path string) error {
+	paths, err := repoLocalConfigCandidatePathsForPath(path)
+	if err != nil {
+		return err
+	}
+	firstPath := ""
+	var firstRepo RepoRef
+	for _, candidatePath := range paths {
+		if err := validateRepoLocalConfigRepo(candidatePath); err != nil {
+			return err
+		}
+		repo, hasRepo, err := repoContextFromConfig(candidatePath)
+		if err != nil {
+			return err
+		}
+		if !hasRepo {
+			continue
+		}
+		if firstPath == "" {
+			firstPath = candidatePath
+			firstRepo = repo
+			continue
+		}
+		if !sameRepoRef(firstRepo, repo) {
+			return fmt.Errorf("repo-local configs declare conflicting repos: %s declares %s and %s declares %s", firstPath, firstRepo.FullName(), candidatePath, repo.FullName())
+		}
+	}
+	return nil
 }
 
 func repoContextFromRepoLocalConfigs() (RepoRef, bool, error) {

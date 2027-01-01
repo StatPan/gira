@@ -283,15 +283,20 @@ func branchPolicyAllowsBase(policy ResolvedBranchPolicy, branch string) bool {
 		}
 	}
 	for _, pattern := range []string{policy.ReleaseBranchPattern, policy.HotfixBranchPattern} {
-		pattern = strings.TrimSpace(pattern)
-		if pattern == "" {
-			continue
-		}
-		if matched, err := path.Match(pattern, branch); err == nil && matched {
+		if branchPolicyPatternMatches(pattern, branch) {
 			return true
 		}
 	}
 	return false
+}
+
+func branchPolicyPatternMatches(pattern string, branch string) bool {
+	pattern = strings.TrimSpace(pattern)
+	if pattern == "" {
+		return false
+	}
+	matched, err := path.Match(pattern, branch)
+	return err == nil && matched
 }
 
 func validateBranchPolicyConfig(source string, field string, config *BranchPolicyConfig) error {

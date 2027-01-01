@@ -979,3 +979,28 @@ func TestWorkspaceInitOriginPresentRejectsConflictingSiblingTOMLBeforeWrite(t *t
 		})
 	}
 }
+
+func TestExplicitRepoLocalWorkspaceConfigRejectsConflictingSiblingClaims(t *testing.T) {
+	for _, target := range []string{"yaml", "toml"} {
+		t.Run(target, func(t *testing.T) {
+			dir := chdirTemp(t)
+			defaultGlobalConfigRootForTest(t)
+			configPath := filepath.Join(dir, ".gira", "config.yaml")
+			if target == "yaml" {
+				writeTestFile(t, configPath, "repo: StatPan/one\nworkspace:\n  name: local\n  owner: StatPan\n  inbox_repo: StatPan/backlog\n  repos:\n    - StatPan/one\n")
+				writeTestFile(t, filepath.Join(dir, ".gira", "config.toml"), "repo = \"StatPan/two\"\n")
+			} else {
+				configPath = filepath.Join(dir, ".gira", "config.toml")
+				writeTestFile(t, configPath, "repo = \"StatPan/one\"\n[workspace]\nname = \"local\"\nowner = \"StatPan\"\ninbox_repo = \"StatPan/backlog\"\nrepos = [\"StatPan/one\"]\n")
+				writeTestFile(t, filepath.Join(dir, ".gira", "config.yaml"), "repo: StatPan/two\n")
+			}
+			t.Chdir(t.TempDir())
+			if _, err := ResolveWorkspaceConfig(configPath); err == nil || !strings.Contains(err.Error(), "declare conflicting repos") {
+				t.Fatalf("explicit ResolveWorkspaceConfig accepted conflicting sibling claims: %v", err)
+			}
+			if _, err := ResolveProjectsSyncWorkspaceConfig(configPath); err == nil || !strings.Contains(err.Error(), "declare conflicting repos") {
+				t.Fatalf("explicit ResolveProjectsSyncWorkspaceConfig accepted conflicting sibling claims: %v", err)
+			}
+		})
+	}
+}

@@ -295,12 +295,13 @@ updates do not count as tool execution. `gira run receipt` refuses a
 `not_reviewed` run. A reviewer run without an event log keeps its current
 external-completion behavior because there is no local evidence of zero tool
 activity. After a local executor exits, a detached exit watcher persists this
-refresh for the physical manifest and run-directory identity bound at launch
-when the manifest is still running under the original process binding, so the
-run does not remain `running` until someone asks for status while already
-completed or replaced runs stay untouched; launch failure of the watcher is
-reported without stopping the executor. The status change is observational:
-Gira does not alter the verdict, retry automatically, or promote the run.
+refresh for the physical manifest, run-directory identity, and repository/ticket
+binding captured before publication when the manifest is still running under
+the original process binding, so the run does not remain `running` until
+someone asks for status while already completed, replaced, or rebound runs
+stay untouched; launch failure of the watcher is reported without stopping the
+executor. The status change is observational: Gira does not alter the verdict,
+retry automatically, or promote the run.
 
 The result may contain a fenced JSON document, a whole-document JSON object, or a
 key-value verdict. Conflicting verdicts are rejected. `--verdict` may confirm a

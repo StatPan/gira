@@ -11,16 +11,32 @@ import (
 	"time"
 )
 
+func directoryEntryNames(t *testing.T, dir string) []string {
+	t.Helper()
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	names := make([]string, 0, len(entries))
+	for _, entry := range entries {
+		names = append(names, entry.Name())
+	}
+	return names
+}
+
 func exitWatchInput(t *testing.T, manifest RunManifest, pid int, identity string, interval time.Duration) runExitWatchInput {
 	t.Helper()
-	manifestPath, dirIdentity, err := PrepareRunExitWatcher(manifest)
+	binding, err := BindRunExitWatcher(manifest)
 	if err != nil {
-		t.Fatalf("PrepareRunExitWatcher: %v", err)
+		t.Fatalf("BindRunExitWatcher: %v", err)
 	}
+	defer func() { _ = binding.Close() }()
 	return runExitWatchInput{
-		ManifestPath: manifestPath,
-		DirectoryID:  dirIdentity,
-		RunID:        manifest.RunID,
+		ManifestPath: binding.ManifestPath,
+		DirectoryID:  binding.DirectoryID,
+		RunID:        binding.RunID,
+		Repo:         binding.Repo,
+		Ticket:       binding.Ticket,
 		PID:          pid,
 		PIDIdentity:  identity,
 		PollInterval: interval,
@@ -107,7 +123,7 @@ func TestRunExitWatcherUsesRecordedManifestPathForSymlinkedRunsDirectory(t *test
 		t.Fatal(err)
 	}
 	if err := os.Symlink(physicalRuns, filepath.Join(stateRoot, "runs")); err != nil {
-		t.Fatal(err)
+		t.Skipf("symlink unavailable: %v", err)
 	}
 	start, err := BuildRunStartReport(RunStartInput{
 		Repo:      RepoRef{Owner: "StatPan", Name: "gira"},
@@ -196,8 +212,13 @@ func TestRunExitWatcherRejectsReplacedRunDirectoryAfterLaunchBinding(t *testing.
 	if err := os.WriteFile(replacement.ManifestPath, append(replacementData, '\n'), 0o600); err != nil {
 		t.Fatal(err)
 	}
+	entriesBefore := strings.Join(directoryEntryNames(t, physicalRunDir), "\x00")
 	if err := waitForRunExit(input); err == nil || !strings.Contains(err.Error(), "run directory identity changed after launch") {
 		t.Fatalf("waitForRunExit replaced directory error = %v, want identity change refusal", err)
+	}
+	entriesAfter := strings.Join(directoryEntryNames(t, physicalRunDir), "\x00")
+	if entriesAfter != entriesBefore {
+		t.Fatalf("watcher created or removed files in the replaced directory: before=%q after=%q", entriesBefore, entriesAfter)
 	}
 	data, err := os.ReadFile(replacement.ManifestPath)
 	if err != nil {
@@ -373,14 +394,137 @@ func TestRunExitWatcherRetriesAfterTransientLivenessFailure(t *testing.T) {
 	}
 }
 
+func TestRunExitWatcherRejectsChangedTaskBinding(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		mutate func(*RunManifest)
+	}{
+		{name: "repo", mutate: func(manifest *RunManifest) { manifest.Repo = "Other/repo" }},
+		{name: "ticket", mutate: func(manifest *RunManifest) { manifest.Ticket = 9999 }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			stateRoot := t.TempDir()
+			start, err := BuildRunStartReport(RunStartInput{
+				Repo:      RepoRef{Owner: "StatPan", Name: "gira"},
+				Ticket:    1082,
+				RunID:     "watch-binding-" + tc.name,
+				StateRoot: stateRoot,
+				WorkDir:   t.TempDir(),
+				Apply:     true,
+				Exec:      true,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			manifest := start.Manifest
+			manifest.PID = 999999
+			manifest.PIDIdentity = "test-identity"
+			writeRunTestFile(t, manifest.ResultPath, "done\n")
+			input := exitWatchInput(t, manifest, manifest.PID, manifest.PIDIdentity, 10*time.Millisecond)
+			changed := manifest
+			tc.mutate(&changed)
+			encoded, err := json.MarshalIndent(changed, "", "  ")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(changed.ManifestPath, append(encoded, '\n'), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if err := waitForRunExit(input); err == nil || !strings.Contains(err.Error(), "run manifest binding changed after launch") {
+				t.Fatalf("waitForRunExit changed binding error = %v, want binding change refusal", err)
+			}
+			data, err := os.ReadFile(changed.ManifestPath)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var persisted RunManifest
+			if err := json.Unmarshal(data, &persisted); err != nil {
+				t.Fatal(err)
+			}
+			if persisted.Status != "running" || persisted.FinishedAt != "" || persisted.ResultSHA256 != "" {
+				t.Fatalf("watcher changed a manifest with a different task binding: %+v", persisted)
+			}
+		})
+	}
+}
+
+func TestRunExitWatcherBindingRejectsDirectoryReplacedBeforePublication(t *testing.T) {
+	stateRoot := t.TempDir()
+	start, err := BuildRunStartReport(RunStartInput{
+		Repo:      RepoRef{Owner: "StatPan", Name: "gira"},
+		Ticket:    1082,
+		RunID:     "watch-binding-replaced",
+		StateRoot: stateRoot,
+		WorkDir:   t.TempDir(),
+		Apply:     true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	manifest := start.Manifest
+	binding, err := BindRunExitWatcher(manifest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = binding.Close() }()
+	physicalRunDir := filepath.Dir(binding.ManifestPath)
+	if err := os.Rename(physicalRunDir, physicalRunDir+"-original"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(physicalRunDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	published := manifest
+	published.Status = "running"
+	published.PID = 999999
+	published.PIDIdentity = "test-identity"
+	writeRunTestFile(t, published.ResultPath, "replacement\n")
+	encoded, err := json.MarshalIndent(published, "", "  ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(published.ManifestPath, append(encoded, '\n'), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := binding.VerifyPublished(published, published.PID); err == nil {
+		t.Fatal("VerifyPublished accepted a replaced run directory")
+	}
+}
+
 func TestRunExitWatcherCommandRejectsMissingInputs(t *testing.T) {
-	for _, args := range [][]string{
+	valid := []string{
+		"--manifest-path", filepath.Join(t.TempDir(), "manifest.json"),
+		"--dir-identity", "test-dir-identity",
+		"--id", "run-id",
+		"--repo", "StatPan/gira",
+		"--ticket", "1082",
+		"--pid", "999999",
+		"--pid-identity", "test-process-identity",
+		"--poll-interval", "1ms",
+	}
+	without := func(flagName string) []string {
+		out := make([]string, 0, len(valid))
+		for i := 0; i < len(valid); i++ {
+			if valid[i] == flagName {
+				i++
+				continue
+			}
+			out = append(out, valid[i])
+		}
+		return out
+	}
+	cases := [][]string{
 		{},
 		{"--id", "only-id"},
-		{"--manifest-path", filepath.Join(t.TempDir(), "manifest.json"), "--id", "only-id", "--pid", "0"},
-		{"--manifest-path", filepath.Join(t.TempDir(), "manifest.json"), "--id", "only-id", "--pid", "1"},
 		{"unexpected"},
-	} {
+		without("--manifest-path"),
+		without("--dir-identity"),
+		without("--id"),
+		without("--repo"),
+		without("--ticket"),
+		without("--pid-identity"),
+	}
+	for _, args := range cases {
 		if code := RunExitWatcher(args); code != 2 {
 			t.Fatalf("RunExitWatcher(%v) = %d, want 2", args, code)
 		}
@@ -388,9 +532,12 @@ func TestRunExitWatcherCommandRejectsMissingInputs(t *testing.T) {
 	missing := filepath.Join(t.TempDir(), "runs", "missing-run", "manifest.json")
 	if code := RunExitWatcher([]string{
 		"--manifest-path", missing,
-		"--dir-identity", "test-identity",
+		"--dir-identity", "test-dir-identity",
 		"--id", "missing-run",
+		"--repo", "StatPan/gira",
+		"--ticket", "1082",
 		"--pid", "999999",
+		"--pid-identity", "test-process-identity",
 		"--poll-interval", "1ms",
 	}); code != 1 {
 		t.Fatalf("RunExitWatcher missing run = %d, want 1", code)

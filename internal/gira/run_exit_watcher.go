@@ -16,9 +16,150 @@ type runExitWatchInput struct {
 	ManifestPath string
 	DirectoryID  string
 	RunID        string
+	Repo         string
+	Ticket       int
 	PID          int
 	PIDIdentity  string
 	PollInterval time.Duration
+}
+
+// RunExitWatcherBinding captures the launch-time run directory handle and
+// identity before publication so the detached watcher cannot bind to a
+// directory that replaced the launch target while the manifest was published.
+type RunExitWatcherBinding struct {
+	ManifestPath string
+	DirectoryID  string
+	RunID        string
+	Repo         string
+	Ticket       int
+	runDir       *anchoredDir
+	ownsDir      bool
+}
+
+// BindRunExitWatcher resolves and pins the physical run directory for a
+// launched run. It must be called before the running manifest is published so
+// publication and watcher preparation use the same directory binding.
+func BindRunExitWatcher(manifest RunManifest) (RunExitWatcherBinding, error) {
+	manifestPath := strings.TrimSpace(manifest.ManifestPath)
+	if manifestPath == "" || !filepath.IsAbs(manifestPath) || filepath.Base(manifestPath) != "manifest.json" {
+		return RunExitWatcherBinding{}, fmt.Errorf("run manifest path must be an absolute path to manifest.json")
+	}
+	runID := strings.TrimSpace(manifest.RunID)
+	repo := strings.TrimSpace(manifest.Repo)
+	if runID == "" || repo == "" || manifest.Ticket <= 0 {
+		return RunExitWatcherBinding{}, fmt.Errorf("run id, repo, and ticket are required for the exit watcher binding")
+	}
+	var runDir *anchoredDir
+	ownsDir := false
+	physicalManifestPath := ""
+	if manifest.storage != nil && manifest.storage.dir != nil {
+		if err := manifest.storage.verifyPath(); err != nil {
+			return RunExitWatcherBinding{}, err
+		}
+		runDir = manifest.storage.dir
+		physicalManifestPath = filepath.Join(runDir.path, "manifest.json")
+	} else {
+		physicalRunDir, err := runbinding.ResolveTargetPath(filepath.Dir(manifestPath))
+		if err != nil {
+			return RunExitWatcherBinding{}, fmt.Errorf("resolve run directory: %w", err)
+		}
+		opened, err := openVerifiedExistingDirPath(physicalRunDir)
+		if err != nil {
+			return RunExitWatcherBinding{}, fmt.Errorf("open run directory: %w", err)
+		}
+		runDir = opened
+		ownsDir = true
+		physicalManifestPath = filepath.Join(physicalRunDir, "manifest.json")
+	}
+	dirIdentity := runDir.identityString()
+	if dirIdentity == "" {
+		if ownsDir {
+			_ = runDir.close()
+		}
+		return RunExitWatcherBinding{}, fmt.Errorf("run directory identity is unavailable")
+	}
+	return RunExitWatcherBinding{
+		ManifestPath: physicalManifestPath,
+		DirectoryID:  dirIdentity,
+		RunID:        runID,
+		Repo:         repo,
+		Ticket:       manifest.Ticket,
+		runDir:       runDir,
+		ownsDir:      ownsDir,
+	}, nil
+}
+
+// VerifyPublished verifies that the running manifest published for pid exists
+// in the pinned launch directory with the same run, repository, ticket, and
+// process identity binding.
+func (b *RunExitWatcherBinding) VerifyPublished(manifest RunManifest, pid int) error {
+	if b == nil || b.runDir == nil {
+		return fmt.Errorf("run exit watcher binding is not initialized")
+	}
+	if pid <= 0 {
+		return fmt.Errorf("published process id is required")
+	}
+	expectedPIDIdentity := strings.TrimSpace(manifest.PIDIdentity)
+	if expectedPIDIdentity == "" {
+		return fmt.Errorf("launched process identity is unavailable")
+	}
+	if err := verifyAnchoredDirPath(b.runDir, filepath.Dir(b.ManifestPath)); err != nil {
+		return fmt.Errorf("verify published run directory: %w", err)
+	}
+	if currentIdentity := b.runDir.identityString(); currentIdentity == "" || currentIdentity != b.DirectoryID {
+		return fmt.Errorf("run directory identity changed after launch binding")
+	}
+	published, err := readManifestFromAnchoredDir(b.runDir)
+	if err != nil {
+		return fmt.Errorf("read published run manifest: %w", err)
+	}
+	if published.RunID != b.RunID {
+		return fmt.Errorf("published run manifest run_id %q does not match %q", published.RunID, b.RunID)
+	}
+	if !strings.EqualFold(strings.TrimSpace(published.Repo), b.Repo) || published.Ticket != b.Ticket {
+		return fmt.Errorf("published run manifest binding does not match the launch binding")
+	}
+	if strings.ToLower(strings.TrimSpace(published.Status)) != "running" {
+		return fmt.Errorf("published run manifest status is %q, want running", published.Status)
+	}
+	if published.PID != pid {
+		return fmt.Errorf("published run manifest pid %d does not match %d", published.PID, pid)
+	}
+	if published.PIDIdentity != expectedPIDIdentity {
+		return fmt.Errorf("published run manifest process identity does not match the launched process")
+	}
+	return nil
+}
+
+// Close releases a directory handle owned by the binding. A binding that uses
+// an existing verified run storage anchor does not close the shared handle.
+func (b *RunExitWatcherBinding) Close() error {
+	if b == nil || !b.ownsDir || b.runDir == nil {
+		return nil
+	}
+	err := b.runDir.close()
+	b.runDir = nil
+	return err
+}
+
+func readManifestFromAnchoredDir(runDir *anchoredDir) (RunManifest, error) {
+	manifestFile, err := runDir.openRead("manifest.json")
+	if err != nil {
+		return RunManifest{}, err
+	}
+	data, readErr := io.ReadAll(manifestFile)
+	closeErr := manifestFile.Close()
+	if readErr != nil {
+		return RunManifest{}, readErr
+	}
+	if closeErr != nil {
+		return RunManifest{}, closeErr
+	}
+	var manifest RunManifest
+	if err := json.Unmarshal(data, &manifest); err != nil {
+		return RunManifest{}, err
+	}
+	return manifest, nil
 }
 
 // RunExitWatcher is the hidden entry point for the detached process that
@@ -29,6 +170,8 @@ func RunExitWatcher(args []string) int {
 	manifestPath := fs.String("manifest-path", "", "absolute physical path to the run manifest")
 	dirIdentity := fs.String("dir-identity", "", "launch-time run directory identity")
 	runID := fs.String("id", "", "local run id")
+	repo := fs.String("repo", "", "run repository")
+	ticket := fs.Int("ticket", 0, "run ticket number")
 	pid := fs.Int("pid", 0, "launched executor process id")
 	identity := fs.String("pid-identity", "", "launched executor process identity")
 	pollInterval := fs.Duration("poll-interval", time.Second, "process liveness poll interval")
@@ -39,11 +182,13 @@ func RunExitWatcher(args []string) int {
 		ManifestPath: strings.TrimSpace(*manifestPath),
 		DirectoryID:  strings.TrimSpace(*dirIdentity),
 		RunID:        strings.TrimSpace(*runID),
+		Repo:         strings.TrimSpace(*repo),
+		Ticket:       *ticket,
 		PID:          *pid,
-		PIDIdentity:  *identity,
+		PIDIdentity:  strings.TrimSpace(*identity),
 		PollInterval: *pollInterval,
 	}
-	if input.ManifestPath == "" || input.DirectoryID == "" || input.RunID == "" || input.PID <= 0 || input.PollInterval <= 0 {
+	if input.ManifestPath == "" || input.DirectoryID == "" || input.RunID == "" || input.Repo == "" || input.Ticket <= 0 || input.PID <= 0 || input.PIDIdentity == "" || input.PollInterval <= 0 {
 		return 2
 	}
 	if err := waitForRunExit(input); err != nil {
@@ -53,8 +198,8 @@ func RunExitWatcher(args []string) int {
 }
 
 func waitForRunExit(input runExitWatchInput) error {
-	if input.ManifestPath == "" || input.DirectoryID == "" || input.RunID == "" || input.PID <= 0 {
-		return fmt.Errorf("manifest path, directory identity, run id, and process id are required")
+	if input.ManifestPath == "" || input.DirectoryID == "" || input.RunID == "" || input.Repo == "" || input.Ticket <= 0 || input.PID <= 0 || input.PIDIdentity == "" {
+		return fmt.Errorf("manifest path, directory identity, run binding, process id, and process identity are required")
 	}
 	pollInterval := input.PollInterval
 	if pollInterval <= 0 {
@@ -68,6 +213,8 @@ func waitForRunExit(input runExitWatchInput) error {
 			input.ManifestPath,
 			input.DirectoryID,
 			input.RunID,
+			input.Repo,
+			input.Ticket,
 			input.PID,
 			input.PIDIdentity,
 			time.Now().UTC(),
@@ -87,68 +234,21 @@ func waitForRunExit(input runExitWatchInput) error {
 	}
 }
 
-// PrepareRunExitWatcher resolves the manifest path to the physical run
-// directory, verifies the published manifest belongs to the run, and returns
-// the physical manifest path plus the launch-time directory identity. The
-// watcher checks that identity before refreshing so replacing the directory
-// at the same path cannot redirect a write.
-func PrepareRunExitWatcher(manifest RunManifest) (string, string, error) {
-	manifestPath := strings.TrimSpace(manifest.ManifestPath)
-	if manifestPath == "" || !filepath.IsAbs(manifestPath) || filepath.Base(manifestPath) != "manifest.json" {
-		return "", "", fmt.Errorf("run manifest path must be an absolute path to manifest.json")
-	}
-	runID := strings.TrimSpace(manifest.RunID)
-	if runID == "" {
-		return "", "", fmt.Errorf("run id is required")
-	}
-	physicalRunDir, err := runbinding.ResolveTargetPath(filepath.Dir(manifestPath))
-	if err != nil {
-		return "", "", fmt.Errorf("resolve run directory: %w", err)
-	}
-	runDir, err := openVerifiedExistingDirPath(physicalRunDir)
-	if err != nil {
-		return "", "", fmt.Errorf("open run directory: %w", err)
-	}
-	defer runDir.close()
-	dirIdentity := runDir.identityString()
-	if dirIdentity == "" {
-		return "", "", fmt.Errorf("run directory identity is unavailable")
-	}
-	manifestFile, err := runDir.openRead("manifest.json")
-	if err != nil {
-		return "", "", fmt.Errorf("open published run manifest: %w", err)
-	}
-	data, readErr := io.ReadAll(manifestFile)
-	closeErr := manifestFile.Close()
-	if readErr != nil {
-		return "", "", fmt.Errorf("read published run manifest: %w", readErr)
-	}
-	if closeErr != nil {
-		return "", "", fmt.Errorf("close published run manifest: %w", closeErr)
-	}
-	var published RunManifest
-	if err := json.Unmarshal(data, &published); err != nil {
-		return "", "", fmt.Errorf("read published run manifest: %w", err)
-	}
-	if published.RunID != runID {
-		return "", "", fmt.Errorf("published run manifest run_id %q does not match %q", published.RunID, runID)
-	}
-	return filepath.Join(physicalRunDir, "manifest.json"), dirIdentity, nil
-}
-
 // refreshExitedRunAtManifestPath refreshes the exact physical manifest bound
-// at launch. It only writes when the directory identity still matches the
-// launch-time binding and the freshly reloaded manifest is still running with
-// the recorded process identity, so it cannot overwrite a completed run, a
-// replaced run directory, or a different process that reused the run id.
-func refreshExitedRunAtManifestPath(manifestPath, dirIdentity, runID string, pid int, identity string, now time.Time) (RunManifest, bool, error) {
+// at launch. It only writes when the directory identity and freshly reloaded
+// run binding still match the launch-time binding and the run is still running
+// with the recorded process identity, so it cannot overwrite a completed run,
+// a replaced run directory, a changed task binding, or a different process
+// that reused the run id.
+func refreshExitedRunAtManifestPath(manifestPath, dirIdentity, runID, repo string, ticket, pid int, identity string, now time.Time) (RunManifest, bool, error) {
 	manifestPath = strings.TrimSpace(manifestPath)
 	if manifestPath == "" || !filepath.IsAbs(manifestPath) || filepath.Base(manifestPath) != "manifest.json" {
 		return RunManifest{}, false, fmt.Errorf("run manifest path must be an absolute path to manifest.json")
 	}
 	dirIdentity = strings.TrimSpace(dirIdentity)
-	if dirIdentity == "" || strings.TrimSpace(runID) == "" || pid <= 0 {
-		return RunManifest{}, false, fmt.Errorf("directory identity, run id, and process id are required")
+	repo = strings.TrimSpace(repo)
+	if dirIdentity == "" || strings.TrimSpace(runID) == "" || repo == "" || ticket <= 0 || pid <= 0 || strings.TrimSpace(identity) == "" {
+		return RunManifest{}, false, fmt.Errorf("directory identity, run binding, process id, and process identity are required")
 	}
 	runDirPath := filepath.Dir(manifestPath)
 	runDir, err := openRunDirForManifest(RunManifest{ManifestPath: manifestPath})
@@ -156,6 +256,9 @@ func refreshExitedRunAtManifestPath(manifestPath, dirIdentity, runID string, pid
 		return RunManifest{}, false, fmt.Errorf("open run directory: %w", err)
 	}
 	defer runDir.close()
+	if currentIdentity := runDir.identityString(); currentIdentity == "" || currentIdentity != dirIdentity {
+		return RunManifest{}, false, fmt.Errorf("run directory identity changed after launch")
+	}
 	unlock, err := runDir.lock()
 	if err != nil {
 		return RunManifest{}, false, fmt.Errorf("lock run directory: %w", err)
@@ -167,24 +270,15 @@ func refreshExitedRunAtManifestPath(manifestPath, dirIdentity, runID string, pid
 	if currentIdentity := runDir.identityString(); currentIdentity == "" || currentIdentity != dirIdentity {
 		return RunManifest{}, false, fmt.Errorf("run directory identity changed after launch")
 	}
-	manifestFile, err := runDir.openRead("manifest.json")
+	current, err := readManifestFromAnchoredDir(runDir)
 	if err != nil {
-		return RunManifest{}, false, fmt.Errorf("open run manifest: %w", err)
-	}
-	data, readErr := io.ReadAll(manifestFile)
-	closeErr := manifestFile.Close()
-	if readErr != nil {
-		return RunManifest{}, false, fmt.Errorf("read run manifest: %w", readErr)
-	}
-	if closeErr != nil {
-		return RunManifest{}, false, fmt.Errorf("close run manifest: %w", closeErr)
-	}
-	var current RunManifest
-	if err := json.Unmarshal(data, &current); err != nil {
 		return RunManifest{}, false, fmt.Errorf("read run manifest: %w", err)
 	}
 	if current.RunID != runID {
 		return RunManifest{}, false, fmt.Errorf("run manifest run_id %q does not match %q", current.RunID, runID)
+	}
+	if !strings.EqualFold(strings.TrimSpace(current.Repo), repo) || current.Ticket != ticket {
+		return RunManifest{}, false, fmt.Errorf("run manifest binding changed after launch")
 	}
 	current.ManifestPath = manifestPath
 	current.ResultPath = filepath.Join(runDirPath, "result.md")
@@ -206,7 +300,15 @@ func refreshExitedRunAtManifestPath(manifestPath, dirIdentity, runID string, pid
 		return RunManifest{}, false, fmt.Errorf("encode run manifest: %w", err)
 	}
 	encoded = append(encoded, '\n')
-	if err := runDir.writeFileAtomic("manifest.json", encoded); err != nil {
+	if err := runDir.writeFileAtomicChecked("manifest.json", encoded, func() error {
+		if err := verifyAnchoredDirPath(runDir, runDirPath); err != nil {
+			return fmt.Errorf("verify run directory before write: %w", err)
+		}
+		if currentIdentity := runDir.identityString(); currentIdentity == "" || currentIdentity != dirIdentity {
+			return fmt.Errorf("run directory identity changed before write")
+		}
+		return nil
+	}); err != nil {
 		return RunManifest{}, false, fmt.Errorf("write run manifest: %w", err)
 	}
 	updated.runDir = nil

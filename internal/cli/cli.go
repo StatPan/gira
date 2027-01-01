@@ -5324,6 +5324,10 @@ func startRunProcessImpl(manifest gira.RunManifest, publish runProcessPublisher)
 		return 0, err
 	}
 	pid := cmd.Process.Pid
+	binding, bindingErr := gira.BindRunExitWatcher(manifest)
+	if bindingErr == nil {
+		defer func() { _ = binding.Close() }()
+	}
 	if err := publish(pid, manifest); err != nil {
 		killRunProcessTree(cmd)
 		_ = cmd.Wait()
@@ -5333,7 +5337,12 @@ func startRunProcessImpl(manifest gira.RunManifest, publish runProcessPublisher)
 		}
 		return 0, fmt.Errorf("publish running run manifest: %w", err)
 	}
-	if err := startRunExitWatcher(manifest, pid); err != nil {
+	if bindingErr == nil {
+		bindingErr = binding.VerifyPublished(manifest, pid)
+	}
+	if bindingErr != nil {
+		fmt.Fprintf(os.Stderr, "run start: start exit watcher: %v\n", bindingErr)
+	} else if err := startRunExitWatcher(binding, manifest, pid); err != nil {
 		fmt.Fprintf(os.Stderr, "run start: start exit watcher: %v\n", err)
 	}
 	launch.ReleaseResult()
@@ -5344,13 +5353,12 @@ func startRunProcessImpl(manifest gira.RunManifest, publish runProcessPublisher)
 	return pid, nil
 }
 
-func startRunExitWatcherImpl(manifest gira.RunManifest, pid int) error {
-	if pid <= 0 || strings.TrimSpace(manifest.RunID) == "" {
-		return fmt.Errorf("run exit watcher requires a run id and process id")
+func startRunExitWatcherImpl(binding gira.RunExitWatcherBinding, manifest gira.RunManifest, pid int) error {
+	if pid <= 0 || strings.TrimSpace(binding.RunID) == "" || strings.TrimSpace(binding.ManifestPath) == "" || strings.TrimSpace(binding.DirectoryID) == "" || strings.TrimSpace(binding.Repo) == "" || binding.Ticket <= 0 {
+		return fmt.Errorf("run exit watcher requires a bound run, directory identity, and process id")
 	}
-	manifestPath, dirIdentity, err := gira.PrepareRunExitWatcher(manifest)
-	if err != nil {
-		return err
+	if strings.TrimSpace(manifest.PIDIdentity) == "" {
+		return fmt.Errorf("run exit watcher requires the launched process identity")
 	}
 	executable, err := os.Executable()
 	if err != nil {
@@ -5359,9 +5367,11 @@ func startRunExitWatcherImpl(manifest gira.RunManifest, pid int) error {
 	watcher := osexec.Command(
 		executable,
 		"__run-exit-watcher",
-		"--manifest-path", manifestPath,
-		"--dir-identity", dirIdentity,
-		"--id", manifest.RunID,
+		"--manifest-path", binding.ManifestPath,
+		"--dir-identity", binding.DirectoryID,
+		"--id", binding.RunID,
+		"--repo", binding.Repo,
+		"--ticket", strconv.Itoa(binding.Ticket),
 		"--pid", strconv.Itoa(pid),
 		"--pid-identity", manifest.PIDIdentity,
 		"--poll-interval", time.Second.String(),
@@ -5369,7 +5379,7 @@ func startRunExitWatcherImpl(manifest gira.RunManifest, pid int) error {
 	if err := detachRunExitWatcher(watcher); err != nil {
 		return err
 	}
-	watcher.Dir = filepath.Dir(manifestPath)
+	watcher.Dir = filepath.Dir(binding.ManifestPath)
 	if err := watcher.Start(); err != nil {
 		return err
 	}

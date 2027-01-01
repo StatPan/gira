@@ -49,7 +49,7 @@ exit 0
 					t.Fatal(err)
 				}
 				if err := os.Symlink(physicalRuns, filepath.Join(stateRoot, "runs")); err != nil {
-					t.Fatal(err)
+					t.Skipf("symlink unavailable: %v", err)
 				}
 			}
 			start, err := gira.BuildRunStartReport(gira.RunStartInput{

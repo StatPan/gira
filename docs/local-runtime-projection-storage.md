@@ -322,19 +322,22 @@ event log does not trigger this downgrade because external completion has no
 local tool trace to inspect. The run status next step directs the operator to
 start a new reviewer run, without changing the recorded verdict or retrying
 automatically. After `--exec` publishes a running manifest, the launcher starts
-a detached internal exit watcher bound to the physical run manifest path
-resolved at launch, the launch-time run-directory identity, run ID, PID, and
-process-instance identity. When that executor exits, the watcher refreshes and
-persists the exact manifest without requiring a later status, receipt, or
-finish command, so completed and zero-tool reviewer runs leave `running`
-promptly and runs directories symlinked at launch still resolve to the bound
-physical directory; existing lazy refresh remains available. The watcher writes
-only while the directory identity and freshly reloaded manifest still match
-that launch binding and the run remains running, so it leaves already
-completed, externally completed, or replaced runs untouched, and it keeps
-waiting if a refresh still observes the original process alive. A watcher
-launch failure is reported on the start command's stderr without stopping the
-already-started executor. The launcher
+a detached internal exit watcher bound before manifest publication to the
+physical run manifest path resolved at launch, the launch-time run-directory
+identity, run ID, repository, ticket, PID, and process-instance identity. When
+that executor exits, the watcher refreshes and persists the exact manifest
+without requiring a later status, receipt, or finish command, so completed and
+zero-tool reviewer runs leave `running` promptly and runs directories
+symlinked at launch still resolve to the bound physical directory; existing
+lazy refresh remains available. The watcher writes only while the directory
+identity and freshly reloaded run binding still match the launch binding and
+the run remains running, so it leaves already completed, externally completed,
+replaced, or rebound runs untouched, revalidates the bound path before the
+manifest rename, and keeps waiting if a refresh still observes the original
+process alive. A watcher launch failure, including unavailable directory or
+process identity, is reported on the start command's stderr without stopping
+the already-started executor; manual `run status` refresh remains the
+fallback. The launcher
 records a platform process-instance identity with the running PID, and liveness
 checks compare that identity so a zombie process (including one under an init
 that does not reap) or a reused PID is treated as exited instead of blocking

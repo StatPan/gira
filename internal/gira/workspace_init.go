@@ -139,7 +139,7 @@ func BuildWorkspaceInitReport(input WorkspaceInitInput) (WorkspaceInitReport, er
 		if scope == "global" {
 			content = renderWorkspaceGlobalConfig(name, owner, inbox.FullName(), normalizedRepos, project)
 		} else {
-			checkoutRepo, err := workspaceInitCheckoutRepo(input.Path, normalizedRepos)
+			checkoutRepo, err := workspaceInitCheckoutRepo(input.Path, inbox.FullName(), normalizedRepos)
 			if err != nil {
 				return WorkspaceInitReport{}, err
 			}
@@ -258,7 +258,7 @@ func normalizeWorkspaceInitScope(value string) (string, error) {
 	}
 }
 
-func workspaceInitCheckoutRepo(path string, repos []string) (string, error) {
+func workspaceInitCheckoutRepo(path string, inboxRepo string, repos []string) (string, error) {
 	probe, err := nearestExistingCheckoutPath(path)
 	if err != nil {
 		return "", err
@@ -271,6 +271,9 @@ func workspaceInitCheckoutRepo(path string, repos []string) (string, error) {
 		if ok {
 			return origin.FullName(), nil
 		}
+	}
+	if strings.TrimSpace(inboxRepo) != "" {
+		return inboxRepo, nil
 	}
 	if len(repos) > 0 {
 		return repos[0], nil

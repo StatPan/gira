@@ -304,7 +304,11 @@ func resolveExplicitWorkspaceConfig(path string) (WorkspaceConfigResolved, error
 }
 
 func isRepoLocalConfigFilePath(path string) bool {
-	clean := filepath.Clean(path)
+	clean := path
+	if abs, err := filepath.Abs(path); err == nil {
+		clean = abs
+	}
+	clean = filepath.Clean(clean)
 	if filepath.Base(filepath.Dir(clean)) != ".gira" {
 		return false
 	}
@@ -412,8 +416,21 @@ func resolveWorkspaceConfigFromGlobalRegistry(configRoot string) (WorkspaceConfi
 	return resolveGlobalWorkspaceContainingRepo(root, repo)
 }
 
+func repoContextFromRepoLocalConfigs() (RepoRef, bool, error) {
+	for _, path := range []string{DefaultInitConfigPath("."), filepath.Join(".gira", "config.toml")} {
+		repo, ok, err := repoContextFromConfig(path)
+		if err != nil {
+			return RepoRef{}, false, err
+		}
+		if ok {
+			return repo, true, nil
+		}
+	}
+	return RepoRef{}, false, nil
+}
+
 func checkoutRepoForWorkspaceSelector(configRoot string) (RepoRef, bool, error) {
-	configured, hasConfig, err := repoContextFromConfig(DefaultInitConfigPath("."))
+	configured, hasConfig, err := repoContextFromRepoLocalConfigs()
 	if err != nil {
 		return RepoRef{}, false, err
 	}
@@ -448,7 +465,11 @@ func validateRepoLocalConfigRepo(path string) error {
 	if err != nil || !hasConfig {
 		return err
 	}
-	checkoutDir := filepath.Dir(filepath.Dir(filepath.Clean(path)))
+	resolvedPath := path
+	if abs, err := filepath.Abs(path); err == nil {
+		resolvedPath = abs
+	}
+	checkoutDir := filepath.Dir(filepath.Dir(filepath.Clean(resolvedPath)))
 	origin, hasOrigin, err := repoContextFromGitOrigin(checkoutDir, ExecCommandRunner{})
 	if err != nil {
 		return err
@@ -541,7 +562,7 @@ func verifyGlobalWorkspaceMatchesCheckout(workspace WorkspaceConfigResolved, con
 		return err
 	}
 	if !ok {
-		repo, ok, err = repoContextFromConfig(DefaultInitConfigPath("."))
+		repo, ok, err = repoContextFromRepoLocalConfigs()
 		if err != nil {
 			return err
 		}

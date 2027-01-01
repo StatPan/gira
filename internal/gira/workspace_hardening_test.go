@@ -259,7 +259,7 @@ func TestWorkspaceInitCreatesConfigInNewDirectory(t *testing.T) {
 		t.Fatalf("workspace init under new directory failed: %v", err)
 	}
 	content := readText(t, report.ConfigPath)
-	if !strings.Contains(content, "repo: StatPan/gira\n") || !strings.Contains(content, "inbox_repo: StatPan/backlog\n") {
+	if !strings.Contains(content, "repo: StatPan/backlog\n") || !strings.Contains(content, "inbox_repo: StatPan/backlog\n") {
 		t.Fatalf("unexpected new directory config:\n%s", content)
 	}
 }
@@ -500,5 +500,69 @@ func TestImplicitWorkspaceResolversRejectRootClaimMismatchFromCheckoutSubdirecto
 				t.Fatalf("ResolveProjectsSyncWorkspaceConfig from subdir accepted root %s claim mismatch: %v", tc.name, err)
 			}
 		})
+	}
+}
+
+func TestExplicitRepoLocalConfigFromGiraDirectoryValidatesOrigin(t *testing.T) {
+	dir := t.TempDir()
+	checkout := filepath.Join(dir, "checkout")
+	giraDir := filepath.Join(checkout, ".gira")
+	if err := os.MkdirAll(giraDir, 0o755); err != nil {
+		t.Fatalf("mkdir .gira: %v", err)
+	}
+	defaultGlobalConfigRootForTest(t)
+	writeTestFile(t, filepath.Join(giraDir, "config.yaml"), "repo: Claim/repo\nworkspace:\n  name: local\n  owner: Local\n  inbox_repo: Local/backlog\n  repos:\n    - Local/app\n")
+	initCheckoutWithOrigin(t, checkout, "https://github.com/Origin/repo.git")
+	t.Chdir(giraDir)
+
+	if _, err := ResolveWorkspaceConfig("config.yaml"); err == nil || !strings.Contains(err.Error(), "declares repo Claim/repo but checkout origin is Origin/repo") {
+		t.Fatalf("explicit relative config from .gira bypassed origin check: %v", err)
+	}
+	if _, err := ResolveProjectsSyncWorkspaceConfig("config.yaml"); err == nil || !strings.Contains(err.Error(), "declares repo Claim/repo but checkout origin is Origin/repo") {
+		t.Fatalf("explicit relative projects-sync config from .gira bypassed origin check: %v", err)
+	}
+}
+
+func TestTOMLOnlyCheckoutWithoutOriginRejectsUnrelatedGlobalDefault(t *testing.T) {
+	dir := chdirTemp(t)
+	root := defaultGlobalConfigRootForTest(t)
+	writeTestFile(t, filepath.Join(root, "config.yaml"), "default_workspace: other\n")
+	writeTestFile(t, filepath.Join(root, "workspaces", "other.yaml"), "workspace:\n  name: other\n  owner: Other\n  inbox_repo: Other/backlog\n  repos:\n    - Other/repo\n")
+	writeTestFile(t, filepath.Join(dir, ".gira", "config.toml"), "repo = \"Origin/repo\"\n")
+
+	if _, err := ResolveWorkspaceConfig(""); err == nil || !strings.Contains(err.Error(), "does not contain checkout repo Origin/repo") {
+		t.Fatalf("implicit workspace resolution ignored TOML-only identity without origin: %v", err)
+	}
+	if _, err := ResolveProjectsSyncWorkspaceConfig(""); err == nil || !strings.Contains(err.Error(), "does not contain checkout repo Origin/repo") {
+		t.Fatalf("implicit projects sync ignored TOML-only identity without origin: %v", err)
+	}
+}
+
+func TestWorkspaceInitNoOriginMultiRepoPreservesInboxAndIsIdempotent(t *testing.T) {
+	defaultGlobalConfigRootForTest(t)
+	t.Chdir(t.TempDir())
+	dest := filepath.Join(t.TempDir(), "nongit")
+	input := WorkspaceInitInput{
+		Name:      "personal",
+		Owner:     "StatPan",
+		InboxRepo: "StatPan/backlog",
+		Repos:     []string{"StatPan/gira", "StatPan/docs"},
+		Path:      dest,
+		Apply:     true,
+	}
+	first, err := BuildWorkspaceInitReport(input)
+	if err != nil {
+		t.Fatalf("first init error: %v", err)
+	}
+	content := readText(t, first.ConfigPath)
+	if !strings.Contains(content, "repo: StatPan/backlog\n") || !strings.Contains(content, "inbox_repo: StatPan/backlog\n") {
+		t.Fatalf("no-origin multi-repo init did not preserve inbox identity:\n%s", content)
+	}
+	second, err := BuildWorkspaceInitReport(input)
+	if err != nil {
+		t.Fatalf("second init error: %v", err)
+	}
+	if !second.Skipped || second.Created || second.Overwritten || second.Applied {
+		t.Fatalf("reapplication was not idempotent: %+v", second)
 	}
 }

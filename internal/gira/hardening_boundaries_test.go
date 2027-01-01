@@ -556,3 +556,98 @@ func TestOpenWorkPRApplyRejectsChangedAllowedBaseThatIsOriginalWorkBranch(t *tes
 		}
 	}
 }
+
+func TestOpenWorkPRApplyRevalidatesTicketBeforePRCreateAfterPush(t *testing.T) {
+	newRunner := func(issueCall, prCall string, issueQueue [][]byte, outputs map[string][]byte) *workRunner {
+		baseOutputs := map[string][]byte{
+			"gh api repos/StatPan/gira/issues/126/timeline --paginate":                                              []byte(`[]`),
+			"gh api repos/StatPan/gira/pulls -X GET -f state=all -f sort=updated -f direction=desc -f per_page=100": []byte(`[]`),
+			prCall:                      []byte(`[]`),
+			"git branch --show-current": []byte("issue-126-work-command\n"),
+			"git push -u origin issue-126-work-command": nil,
+		}
+		for k, v := range outputs {
+			baseOutputs[k] = v
+		}
+		return &workRunner{
+			outputs: baseOutputs,
+			queues:  map[string][][]byte{issueCall: issueQueue},
+		}
+	}
+	issueCall := "gh api repos/StatPan/gira/issues/126"
+	prCall := "gh pr list --repo StatPan/gira --state all --search repo:StatPan/gira is:pr 126 --json number,title,body,state,url,author,reviewDecision,isDraft,mergeStateStatus,statusCheckRollup,headRefName,baseRefName,headRefOid,baseRefOid --limit 20"
+
+	t.Run("ticket closes during push", func(t *testing.T) {
+		t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+		t.Chdir(t.TempDir())
+		openIssue := []byte(`{"number":126,"title":"Work command","state":"open","labels":[{"name":"status:in-progress"}]}`)
+		closedIssue := []byte(`{"number":126,"title":"Work command","state":"closed","labels":[{"name":"status:done"}]}`)
+		runner := newRunner(issueCall, prCall, [][]byte{openIssue, openIssue, closedIssue}, nil)
+		_, err := OpenWorkPR(ParseRepoRefMust("StatPan/gira"), 126, false, false, runner)
+		if err == nil || !strings.Contains(err.Error(), "terminal_state_mismatch") {
+			t.Fatalf("expected terminal_state_mismatch after close during push, got %v", err)
+		}
+		if !containsCall(runner.calls, "git push -u origin issue-126-work-command") {
+			t.Fatalf("expected test fixture push before revalidation: %v", runner.calls)
+		}
+		for _, call := range runner.calls {
+			if strings.HasPrefix(call, "gh pr create ") || strings.Contains(call, "/labels") {
+				t.Fatalf("ticket closed during push must not create PR or mutate labels: %v", runner.calls)
+			}
+		}
+	})
+
+	t.Run("workflow label changes during push", func(t *testing.T) {
+		t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+		chdirDeclaredWorkflow(t, `  statuses:
+    - { name: ready, category: to_do }
+    - { name: doing, label: "status:doing", category: in_progress }
+    - { name: in-review, category: in_progress }
+    - { name: done, category: done }
+  transitions:
+    - { name: start, from: ready, to: doing }
+    - { name: review, from: doing, to: in-review }
+    - { name: finish, from: in-review, to: done }
+  finish_target: done
+`)
+		doingIssue := []byte(`{"number":126,"title":"Work command","state":"open","labels":[{"name":"status:doing"}]}`)
+		doneIssue := []byte(`{"number":126,"title":"Work command","state":"open","labels":[{"name":"status:done"}]}`)
+		runner := newRunner(issueCall, prCall, [][]byte{doingIssue, doingIssue, doneIssue}, nil)
+		_, err := OpenWorkPR(ParseRepoRefMust("StatPan/gira"), 126, false, false, runner)
+		if err == nil || !strings.Contains(err.Error(), "missing_transition") {
+			t.Fatalf("expected missing_transition after workflow label change during push, got %v", err)
+		}
+		if !containsCall(runner.calls, "git push -u origin issue-126-work-command") {
+			t.Fatalf("expected test fixture push before revalidation: %v", runner.calls)
+		}
+		for _, call := range runner.calls {
+			if strings.HasPrefix(call, "gh pr create ") || strings.Contains(call, "/labels") {
+				t.Fatalf("workflow change during push must not create PR or mutate labels: %v", runner.calls)
+			}
+		}
+	})
+
+	t.Run("base retargets to work branch during push", func(t *testing.T) {
+		t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+		root := t.TempDir()
+		writeTestFile(t, filepath.Join(root, ".gira", "config.yaml"), "repo: StatPan/gira\nbranch_policy:\n  mode: custom\n  default_base: main\n  targets:\n    default: main\n    work: issue-126-work-command\nprofiles:\n  default:\n    labels: []\n")
+		t.Chdir(root)
+		initialBody := RenderTicketLifecycleBlock(TicketLifecycleState{BaseBranch: "main", BaseSource: "branch_policy.default", BranchPolicyMode: BranchPolicyModeCustom, Target: "default"})
+		changedBody := RenderTicketLifecycleBlock(TicketLifecycleState{BaseBranch: "issue-126-work-command", BaseSource: "branch_policy.work", BranchPolicyMode: BranchPolicyModeCustom, Target: "work"})
+		initialIssue := []byte(`{"number":126,"title":"Work command","state":"open","body":` + strconv.Quote(initialBody) + `,"labels":[{"name":"status:in-progress"}]}`)
+		changedIssue := []byte(`{"number":126,"title":"Work command","state":"open","body":` + strconv.Quote(changedBody) + `,"labels":[{"name":"status:in-progress"}]}`)
+		runner := newRunner(issueCall, prCall, [][]byte{initialIssue, initialIssue, changedIssue}, nil)
+		_, err := OpenWorkPR(ParseRepoRefMust("StatPan/gira"), 126, false, false, runner)
+		if err == nil || !strings.Contains(err.Error(), "refusing to create ticket PR from resolved base branch issue-126-work-command") {
+			t.Fatalf("expected work-branch base refusal after retarget during push, got %v", err)
+		}
+		if !containsCall(runner.calls, "git push -u origin issue-126-work-command") {
+			t.Fatalf("expected test fixture push before revalidation: %v", runner.calls)
+		}
+		for _, call := range runner.calls {
+			if strings.HasPrefix(call, "gh pr create ") || strings.Contains(call, "/labels") {
+				t.Fatalf("stale base after push must not create PR or mutate labels: %v", runner.calls)
+			}
+		}
+	})
+}

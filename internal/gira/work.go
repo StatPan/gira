@@ -1242,19 +1242,25 @@ func OpenWorkPRWithOptions(repo RepoRef, issueNumber int, options WorkPROptions,
 		return result, nil
 	}
 
+	validateFreshIssueEligibility := func(freshIssue devStartIssue) error {
+		if _, terminalErr := classifyWorkPRProviderPair(freshIssue, prStatus); terminalErr != nil {
+			result.Blockers = appendUniqueStrings(result.Blockers, workPRTerminalBlocker(terminalErr))
+			return terminalErr
+		}
+		if gate.declared {
+			if _, err := gate.move(workPRTransitionName(draft), freshIssue.Labels); err != nil {
+				result.Blockers = appendUniqueStrings(result.Blockers, workflowBlockerCode(err))
+				return err
+			}
+		}
+		return nil
+	}
 	prePushIssue, err := fetchDevIssue(repo, issueNumber, runner)
 	if err != nil {
 		return result, err
 	}
-	if _, terminalErr := classifyWorkPRProviderPair(prePushIssue, prStatus); terminalErr != nil {
-		result.Blockers = appendUniqueStrings(result.Blockers, workPRTerminalBlocker(terminalErr))
-		return result, terminalErr
-	}
-	if gate.declared {
-		if _, err := gate.move(workPRTransitionName(draft), prePushIssue.Labels); err != nil {
-			result.Blockers = appendUniqueStrings(result.Blockers, workflowBlockerCode(err))
-			return result, err
-		}
+	if err := validateFreshIssueEligibility(prePushIssue); err != nil {
+		return result, err
 	}
 	prePushBase, err := resolveTicketPRBase(repo, prePushIssue, runner)
 	if err != nil {
@@ -1286,6 +1292,25 @@ func OpenWorkPRWithOptions(repo RepoRef, issueNumber int, options WorkPROptions,
 	result.LocalGit = push.LocalGit
 	result.Warnings = appendUniqueStrings(result.Warnings, push.Warnings...)
 
+	preCreateIssue, err := fetchDevIssue(repo, issueNumber, runner)
+	if err != nil {
+		return result, err
+	}
+	if err := validateFreshIssueEligibility(preCreateIssue); err != nil {
+		return result, err
+	}
+	preCreateBase, err := resolveTicketPRBase(repo, preCreateIssue, runner)
+	if err != nil {
+		return result, err
+	}
+	if strings.TrimSpace(push.Branch) == strings.TrimSpace(base.BaseBranch) || strings.TrimSpace(push.Branch) == strings.TrimSpace(preCreateBase.BaseBranch) {
+		return result, fmt.Errorf("refusing to create ticket PR from resolved base branch %s; choose a work branch before opening the PR", push.Branch)
+	}
+	if strings.TrimSpace(preCreateBase.BaseBranch) != strings.TrimSpace(prePushBase.BaseBranch) && strings.TrimSpace(preCreateBase.BaseBranch) != strings.TrimSpace(base.BaseBranch) {
+		if err := validateRemoteBranchExists("origin", preCreateBase.BaseBranch, runner); err != nil {
+			return result, err
+		}
+	}
 	createTitle, createBody := "", ""
 	if customTitle {
 		createTitle = prTitle
@@ -1293,10 +1318,10 @@ func OpenWorkPRWithOptions(repo RepoRef, issueNumber int, options WorkPROptions,
 	if customBody {
 		createBody = prBody
 	}
-	createdBase := prePushBase
+	createdBase := preCreateBase
 	result.RecordedBase = createdBase.BaseBranch
 	result.RecordedBaseSource = createdBase.BaseSource
-	opened, err := openDevPRForIssue(repo, issueNumber, prePushIssue, DevPRCreateOptions{Draft: draft, Base: createdBase.BaseBranch, Title: createTitle, Body: createBody}, runner)
+	opened, err := openDevPRForIssue(repo, issueNumber, preCreateIssue, DevPRCreateOptions{Draft: draft, Base: createdBase.BaseBranch, Title: createTitle, Body: createBody}, runner)
 	if err != nil {
 		return result, err
 	}

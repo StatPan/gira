@@ -140,11 +140,11 @@ func TestBuildWorkspaceInitReportApplyWritesConfig(t *testing.T) {
 		t.Fatalf("new repo contract missing required finish policy:\n%s", got)
 	}
 	t.Chdir(dir)
-	if policy := loadFinishReviewPolicy(RepoRef{Owner: "StatPan", Name: "gira"}); policy.Value != FinishReviewPolicyRequired {
+	if policy := loadFinishReviewPolicy(RepoRef{Owner: "StatPan", Name: "backlog"}); policy.Value != FinishReviewPolicyRequired {
 		t.Fatalf("new repo contract policy = %+v, want required", policy)
 	}
-	if got := readText(t, report.ConfigPath); !strings.Contains(got, "repo: StatPan/gira\n") {
-		t.Fatalf("new repo contract should use checkout repo identity instead of inbox:\n%s", got)
+	if got := readText(t, report.ConfigPath); !strings.Contains(got, "repo: StatPan/backlog\n") {
+		t.Fatalf("no-origin repo contract should preserve inbox identity:\n%s", got)
 	}
 	if _, err := os.Stat(report.ConfigPath); err != nil {
 		t.Fatalf("config path not written: %v", err)

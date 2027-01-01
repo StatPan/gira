@@ -1,6 +1,7 @@
 package gira
 
 import (
+	"bytes"
 	"encoding/json"
 	"flag"
 	"fmt"
@@ -63,17 +64,54 @@ func (a *runLaunchAnchor) writeManifest(data []byte) error {
 }
 
 // BindManifest returns a copy of manifest that publishes prompt, log, and
-// manifest files through the binding's pinned directory handle.
+// manifest files through the binding's pinned directory handle. When the
+// recorded run directory is a lexical symlink path, the in-memory manifest
+// paths and command arguments are rebased onto the physical run directory so
+// the executor result destination cannot be redirected by retargeting the
+// symlink after launch.
 func (b RunExitWatcherBinding) BindManifest(manifest RunManifest) RunManifest {
 	if b.runDir == nil {
 		return manifest
 	}
+	physicalDir := filepath.Dir(b.ManifestPath)
+	oldDir := filepath.Dir(manifest.ManifestPath)
 	manifest.launchAnchor = &runLaunchAnchor{
 		dir:         b.runDir,
-		physicalDir: filepath.Dir(b.ManifestPath),
+		physicalDir: physicalDir,
 		dirIdentity: b.DirectoryID,
 	}
+	if oldDir != physicalDir {
+		manifest.ManifestPath = b.ManifestPath
+		manifest.PromptPath = rebaseRunDirectoryPath(oldDir, physicalDir, manifest.PromptPath)
+		manifest.EventLogPath = rebaseRunDirectoryPath(oldDir, physicalDir, manifest.EventLogPath)
+		manifest.StderrLogPath = rebaseRunDirectoryPath(oldDir, physicalDir, manifest.StderrLogPath)
+		manifest.ResultPath = rebaseRunDirectoryPath(oldDir, physicalDir, manifest.ResultPath)
+		commandChanged := false
+		for i, arg := range manifest.Command {
+			if arg == oldDir {
+				manifest.Command[i] = physicalDir
+				commandChanged = true
+			} else if strings.HasPrefix(arg, oldDir+string(filepath.Separator)) {
+				manifest.Command[i] = physicalDir + arg[len(oldDir):]
+				commandChanged = true
+			}
+		}
+		if commandChanged && strings.TrimSpace(manifest.CommandSummary) != "" {
+			manifest.CommandSummary = shellQuote(manifest.Command) + " < " + manifest.PromptPath + " > " + manifest.EventLogPath + " 2> " + manifest.StderrLogPath
+		}
+	}
 	return manifest
+}
+
+func rebaseRunDirectoryPath(oldDir, physicalDir, path string) string {
+	if strings.TrimSpace(path) == "" {
+		return path
+	}
+	rel, err := filepath.Rel(oldDir, filepath.Clean(path))
+	if err != nil || filepath.IsAbs(rel) || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return path
+	}
+	return filepath.Join(physicalDir, rel)
 }
 
 // DetachRunLaunchAnchor clears the in-memory publication binding before a
@@ -81,6 +119,15 @@ func (b RunExitWatcherBinding) BindManifest(manifest RunManifest) RunManifest {
 func DetachRunLaunchAnchor(manifest RunManifest) RunManifest {
 	manifest.launchAnchor = nil
 	return manifest
+}
+
+// VerifyRunLaunchBinding revalidates the pinned launch directory path and
+// identity when the manifest carries a launch binding.
+func (m RunManifest) VerifyRunLaunchBinding() error {
+	if m.launchAnchor == nil {
+		return nil
+	}
+	return m.launchAnchor.verify()
 }
 
 // BindRunExitWatcher resolves and pins the physical run directory for a
@@ -95,6 +142,24 @@ func BindRunExitWatcher(manifest RunManifest) (RunExitWatcherBinding, error) {
 	repo := strings.TrimSpace(manifest.Repo)
 	if runID == "" || repo == "" || manifest.Ticket <= 0 {
 		return RunExitWatcherBinding{}, fmt.Errorf("run id, repo, and ticket are required for the exit watcher binding")
+	}
+	if manifest.launchAnchor != nil {
+		anchor := manifest.launchAnchor
+		if err := anchor.verify(); err != nil {
+			return RunExitWatcherBinding{}, err
+		}
+		if filepath.Clean(anchor.physicalDir) != filepath.Clean(filepath.Dir(manifestPath)) {
+			return RunExitWatcherBinding{}, fmt.Errorf("reused launch binding does not match the recorded manifest path")
+		}
+		return RunExitWatcherBinding{
+			ManifestPath: filepath.Join(anchor.physicalDir, "manifest.json"),
+			DirectoryID:  anchor.dirIdentity,
+			RunID:        runID,
+			Repo:         repo,
+			Ticket:       manifest.Ticket,
+			runDir:       anchor.dir,
+			ownsDir:      false,
+		}, nil
 	}
 	var runDir *anchoredDir
 	ownsDir := false
@@ -190,23 +255,28 @@ func (b *RunExitWatcherBinding) Close() error {
 }
 
 func readManifestFromAnchoredDir(runDir *anchoredDir) (RunManifest, error) {
+	_, manifest, err := readManifestDataFromAnchoredDir(runDir)
+	return manifest, err
+}
+
+func readManifestDataFromAnchoredDir(runDir *anchoredDir) ([]byte, RunManifest, error) {
 	manifestFile, err := runDir.openRead("manifest.json")
 	if err != nil {
-		return RunManifest{}, err
+		return nil, RunManifest{}, err
 	}
 	data, readErr := io.ReadAll(manifestFile)
 	closeErr := manifestFile.Close()
 	if readErr != nil {
-		return RunManifest{}, readErr
+		return nil, RunManifest{}, readErr
 	}
 	if closeErr != nil {
-		return RunManifest{}, closeErr
+		return nil, RunManifest{}, closeErr
 	}
 	var manifest RunManifest
 	if err := json.Unmarshal(data, &manifest); err != nil {
-		return RunManifest{}, err
+		return nil, RunManifest{}, err
 	}
-	return manifest, nil
+	return data, manifest, nil
 }
 
 // RunExitWatcher is the hidden entry point for the detached process that
@@ -317,7 +387,7 @@ func refreshExitedRunAtManifestPath(manifestPath, dirIdentity, runID, repo strin
 	if currentIdentity := runDir.identityString(); currentIdentity == "" || currentIdentity != dirIdentity {
 		return RunManifest{}, false, fmt.Errorf("run directory identity changed after launch")
 	}
-	current, err := readManifestFromAnchoredDir(runDir)
+	manifestData, current, err := readManifestDataFromAnchoredDir(runDir)
 	if err != nil {
 		return RunManifest{}, false, fmt.Errorf("read run manifest: %w", err)
 	}
@@ -353,6 +423,13 @@ func refreshExitedRunAtManifestPath(manifestPath, dirIdentity, runID, repo strin
 		}
 		if currentIdentity := runDir.identityString(); currentIdentity == "" || currentIdentity != dirIdentity {
 			return fmt.Errorf("run directory identity changed before write")
+		}
+		latestData, _, err := readManifestDataFromAnchoredDir(runDir)
+		if err != nil {
+			return fmt.Errorf("reread run manifest before write: %w", err)
+		}
+		if !bytes.Equal(latestData, manifestData) {
+			return fmt.Errorf("run manifest changed during watcher refresh")
 		}
 		return nil
 	}); err != nil {

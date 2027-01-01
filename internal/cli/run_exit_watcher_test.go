@@ -2,9 +2,11 @@ package cli
 
 import (
 	"encoding/json"
+	"io"
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"testing"
 	"time"
 
@@ -46,8 +48,9 @@ exit 0
 			}
 			t.Setenv("PATH", fakeBin+string(os.PathListSeparator)+os.Getenv("PATH"))
 			stateRoot := t.TempDir()
+			var physicalRuns string
 			if tc.symlinkRuns {
-				physicalRuns := filepath.Join(t.TempDir(), "reviews")
+				physicalRuns = filepath.Join(t.TempDir(), "reviews")
 				if err := os.MkdirAll(physicalRuns, 0o700); err != nil {
 					t.Fatal(err)
 				}
@@ -77,7 +80,7 @@ exit 0
 				started.ResultSealRequired = gira.HasVerifiedRunStorage(started)
 				started.FillStoredResultIdentity()
 				return gira.WriteRunManifest(started)
-			})
+			}, io.Discard)
 			if err != nil {
 				t.Fatalf("startRunProcessImpl returned error: %v", err)
 			}
@@ -107,6 +110,21 @@ exit 0
 			}
 			if persisted.FinishedAt == "" || persisted.ResultSHA256 == "" {
 				t.Fatalf("watched manifest missing completion metadata: %+v", persisted)
+			}
+			if tc.symlinkRuns {
+				prefix := physicalRuns + string(os.PathSeparator)
+				if !strings.HasPrefix(persisted.ManifestPath, prefix) || !strings.HasPrefix(persisted.ResultPath, prefix) {
+					t.Fatalf("symlinked run paths were not rebound to the physical launch directory: manifest=%q result=%q", persisted.ManifestPath, persisted.ResultPath)
+				}
+				foundResultArg := false
+				for _, arg := range persisted.Command {
+					if arg == persisted.ResultPath {
+						foundResultArg = true
+					}
+				}
+				if !foundResultArg {
+					t.Fatalf("executor command did not target the bound physical result path: %+v", persisted.Command)
+				}
 			}
 		})
 	}

@@ -321,27 +321,32 @@ next refresh, and receipt generation refuses `not_reviewed` runs. A missing
 event log does not trigger this downgrade because external completion has no
 local tool trace to inspect. The run status next step directs the operator to
 start a new reviewer run, without changing the recorded verdict or retrying
-automatically. Before starting an `--exec` executor, the launcher binds the
-physical run directory handle and its launch-time identity, and opens the
-prompt, event log, stderr log, and published manifest through that pinned
-handle; manifest publication revalidates the bound path and identity before
-rename, and a binding mismatch aborts before the executor starts or the
-manifest is published. After publication the launcher starts a detached
-internal exit watcher bound to the physical manifest path, run-directory
-identity, run ID, repository, ticket, PID, and process-instance identity. When
-that executor exits, the watcher refreshes and persists the exact manifest
-without requiring a later status, receipt, or finish command, so completed and
-zero-tool reviewer runs leave `running` promptly and runs directories
-symlinked at launch still resolve to the bound physical directory; existing
-lazy refresh remains available. The watcher writes only while the directory
-identity and freshly reloaded run binding still match the launch binding and
-the run remains running, so it leaves already completed, externally completed,
-replaced, or rebound runs untouched, revalidates the bound path before the
-manifest rename, and treats an indeterminate process probe as still running so
-transient inspection failures cannot finalize a live executor. A watcher spawn
-failure or unavailable process identity after publication is reported on the
-start command's stderr without stopping the already-started executor; manual
-`run status` refresh remains the fallback. The launcher
+automatically. Before taking the `--exec` transition lock, the launcher binds
+the physical run directory handle and its launch-time identity, locks and
+reloads through that same anchored directory, and opens the prompt, event log,
+stderr log, and published manifest through that pinned handle. Run paths and
+executor command arguments are rebound to the physical directory so symlink
+retargeting cannot redirect result output, and manifest publication revalidates
+the bound path and identity before rename; a binding mismatch aborts before the
+executor starts or the manifest is published. After publication the launcher
+starts a detached internal exit watcher bound to the physical manifest path,
+run-directory identity, run ID, repository, ticket, PID, and process-instance
+identity. When that executor exits, the watcher refreshes and persists the
+exact manifest without requiring a later status, receipt, or finish command, so
+completed and zero-tool reviewer runs leave `running` promptly and runs
+directories symlinked at launch still resolve to the bound physical directory;
+existing lazy refresh remains available. The watcher writes only while the
+directory identity and freshly reloaded run binding still match the launch
+binding and the run remains running, so it leaves already completed, externally
+completed, replaced, or rebound runs untouched; immediately before the manifest
+rename it revalidates the bound path and identity and rejects a manifest whose
+bytes changed during refresh. An indeterminate process probe is treated as
+still running so transient inspection failures cannot finalize a live executor,
+while Darwin zero-length process lookups that x/sys reports as EIO count as a
+confirmed missing process. A watcher spawn failure or unavailable process
+identity after publication is reported on the start command's stderr without
+stopping the already-started executor; manual `run status` refresh remains the
+fallback. The launcher
 records a platform process-instance identity with the running PID, and liveness
 checks compare that identity so a zombie process (including one under an init
 that does not reap) or a reused PID is treated as exited instead of blocking

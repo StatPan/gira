@@ -26,7 +26,9 @@ func probeProcess(pid int, identity string) processProbeState {
 	}
 	kinfo, err := unix.SysctlKinfoProc("kern.proc.pid", pid)
 	if err != nil {
-		if errors.Is(err, unix.ESRCH) || errors.Is(err, unix.ENOENT) {
+		// x/sys returns EIO when kern.proc.pid yields a zero-length result for
+		// a reaped or missing process.
+		if errors.Is(err, unix.ESRCH) || errors.Is(err, unix.ENOENT) || errors.Is(err, unix.EIO) {
 			return processProbeExited
 		}
 		return processProbeIndeterminate

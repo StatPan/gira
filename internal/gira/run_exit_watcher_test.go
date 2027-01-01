@@ -151,6 +151,25 @@ func TestRunExitWatcherUsesRecordedManifestPathForSymlinkedRunsDirectory(t *test
 	if err := os.WriteFile(manifest.ManifestPath, append(encoded, '\n'), 0o600); err != nil {
 		t.Fatal(err)
 	}
+	binding, err := BindRunExitWatcher(manifest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	bound := binding.BindManifest(manifest)
+	_ = binding.Close()
+	prefix := physicalRuns + string(os.PathSeparator)
+	if !strings.HasPrefix(bound.ManifestPath, prefix) || !strings.HasPrefix(bound.ResultPath, prefix) {
+		t.Fatalf("bound manifest did not move to the physical run directory: manifest=%q result=%q", bound.ManifestPath, bound.ResultPath)
+	}
+	foundBoundResultArg := false
+	for _, arg := range bound.Command {
+		if arg == bound.ResultPath {
+			foundBoundResultArg = true
+		}
+	}
+	if !foundBoundResultArg {
+		t.Fatalf("bound command did not target the physical result path: %+v", bound.Command)
+	}
 	if err := waitForRunExit(exitWatchInput(t, manifest, manifest.PID, manifest.PIDIdentity, 10*time.Millisecond)); err != nil {
 		t.Fatalf("waitForRunExit returned error: %v", err)
 	}
@@ -241,6 +260,64 @@ func TestRunExitWatcherRejectsReplacedRunDirectoryAfterLaunchBinding(t *testing.
 	}
 	if originalPersisted.Status != "running" || originalPersisted.FinishedAt != "" {
 		t.Fatalf("watcher changed the original renamed directory: %+v", originalPersisted)
+	}
+}
+
+func TestRunExitWatcherRejectsConcurrentManifestChangeDuringResultInspection(t *testing.T) {
+	stateRoot := t.TempDir()
+	start, err := BuildRunStartReport(RunStartInput{
+		Repo:      RepoRef{Owner: "StatPan", Name: "gira"},
+		Ticket:    1082,
+		RunID:     "watch-concurrent-manifest-change",
+		StateRoot: stateRoot,
+		WorkDir:   t.TempDir(),
+		Apply:     true,
+		Exec:      true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	manifest := start.Manifest
+	manifest.PID = 999999
+	manifest.PIDIdentity = "test-identity"
+	writeRunTestFile(t, manifest.ResultPath, "done\n")
+	encoded, err := json.MarshalIndent(manifest, "", "  ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(manifest.ManifestPath, append(encoded, '\n'), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	input := exitWatchInput(t, manifest, manifest.PID, manifest.PIDIdentity, 10*time.Millisecond)
+	newer := manifest
+	newer.Status = "completed"
+	newer.FinishedAt = "2099-01-01T00:00:00Z"
+	newer.ResultSHA256 = "newer-writer-digest"
+	newerEncoded, err := json.MarshalIndent(newer, "", "  ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	previous := afterRunResultInspect
+	t.Cleanup(func() { afterRunResultInspect = previous })
+	afterRunResultInspect = func() {
+		afterRunResultInspect = func() {}
+		if err := os.WriteFile(input.ManifestPath, append(newerEncoded, '\n'), 0o600); err != nil {
+			t.Errorf("write concurrent manifest: %v", err)
+		}
+	}
+	if err := waitForRunExit(input); err == nil || !strings.Contains(err.Error(), "run manifest changed during watcher refresh") {
+		t.Fatalf("waitForRunExit concurrent manifest error = %v, want manifest change refusal", err)
+	}
+	data, err := os.ReadFile(input.ManifestPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var persisted RunManifest
+	if err := json.Unmarshal(data, &persisted); err != nil {
+		t.Fatal(err)
+	}
+	if persisted.FinishedAt != newer.FinishedAt || persisted.ResultSHA256 != newer.ResultSHA256 {
+		t.Fatalf("watcher overwrote a newer manifest: %+v", persisted)
 	}
 }
 

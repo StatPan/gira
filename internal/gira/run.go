@@ -400,11 +400,11 @@ func WriteRunManifest(manifest RunManifest) error {
 		return fmt.Errorf("encode run manifest: %w", err)
 	}
 	data = append(data, '\n')
-	if manifest.storage != nil {
-		return manifest.storage.writeManifest(manifest.ManifestPath, data)
-	}
 	if manifest.launchAnchor != nil {
 		return manifest.launchAnchor.writeManifest(data)
+	}
+	if manifest.storage != nil {
+		return manifest.storage.writeManifest(manifest.ManifestPath, data)
 	}
 	if err := writeRunManifestFileAtomic(manifest.ManifestPath, data); err != nil {
 		return fmt.Errorf("write run manifest: %w", err)
@@ -442,11 +442,18 @@ func writeRunManifestFileAtomic(path string, data []byte) error {
 }
 
 // LockRunManifest locks the run directory for a manifest state transition.
-// Verified manifests use the anchored handle; ordinary manifests lock the
-// directory path so launchers serialize with completion and status updates.
+// Verified manifests and pinned launch bindings use their anchored handle;
+// other ordinary manifests lock the directory path so launchers serialize with
+// completion and status updates.
 func LockRunManifest(manifest RunManifest) (func(), error) {
 	if manifest.storage != nil && manifest.storage.dir != nil {
 		return manifest.storage.dir.lock()
+	}
+	if manifest.launchAnchor != nil {
+		if err := manifest.launchAnchor.verify(); err != nil {
+			return nil, err
+		}
+		return manifest.launchAnchor.dir.lock()
 	}
 	if strings.TrimSpace(manifest.ManifestPath) == "" {
 		return nil, fmt.Errorf("run manifest path is required for locking")
@@ -463,6 +470,23 @@ func ReloadLockedRunManifest(manifest RunManifest) (RunManifest, error) {
 			return RunManifest{}, err
 		}
 		file, err := manifest.storage.dir.openRead("manifest.json")
+		if err != nil {
+			return RunManifest{}, fmt.Errorf("open persisted run manifest: %w", err)
+		}
+		readData, readErr := io.ReadAll(file)
+		closeErr := file.Close()
+		if readErr != nil {
+			return RunManifest{}, fmt.Errorf("read persisted run manifest: %w", readErr)
+		}
+		if closeErr != nil {
+			return RunManifest{}, fmt.Errorf("close persisted run manifest: %w", closeErr)
+		}
+		data = readData
+	} else if manifest.launchAnchor != nil {
+		if err := manifest.launchAnchor.verify(); err != nil {
+			return RunManifest{}, err
+		}
+		file, err := manifest.launchAnchor.dir.openRead("manifest.json")
 		if err != nil {
 			return RunManifest{}, fmt.Errorf("open persisted run manifest: %w", err)
 		}

@@ -3,6 +3,7 @@ package cli
 import (
 	"encoding/json"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -793,7 +794,7 @@ func TestRunStartVerifyLocalExecReportsStoredResultIdentity(t *testing.T) {
 	}
 	installRunStartPreviewStubs(t, previewBinding())
 	baseStart := startRunProcess
-	startRunProcess = func(manifest gira.RunManifest, publish runProcessPublisher) (int, error) {
+	startRunProcess = func(manifest gira.RunManifest, publish runProcessPublisher, stderr io.Writer) (int, error) {
 		prepared, err := gira.PrepareRunExecutor(manifest, manifest.Command)
 		if err != nil {
 			t.Fatalf("PrepareRunExecutor: %v", err)

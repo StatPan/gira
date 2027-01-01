@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -61,7 +62,7 @@ func installRunStartPreviewStubs(t *testing.T, binding *previewPRBinding) *[]gir
 		return report, nil
 	}
 	var execCalls []gira.RunManifest
-	startRunProcess = func(manifest gira.RunManifest, publish runProcessPublisher) (int, error) {
+	startRunProcess = func(manifest gira.RunManifest, publish runProcessPublisher, stderr io.Writer) (int, error) {
 		execCalls = append(execCalls, manifest)
 		if err := publish(4242, manifest); err != nil {
 			return 0, err
@@ -613,7 +614,7 @@ func TestRunStartRefusesIncompletePRDiscoveryFromRealHandoff(t *testing.T) {
 		startRunProcess = restoreExec
 	})
 	var execCalls []gira.RunManifest
-	startRunProcess = func(manifest gira.RunManifest, publish runProcessPublisher) (int, error) {
+	startRunProcess = func(manifest gira.RunManifest, publish runProcessPublisher, stderr io.Writer) (int, error) {
 		execCalls = append(execCalls, manifest)
 		if err := publish(4242, manifest); err != nil {
 			return 0, err
@@ -730,7 +731,7 @@ func TestRunStartFromPreviewRealHandoffBindingDriftIsRefused(t *testing.T) {
 		startRunProcess = restoreExec
 	})
 	var execCalls []gira.RunManifest
-	startRunProcess = func(manifest gira.RunManifest, publish runProcessPublisher) (int, error) {
+	startRunProcess = func(manifest gira.RunManifest, publish runProcessPublisher, stderr io.Writer) (int, error) {
 		execCalls = append(execCalls, manifest)
 		if err := publish(4242, manifest); err != nil {
 			return 0, err
@@ -849,7 +850,7 @@ func TestRunStartFromPreviewIncompleteFallbackThenGraphQLMatchRefuses(t *testing
 		startRunProcess = restoreExec
 	})
 	var execCalls []gira.RunManifest
-	startRunProcess = func(manifest gira.RunManifest, publish runProcessPublisher) (int, error) {
+	startRunProcess = func(manifest gira.RunManifest, publish runProcessPublisher, stderr io.Writer) (int, error) {
 		execCalls = append(execCalls, manifest)
 		if err := publish(4242, manifest); err != nil {
 			return 0, err
@@ -925,7 +926,7 @@ func TestRunStartZeroPRPreviewRefusesMalformedTimelineAndPullDetails(t *testing.
 		startRunProcess = restoreExec
 	})
 	var execCalls []gira.RunManifest
-	startRunProcess = func(manifest gira.RunManifest, publish runProcessPublisher) (int, error) {
+	startRunProcess = func(manifest gira.RunManifest, publish runProcessPublisher, stderr io.Writer) (int, error) {
 		execCalls = append(execCalls, manifest)
 		if err := publish(4242, manifest); err != nil {
 			return 0, err

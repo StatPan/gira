@@ -639,8 +639,9 @@ func refreshRunManifest(manifest RunManifest, now time.Time, inspect func(RunMan
 	if now.IsZero() {
 		now = time.Now().UTC()
 	}
-	if manifest.Status != "running" {
-		if manifest.Status == "completed" || manifest.Status == RunStatusNotReviewed {
+	normalizedStatus := strings.ToLower(strings.TrimSpace(manifest.Status))
+	if normalizedStatus != "running" {
+		if normalizedStatus == "completed" || normalizedStatus == RunStatusNotReviewed {
 			exists, hasContent, digest, identity, exitCode, err := inspect(manifest, manifest.ResultSealRequired, true)
 			if err != nil {
 				return manifest, false, fmt.Errorf("verify completed run result: %w", err)
@@ -663,21 +664,28 @@ func refreshRunManifest(manifest RunManifest, now time.Time, inspect func(RunMan
 				manifest.ResultSHA256 = digest
 				changed = true
 			}
-			if manifest.Status == "completed" {
+			canonicalStatus := normalizedStatus
+			if normalizedStatus == "completed" {
 				notReviewed, err := reviewerRunRecordedWithoutTools(manifest)
 				if err != nil {
 					return manifest, false, err
 				}
 				if notReviewed {
-					manifest.Status = RunStatusNotReviewed
-					changed = true
+					canonicalStatus = RunStatusNotReviewed
 				}
+			}
+			if manifest.Status != canonicalStatus {
+				manifest.Status = canonicalStatus
+				changed = true
 			}
 			return manifest, changed, nil
 		}
 		return manifest, false, nil
 	}
 	refreshed := manifest
+	if refreshed.Status != "running" {
+		refreshed.Status = "running"
+	}
 	refreshed.LastObservedAt = now.Format(time.RFC3339)
 	processAlive := manifest.PID > 0 && runProcessRunning(manifest.PID, manifest.PIDIdentity)
 	finalized := !processAlive

@@ -54,7 +54,7 @@ func writeRunTestFile(t *testing.T, path, content string) {
 	}
 }
 
-func markRunManifestCompleted(t *testing.T, manifest RunManifest) {
+func setRunManifestStatus(t *testing.T, manifest RunManifest, status string) {
 	t.Helper()
 	data, err := os.ReadFile(manifest.ManifestPath)
 	if err != nil {
@@ -64,8 +64,10 @@ func markRunManifestCompleted(t *testing.T, manifest RunManifest) {
 	if err := json.Unmarshal(data, &persisted); err != nil {
 		t.Fatal(err)
 	}
-	persisted.Status = "completed"
-	persisted.FinishedAt = "2027-01-02T01:03:00Z"
+	persisted.Status = status
+	if strings.EqualFold(strings.TrimSpace(status), "completed") || strings.EqualFold(strings.TrimSpace(status), RunStatusNotReviewed) {
+		persisted.FinishedAt = "2027-01-02T01:03:00Z"
+	}
 	encoded, err := json.MarshalIndent(persisted, "", "  ")
 	if err != nil {
 		t.Fatal(err)
@@ -73,6 +75,11 @@ func markRunManifestCompleted(t *testing.T, manifest RunManifest) {
 	if err := os.WriteFile(manifest.ManifestPath, append(encoded, '\n'), 0o600); err != nil {
 		t.Fatal(err)
 	}
+}
+
+func markRunManifestCompleted(t *testing.T, manifest RunManifest) {
+	t.Helper()
+	setRunManifestStatus(t, manifest, "completed")
 }
 
 func TestBuildRunStatusReportMarksZeroToolReviewerRunNotReviewed(t *testing.T) {
@@ -158,6 +165,48 @@ func TestBuildRunStatusReportDowngradesLegacyCompletedZeroToolReviewerRun(t *tes
 	}
 	if report.Manifest == nil || report.Manifest.Status != RunStatusNotReviewed {
 		t.Fatalf("legacy completed zero-tool run status = %+v, want %q", report.Manifest, RunStatusNotReviewed)
+	}
+}
+
+func TestBuildRunStatusReportNormalizesNoncanonicalCompletedStatuses(t *testing.T) {
+	tests := []struct {
+		name       string
+		status     string
+		eventLog   string
+		wantStatus string
+	}{
+		{name: "mixed case zero tool", status: "Completed", eventLog: testZeroToolEventLog, wantStatus: RunStatusNotReviewed},
+		{name: "whitespace zero tool", status: " \tCOMPLETED \n", eventLog: testZeroToolEventLog, wantStatus: RunStatusNotReviewed},
+		{name: "mixed case tool active", status: " Completed ", eventLog: testToolActivityEventLog, wantStatus: "completed"},
+		{name: "whitespace not reviewed", status: " NOT_REVIEWED ", eventLog: testZeroToolEventLog, wantStatus: RunStatusNotReviewed},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			stateRoot := t.TempDir()
+			start := startRunForReviewerTest(t, stateRoot, "review-noncanonical-status", "reviewer", true)
+			writeRunTestFile(t, start.Manifest.ResultPath, "판정: GO\n")
+			writeRunTestFile(t, start.Manifest.EventLogPath, tt.eventLog)
+			setRunManifestStatus(t, start.Manifest, tt.status)
+
+			report, err := BuildRunStatusReport(RunSelectInput{RunID: start.Manifest.RunID, StateRoot: stateRoot})
+			if err != nil {
+				t.Fatalf("BuildRunStatusReport returned error: %v", err)
+			}
+			if report.Manifest == nil || report.Manifest.Status != tt.wantStatus {
+				t.Fatalf("status = %+v, want %q", report.Manifest, tt.wantStatus)
+			}
+			data, err := os.ReadFile(start.Manifest.ManifestPath)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var persisted RunManifest
+			if err := json.Unmarshal(data, &persisted); err != nil {
+				t.Fatal(err)
+			}
+			if persisted.Status != tt.wantStatus {
+				t.Fatalf("persisted status = %q, want %q", persisted.Status, tt.wantStatus)
+			}
+		})
 	}
 }
 
@@ -372,6 +421,57 @@ func TestBuildReviewReceiptRejectsZeroToolReviewerRunWithoutProviderCalls(t *tes
 	}
 	if runner.calls != 0 {
 		t.Fatalf("zero-tool reviewer receipt made %d provider/policy calls before rejection", runner.calls)
+	}
+}
+
+func TestBuildReviewReceiptRejectsNoncanonicalCompletedZeroToolStatusWithoutProviderCalls(t *testing.T) {
+	for _, statusValue := range []string{"Completed", " COMPLETED ", "completed\t"} {
+		t.Run(strings.TrimSpace(statusValue), func(t *testing.T) {
+			stateRoot := t.TempDir()
+			manifest := writeReviewerRunFixture(t, stateRoot, "review-receipt-zero-tool-noncanonical", "reviewer", "recommended_action: approve\n")
+			setRunManifestStatus(t, manifest, statusValue)
+			writeRunTestFile(t, filepath.Join(filepath.Dir(manifest.ManifestPath), "events.jsonl"), testZeroToolEventLog)
+			runner := &failingReceiptRunner{}
+			_, err := BuildReviewReceiptReport(ReviewReceiptInput{
+				Repo:              RepoRef{Owner: "StatPan", Name: "gira"},
+				Ticket:            7,
+				RunID:             manifest.RunID,
+				StateRoot:         stateRoot,
+				ImplementerID:     "implementer-run",
+				ImplementerRunRef: "worker://implementer-run",
+				DryRun:            true,
+			}, nil, runner)
+			if err == nil || !strings.Contains(err.Error(), "no tool execution") || !strings.Contains(err.Error(), "new reviewer run") {
+				t.Fatalf("noncanonical zero-tool receipt error = %v, want not reviewed refusal", err)
+			}
+			if runner.calls != 0 {
+				t.Fatalf("noncanonical zero-tool receipt made %d provider/policy calls before rejection", runner.calls)
+			}
+		})
+	}
+}
+
+func TestBuildReviewReceiptAcceptsNoncanonicalCompletedToolActiveRun(t *testing.T) {
+	stateRoot := t.TempDir()
+	manifest := writeReviewerRunFixture(t, stateRoot, "review-receipt-tool-active-noncanonical", "reviewer", "recommended_action: approve\n")
+	setRunManifestStatus(t, manifest, " Completed ")
+	writeRunTestFile(t, filepath.Join(filepath.Dir(manifest.ManifestPath), "events.jsonl"), testToolActivityEventLog)
+	status := reviewReceiptTestStatus(reviewReceiptTestHead, reviewReceiptTestBase)
+	runner := &reviewReceiptTestRunner{login: "review-bot"}
+	report, err := BuildReviewReceiptReport(ReviewReceiptInput{
+		Repo:              RepoRef{Owner: "StatPan", Name: "gira"},
+		Ticket:            7,
+		RunID:             manifest.RunID,
+		StateRoot:         stateRoot,
+		ImplementerID:     "implementer-run",
+		ImplementerRunRef: "worker://implementer-run",
+		DryRun:            true,
+	}, &status, runner)
+	if err != nil {
+		t.Fatalf("tool-active noncanonical reviewer receipt returned error: %v", err)
+	}
+	if report.Verdict != "GO" {
+		t.Fatalf("receipt verdict = %q, want GO", report.Verdict)
 	}
 }
 

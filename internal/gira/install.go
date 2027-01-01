@@ -218,7 +218,7 @@ func FormatBootstrapInstallSummary(result InstallResult, repo RepoRef) string {
 
 func bootstrapContinuationTicketCommand(repo RepoRef, result InstallResult) string {
 	notes := "Continue bootstrap"
-	if strings.TrimSpace(result.Branch) != "" {
+	if trimASCIIWhitespace(result.Branch) != "" {
 		notes += " from " + result.Branch
 	}
 	if len(result.Conflicts) > 0 {

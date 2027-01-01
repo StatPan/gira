@@ -123,7 +123,7 @@ func BuildReviewReceiptReport(input ReviewReceiptInput, status *DevPRStatusResul
 	if !strings.EqualFold(strings.TrimSpace(manifest.Status), "completed") {
 		return ReviewReceiptReport{}, fmt.Errorf("run %q status is %q; a completed reviewer run is required", runID, manifest.Status)
 	}
-	if manifest.PullRequest <= 0 || !isFullCommitSHA(manifest.HeadSHA) || !isFullCommitSHA(manifest.BaseSHA) || strings.TrimSpace(manifest.BaseRef) == "" {
+	if manifest.PullRequest <= 0 || !isFullCommitSHA(manifest.HeadSHA) || !isFullCommitSHA(manifest.BaseSHA) || trimASCIIWhitespace(manifest.BaseRef) == "" {
 		return ReviewReceiptReport{}, fmt.Errorf("run %q has no reviewed pull request binding; start a new reviewer run so the reviewed head and base are recorded", runID)
 	}
 	resultPath := strings.TrimSpace(manifest.ResultPath)
@@ -155,12 +155,12 @@ func BuildReviewReceiptReport(input ReviewReceiptInput, status *DevPRStatusResul
 	if !status.Binding.Trusted || strings.HasPrefix(strings.TrimSpace(status.Binding.Source), "ambiguous_") {
 		return ReviewReceiptReport{}, fmt.Errorf("linked pull request #%d binding is ambiguous or untrusted; resolve the linked pull request before posting a receipt", status.PRNumber)
 	}
-	if !isFullCommitSHA(status.HeadSHA) || !isFullCommitSHA(status.BaseSHA) || strings.TrimSpace(status.Binding.BaseRef) == "" {
+	if !isFullCommitSHA(status.HeadSHA) || !isFullCommitSHA(status.BaseSHA) || trimASCIIWhitespace(status.Binding.BaseRef) == "" {
 		return ReviewReceiptReport{}, fmt.Errorf("linked pull request head, base, or base ref is unavailable")
 	}
 	if manifest.PullRequest != status.PRNumber ||
 		!strings.EqualFold(strings.TrimSpace(manifest.HeadSHA), strings.TrimSpace(status.HeadSHA)) ||
-		strings.TrimSpace(manifest.BaseRef) != strings.TrimSpace(status.Binding.BaseRef) ||
+		trimASCIIWhitespace(manifest.BaseRef) != trimASCIIWhitespace(status.Binding.BaseRef) ||
 		!strings.EqualFold(strings.TrimSpace(manifest.BaseSHA), strings.TrimSpace(status.BaseSHA)) {
 		return ReviewReceiptReport{}, fmt.Errorf("reviewer run %q reviewed PR #%d at head %s (base %s %s), but the linked pull request is now #%d at head %s (base %s %s); start a new reviewer run for the current head and base",
 			runID, manifest.PullRequest, valueOrUnknown(manifest.HeadSHA), valueOrUnknown(manifest.BaseRef), valueOrUnknown(manifest.BaseSHA),

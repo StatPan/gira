@@ -85,12 +85,12 @@ func StartDevBranchWithOptions(repo RepoRef, issueNumber int, options DevStartOp
 	if strings.TrimSpace(pattern) == "" {
 		pattern = DefaultDevBranchPattern
 	}
-	base := strings.TrimSpace(options.Base)
+	base := trimASCIIWhitespace(options.Base)
 	issue, err := fetchDevIssue(repo, issueNumber, runner)
 	if err != nil {
 		return DevStartResult{}, err
 	}
-	branch := strings.TrimSpace(options.Branch)
+	branch := trimASCIIWhitespace(options.Branch)
 	if branch == "" {
 		branch = formatDevBranch(pattern, issue.Number, issue.Title)
 	}

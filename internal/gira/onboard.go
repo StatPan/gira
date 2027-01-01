@@ -209,7 +209,7 @@ func repoAccessCheck(runner CommandRunner, repo RepoRef) (onboardRepoView, Onboa
 		}
 	}
 	branch := "unknown"
-	if view.DefaultBranchRef != nil && strings.TrimSpace(view.DefaultBranchRef.Name) != "" {
+	if view.DefaultBranchRef != nil && trimASCIIWhitespace(view.DefaultBranchRef.Name) != "" {
 		branch = view.DefaultBranchRef.Name
 	}
 	permission := strings.TrimSpace(view.ViewerPermission)
@@ -225,7 +225,7 @@ func repoAccessCheck(runner CommandRunner, repo RepoRef) (onboardRepoView, Onboa
 }
 
 func contentCheck(runner CommandRunner, repo RepoRef, branch string, path string, id string, description string) OnboardCheck {
-	if strings.TrimSpace(branch) == "" {
+	if trimASCIIWhitespace(branch) == "" {
 		return OnboardCheck{
 			ID:          id,
 			Description: description,

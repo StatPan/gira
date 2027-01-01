@@ -258,11 +258,11 @@ func openDevPRForIssue(repo RepoRef, issueNumber int, issue devStartIssue, optio
 		return DevPROpenResult{}, fmt.Errorf("PR body must include a closing reference for issue #%d, such as `Closes #%d`", issueNumber, issueNumber)
 	}
 	args := []string{"pr", "create", "--repo", repo.FullName(), "--title", title, "--body", body}
-	base := strings.TrimSpace(options.Base)
+	base := trimASCIIWhitespace(options.Base)
 	if base != "" {
 		args = append(args, "--base", base)
 	}
-	head := strings.TrimSpace(options.Head)
+	head := trimASCIIWhitespace(options.Head)
 	if head != "" {
 		args = append(args, "--head", head)
 	}
@@ -805,7 +805,7 @@ func restPRReviewsDecision(repo RepoRef, prNumber int, runner CommandRunner) str
 }
 
 func restBranchRequiresReviews(repo RepoRef, baseRef string, runner CommandRunner) bool {
-	baseRef = strings.TrimSpace(baseRef)
+	baseRef = trimASCIIWhitespace(baseRef)
 	if baseRef == "" {
 		return false
 	}
@@ -1362,7 +1362,7 @@ func finalizeDevPRStatus(repo RepoRef, result DevPRStatusResult, runner CommandR
 	if result.PRNumber <= 0 || len(result.Checks) > 0 || result.ChecksUnavailable || strings.EqualFold(strings.TrimSpace(result.State), "MERGED") {
 		return result
 	}
-	policy := resolveDevPRRequiredChecksPolicy(repo, strings.TrimSpace(result.Binding.BaseRef), runner)
+	policy := resolveDevPRRequiredChecksPolicy(repo, trimASCIIWhitespace(result.Binding.BaseRef), runner)
 	result.ChecksPolicy = &policy
 	if policy.State == DevPRChecksPolicyNoRequired {
 		result.Blockers = removeString(result.Blockers, "checks")
@@ -1372,7 +1372,7 @@ func finalizeDevPRStatus(repo RepoRef, result DevPRStatusResult, runner CommandR
 }
 
 func resolveDevPRRequiredChecksPolicy(repo RepoRef, baseRef string, runner CommandRunner) DevPRChecksPolicy {
-	baseRef = strings.TrimSpace(baseRef)
+	baseRef = trimASCIIWhitespace(baseRef)
 	if baseRef == "" {
 		return DevPRChecksPolicy{State: DevPRChecksPolicyUnknown, Source: "unavailable", Reason: "missing_base_ref"}
 	}
@@ -1785,12 +1785,12 @@ func resolveDevPRBindingPolicy(repo RepoRef, issueNumber int, runner CommandRunn
 
 func devPRBindingPolicyFromIssue(issue devStartIssue, runner CommandRunner, repo RepoRef) devPRBindingPolicy {
 	state := ParseTicketLifecycleState(issue.Body)
-	policy := devPRBindingPolicy{RecordedWorkBranch: strings.TrimSpace(state.WorkBranch)}
+	policy := devPRBindingPolicy{RecordedWorkBranch: state.WorkBranch}
 	if runner == nil {
 		return policy
 	}
 	resolved, err := resolveRepoBranchPolicy(repo, runner)
-	if err == nil && resolved.Source == "config" && strings.TrimSpace(resolved.FeatureBranchPattern) != "" {
+	if err == nil && resolved.Source == "config" && trimASCIIWhitespace(resolved.FeatureBranchPattern) != "" {
 		policy.ResolvedWorkBranch = formatDevBranch(resolved.FeatureBranchPattern, issue.Number, issue.Title)
 	}
 	return policy
@@ -1829,15 +1829,15 @@ func validateDevPRBinding(issueNumber int, pr prSummary, policy devPRBindingPoli
 	legacyExact := fmt.Sprintf("issue-%d", issueNumber)
 	legacyPrefix := legacyExact + "-"
 	expected := []string{}
-	for _, branch := range []string{strings.TrimSpace(policy.RecordedWorkBranch), strings.TrimSpace(policy.ResolvedWorkBranch), legacyPrefix, legacyExact} {
+	for _, branch := range []string{policy.RecordedWorkBranch, policy.ResolvedWorkBranch, legacyPrefix, legacyExact} {
 		if branch != "" && !containsString(expected, branch) {
 			expected = append(expected, branch)
 		}
 	}
 	binding := DevPRBinding{
 		Source:               "untrusted_branch",
-		HeadRef:              strings.TrimSpace(pr.HeadRefName),
-		BaseRef:              strings.TrimSpace(pr.BaseRefName),
+		HeadRef:              pr.HeadRefName,
+		BaseRef:              pr.BaseRefName,
 		ExpectedHeadPrefixes: expected,
 	}
 	if strings.EqualFold(pr.State, "MERGED") {
@@ -1848,12 +1848,12 @@ func validateDevPRBinding(issueNumber int, pr prSummary, policy devPRBindingPoli
 	if binding.HeadRef == "" {
 		return binding
 	}
-	if policy.RecordedWorkBranch != "" && binding.HeadRef == strings.TrimSpace(policy.RecordedWorkBranch) {
+	if policy.RecordedWorkBranch != "" && binding.HeadRef == policy.RecordedWorkBranch {
 		binding.Trusted = true
 		binding.Source = "recorded_work_branch"
 		return binding
 	}
-	if policy.ResolvedWorkBranch != "" && binding.HeadRef == strings.TrimSpace(policy.ResolvedWorkBranch) {
+	if policy.ResolvedWorkBranch != "" && binding.HeadRef == policy.ResolvedWorkBranch {
 		binding.Trusted = true
 		binding.Source = "branch_policy.feature_branch_pattern"
 		return binding

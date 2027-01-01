@@ -292,7 +292,7 @@ func loadRecordedReviewGateAtCommit(repo RepoRef, commitSHA string, runner Comma
 	}
 	baseBranches := make([]string, 0, len(gate.AllowedBaseBranches))
 	for _, raw := range gate.AllowedBaseBranches {
-		branch := strings.TrimSpace(raw)
+		branch := trimASCIIWhitespace(raw)
 		if branch == "" {
 			return nil, true, fmt.Errorf("%s at PR base %s has an empty allowed base branch", RecordedReviewGatePath, commitSHA)
 		}
@@ -462,7 +462,7 @@ func blockedFinishReview(evidence FinishReviewEvidence, blocker, remediation str
 // read-only check is shared by finish evaluation and by transitions that
 // mutate the pull request before evaluation, such as marking a draft ready.
 func finishReviewBaseFreshness(repo RepoRef, status DevPRStatusResult, runner CommandRunner) (baseSHA, tipSHA, blocker, remediation string) {
-	baseRef := strings.TrimSpace(status.Binding.BaseRef)
+	baseRef := trimASCIIWhitespace(status.Binding.BaseRef)
 	baseSHA = strings.TrimSpace(status.BaseSHA)
 	if baseRef == "" || !isFullCommitSHA(baseSHA) {
 		return baseSHA, "", "", ""
@@ -528,7 +528,7 @@ func recordedIndependentReviewEvidence(repo RepoRef, status DevPRStatusResult, p
 	// the receipt must name a reviewer run and an implementer run that differ
 	// in both identity and run reference. The recording account may be the PR
 	// author, so receipts are evaluated without an account-based exclusion.
-	baseRef := strings.TrimSpace(status.Binding.BaseRef)
+	baseRef := trimASCIIWhitespace(status.Binding.BaseRef)
 	strictRecorded := policy.Value == FinishReviewPolicyRecordedOnly
 	if baseRef == "" || !containsExactTrimmed(policy.RecordedReview.AllowedBaseBranches, baseRef) {
 		if strictRecorded {
@@ -737,7 +737,7 @@ func evaluateIndependentReviewReceipts(repo RepoRef, status DevPRStatusResult, p
 		lastReviewerID = strings.TrimSpace(receipt.Reviewer.ID)
 		current := strings.EqualFold(strings.TrimSpace(receipt.HeadSHA), strings.TrimSpace(status.HeadSHA)) &&
 			strings.EqualFold(strings.TrimSpace(receipt.BaseSHA), strings.TrimSpace(status.BaseSHA)) &&
-			strings.TrimSpace(receipt.BaseRef) == strings.TrimSpace(status.Binding.BaseRef)
+			trimASCIIWhitespace(receipt.BaseRef) == trimASCIIWhitespace(status.Binding.BaseRef)
 		if current && validateIndependentReviewReceipt(repo, status, policy, login, receipt) != nil {
 			unresolvedMalformed[review.ID] = strings.ToLower(login)
 			latest = independentReviewEvaluation{Blocker: "recorded_review_invalid", Remediation: "Replace the malformed recorded review with a valid versioned receipt that explicitly supersedes its review ID."}
@@ -847,7 +847,7 @@ func validateIndependentReviewReceiptHistory(repo RepoRef, prNumber int, policy 
 	if err != nil || !sameRepoRef(receiptRepo, repo) || receipt.PullRequest != prNumber {
 		return fmt.Errorf("receipt repository or PR does not match")
 	}
-	if !isFullCommitSHA(strings.TrimSpace(receipt.HeadSHA)) || !isFullCommitSHA(strings.TrimSpace(receipt.BaseSHA)) || strings.TrimSpace(receipt.BaseRef) == "" {
+	if !isFullCommitSHA(strings.TrimSpace(receipt.HeadSHA)) || !isFullCommitSHA(strings.TrimSpace(receipt.BaseSHA)) || trimASCIIWhitespace(receipt.BaseRef) == "" {
 		return fmt.Errorf("receipt head or base binding is incomplete")
 	}
 	if !strings.EqualFold(strings.TrimSpace(receipt.Recorder), recorder) || !containsFold(policy.RecordedReview.AllowedRecorders, recorder) {
@@ -906,7 +906,7 @@ func validateIndependentReviewReceipt(repo RepoRef, status DevPRStatusResult, po
 	if err := validateIndependentReviewReceiptHistory(repo, status.PRNumber, policy, recorder, receipt); err != nil {
 		return err
 	}
-	if !strings.EqualFold(strings.TrimSpace(receipt.HeadSHA), strings.TrimSpace(status.HeadSHA)) || !strings.EqualFold(strings.TrimSpace(receipt.BaseSHA), strings.TrimSpace(status.BaseSHA)) || strings.TrimSpace(receipt.BaseRef) != strings.TrimSpace(status.Binding.BaseRef) {
+	if !strings.EqualFold(strings.TrimSpace(receipt.HeadSHA), strings.TrimSpace(status.HeadSHA)) || !strings.EqualFold(strings.TrimSpace(receipt.BaseSHA), strings.TrimSpace(status.BaseSHA)) || trimASCIIWhitespace(receipt.BaseRef) != trimASCIIWhitespace(status.Binding.BaseRef) {
 		return fmt.Errorf("receipt head or base does not match current pull request")
 	}
 	return nil
@@ -947,9 +947,9 @@ func containsFold(values []string, target string) bool {
 }
 
 func containsExactTrimmed(values []string, target string) bool {
-	target = strings.TrimSpace(target)
+	target = trimASCIIWhitespace(target)
 	for _, value := range values {
-		if strings.TrimSpace(value) == target {
+		if trimASCIIWhitespace(value) == target {
 			return true
 		}
 	}

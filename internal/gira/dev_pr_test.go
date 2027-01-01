@@ -73,6 +73,23 @@ func TestOpenDevPRWithCustomTitleAndBody(t *testing.T) {
 	}
 }
 
+func TestOpenDevPRWithCreateOptionsPreservesUnicodeWhitespaceBranchIdentity(t *testing.T) {
+	repo := RepoRef{Owner: "StatPan", Name: "gira"}
+	base := "main\u00a0"
+	head := "feature\u00a0"
+	runner := devPRRunner{outputs: map[string][]byte{
+		"gh api repos/StatPan/gira/issues/60": []byte(`{"number":60,"title":"Add PR loop","state":"open","labels":[{"name":"status:ready"}]}`),
+		"gh pr create --repo StatPan/gira --title feat: Add PR loop --body Closes #60 --base " + base + " --head " + head: []byte("https://github.com/StatPan/gira/pull/99\n"),
+	}}
+	result, err := OpenDevPRWithCreateOptions(repo, 60, DevPRCreateOptions{Base: base, Head: head}, runner)
+	if err != nil {
+		t.Fatalf("OpenDevPRWithCreateOptions rejected Unicode whitespace branch refs: %v", err)
+	}
+	if result.Base != base || result.PRNumber != 99 {
+		t.Fatalf("unexpected explicit ref result: %+v", result)
+	}
+}
+
 func TestOpenDevPRRejectsCustomBodyWithoutClosingReference(t *testing.T) {
 	repo := RepoRef{Owner: "StatPan", Name: "gira"}
 	calls := []string{}

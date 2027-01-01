@@ -2677,6 +2677,49 @@ func TestPrepareWorkPRBranchPushRejectsUnsupportedFetchMappings(t *testing.T) {
 	}
 }
 
+func TestPrepareWorkPRBranchPushPreservesUnicodeWhitespaceBranchIdentity(t *testing.T) {
+	expectedBranch := "issue-126-work-command"
+	actualBranch := expectedBranch + "\u00a0"
+	url := []byte("https://github.com/Org/demo.git\n")
+	runner := &workRunner{outputs: map[string][]byte{
+		"git branch --show-current":                           []byte(actualBranch + "\n"),
+		"git remote get-url origin":                           url,
+		"git remote get-url --push --all origin":              url,
+		"git rev-parse --verify refs/heads/" + expectedBranch: []byte("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n"),
+		"git rev-parse --verify refs/heads/" + actualBranch:   []byte("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\n"),
+	}}
+	push, err := prepareWorkPRBranchPush(ParseRepoRefMust("Org/demo"), devStartIssue{Number: 126, Title: "Work command"}, 126, "main", true, runner)
+	if err != nil {
+		t.Fatalf("prepareWorkPRBranchPush rejected valid Unicode whitespace branch: %v", err)
+	}
+	if push.Branch != actualBranch || push.Commit != "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb" {
+		t.Fatalf("checkout branch %q plan=%+v", actualBranch, push)
+	}
+}
+
+func TestOpenWorkPRDryRunPreservesUnicodeWhitespaceBranchIdentity(t *testing.T) {
+	repo := RepoRef{Owner: "StatPan", Name: "gira"}
+	expectedBranch := "issue-126-work-command"
+	actualBranch := expectedBranch + "\u00a0"
+	runner := &workRunner{outputs: map[string][]byte{
+		"gh api repos/StatPan/gira/issues/126":                     []byte(`{"number":126,"title":"Work command","state":"open","labels":[{"name":"status:in-progress"}]}`),
+		"gh api repos/StatPan/gira/issues/126/timeline --paginate": workTimelineEmpty(),
+		"gh pr list --repo StatPan/gira --state all --search repo:StatPan/gira is:pr 126 --json number,title,body,state,url,author,reviewDecision,isDraft,mergeStateStatus,statusCheckRollup,headRefName,baseRefName,headRefOid,baseRefOid --limit 20": []byte(`[]`),
+		"git branch --show-current":                           []byte(actualBranch + "\n"),
+		"git rev-parse --verify refs/heads/" + expectedBranch: []byte("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n"),
+		"git rev-parse --verify refs/heads/" + actualBranch:   []byte("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\n"),
+	}, errs: map[string]error{
+		"git rev-parse --abbrev-ref --symbolic-full-name @{u}": fmt.Errorf("fatal: no upstream configured: exit status 128"),
+	}}
+	result, err := OpenWorkPR(repo, 126, true, false, runner)
+	if err != nil {
+		t.Fatalf("OpenWorkPR dry-run rejected Unicode whitespace branch: %v", err)
+	}
+	if result.Branch != actualBranch || result.BranchPush != "planned" {
+		t.Fatalf("OpenWorkPR selected branch %q push %q, want %q planned", result.Branch, result.BranchPush, actualBranch)
+	}
+}
+
 func TestPrepareWorkPRBranchPushReplacesMultivaluedUpstreamMerge(t *testing.T) {
 	repo := ParseRepoRefMust("StatPan/gira")
 	local, remote := initRealPushTestRepositories(t)
@@ -2868,5 +2911,51 @@ func TestPrepareWorkPRBranchPushPreservesAppliedEvidenceAfterLaterPushURLFailure
 	push, err := prepareWorkPRBranchPush(repo, devStartIssue{Number: 126, Title: "Work command"}, 126, "main", false, runner)
 	if err == nil || push.Status != "applied" || push.Commit != "abc123" || push.Branch != branch {
 		t.Fatalf("later push URL failure lost earlier publication evidence: push=%+v err=%v", push, err)
+	}
+}
+
+func TestBranchPolicyPreservesUnicodeWhitespaceBranchIdentity(t *testing.T) {
+	base := "main\u00a0"
+	policy, err := ResolveBranchPolicy(&BranchPolicyConfig{
+		Mode:            BranchPolicyModeCustom,
+		DefaultBase:     base,
+		DevelopmentBase: base,
+		ProductionBase:  base,
+		DefaultTarget:   "default",
+		Targets:         map[string]string{"default": base},
+		PRBaseSource:    BranchPolicyPRBaseRecordedTicketBase,
+		StartMode:       BranchStartModeAuto,
+	}, "main")
+	if err != nil {
+		t.Fatalf("ResolveBranchPolicy rejected a Git-compatible branch name: %v", err)
+	}
+	if policy.DefaultBase != base || policy.Targets["default"] != base {
+		t.Fatalf("branch policy changed Unicode whitespace identity: %+v", policy)
+	}
+	if !branchPolicyAllowsBase(policy, base) {
+		t.Fatalf("branch policy rejected its configured branch %q", base)
+	}
+	if branchPolicyAllowsBase(policy, "main") {
+		t.Fatalf("branch policy conflated %q with %q", base, "main")
+	}
+	if err := validateRecordedTicketBase(policy, TicketLifecycleState{BaseBranch: base}); err != nil {
+		t.Fatalf("recorded base %q was rejected: %v", base, err)
+	}
+	if err := validateRecordedTicketBase(policy, TicketLifecycleState{BaseBranch: "main"}); err == nil {
+		t.Fatalf("recorded base %q was accepted for policy branch %q", "main", base)
+	}
+	trimmedPolicy, err := ResolveBranchPolicy(&BranchPolicyConfig{
+		Mode:          BranchPolicyModeCustom,
+		DefaultBase:   "main",
+		DefaultTarget: "default",
+		Targets:       map[string]string{"default": "main"},
+		PRBaseSource:  BranchPolicyPRBaseRecordedTicketBase,
+		StartMode:     BranchStartModeAuto,
+	}, "main")
+	if err != nil {
+		t.Fatalf("ResolveBranchPolicy rejected main: %v", err)
+	}
+	if err := validateRecordedTicketBase(trimmedPolicy, TicketLifecycleState{BaseBranch: base}); err == nil {
+		t.Fatalf("recorded base %q was accepted for policy branch %q", base, "main")
 	}
 }

@@ -307,7 +307,7 @@ func BuildRunStartReport(input RunStartInput) (RunStartReport, error) {
 		ResultPath:     resultPath,
 		PullRequest:    input.PullRequest,
 		HeadSHA:        strings.TrimSpace(input.HeadSHA),
-		BaseRef:        strings.TrimSpace(input.BaseRef),
+		BaseRef:        trimASCIIWhitespace(input.BaseRef),
 		BaseSHA:        strings.TrimSpace(input.BaseSHA),
 		Command:        command,
 		CommandSummary: shellQuote(command) + " < " + promptPath + " > " + eventLogPath + " 2> " + stderrLogPath,

@@ -290,7 +290,7 @@ func goalStatusPRForIssue(repo RepoRef, issue devStartIssue, prs []prSummary, in
 		}
 	}
 	policy := devPRBindingPolicyFromIssue(issue, nil, repo)
-	if repoPolicy != nil && repoPolicy.Source == "config" && strings.TrimSpace(repoPolicy.FeatureBranchPattern) != "" {
+	if repoPolicy != nil && repoPolicy.Source == "config" && trimASCIIWhitespace(repoPolicy.FeatureBranchPattern) != "" {
 		policy.ResolvedWorkBranch = formatDevBranch(repoPolicy.FeatureBranchPattern, issue.Number, issue.Title)
 	}
 	if len(candidates) == 0 {

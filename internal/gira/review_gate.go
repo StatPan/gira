@@ -221,7 +221,7 @@ func (c GHReviewGateClient) MergePRAtHead(number int, headSHA, headRefName strin
 	if !result.Merged {
 		return fmt.Errorf("merge of PR #%d was not completed immediately; finish_review_policy cannot be rechecked for a deferred merge", number)
 	}
-	if headRefName = strings.TrimSpace(headRefName); headRefName != "" {
+	if headRefName = trimASCIIWhitespace(headRefName); headRefName != "" {
 		// Branch cleanup is best effort after the already-completed merge.
 		_, _ = c.runner.Run("gh", "api", "-X", "DELETE", fmt.Sprintf("repos/%s/git/refs/heads/%s", c.repo.FullName(), headRefName))
 	}
@@ -730,7 +730,7 @@ func (c GHReviewGateClient) EvaluateFinishReviewPolicy(number int) (FinishPolicy
 	// Only same-repository branches are safe to delete in the base repo.
 	headRefName := ""
 	if !pr.IsCrossRepository {
-		headRefName = strings.TrimSpace(pr.HeadRefName)
+		headRefName = trimASCIIWhitespace(pr.HeadRefName)
 	}
 	reviewDecision := strings.ToUpper(strings.TrimSpace(pr.ReviewDecision))
 	state := strings.ToUpper(strings.TrimSpace(pr.State))

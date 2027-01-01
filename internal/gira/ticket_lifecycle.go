@@ -32,8 +32,8 @@ func ParseTicketLifecycleState(text string) TicketLifecycleState {
 		if !ok {
 			continue
 		}
-		value = strings.TrimSpace(value)
-		switch strings.ToLower(strings.TrimSpace(key)) {
+		value = trimASCIIWhitespace(value)
+		switch strings.ToLower(trimASCIIWhitespace(key)) {
 		case "base_branch":
 			state.BaseBranch = value
 		case "base_source":
@@ -97,7 +97,7 @@ func extractTicketLifecycleManagedBlock(text string, startMarker string, endMark
 	if end < 0 {
 		return ""
 	}
-	return strings.TrimSpace(text[start : start+end])
+	return trimASCIIWhitespace(text[start : start+end])
 }
 
 func replaceTicketLifecycleManagedBlock(body string, startMarker string, endMarker string, block string) string {
@@ -116,9 +116,14 @@ func replaceTicketLifecycleManagedBlock(body string, startMarker string, endMark
 	return strings.TrimRight(body, "\n") + "\n\n" + strings.TrimSpace(block) + "\n"
 }
 
+func trimASCIIWhitespace(value string) string {
+	return strings.Trim(value, " \t\r\n\v\f")
+}
+
 func writeLifecycleLine(b *strings.Builder, key string, value string) {
-	if strings.TrimSpace(value) == "" {
+	value = trimASCIIWhitespace(value)
+	if value == "" {
 		return
 	}
-	fmt.Fprintf(b, "%s: %s\n", key, strings.TrimSpace(value))
+	fmt.Fprintf(b, "%s: %s\n", key, value)
 }

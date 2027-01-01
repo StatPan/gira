@@ -343,7 +343,7 @@ func QueueTakeApprovalEvidence(report QueueTakeReport) *ApprovalEvidence {
 		{Action: "queue:select", Target: fmt.Sprintf("%s#%d", item.Repo, item.Issue), Detail: item.SelectionReason},
 		{Action: "ticket_start:delegate", Target: fmt.Sprintf("%s#%d", item.Repo, item.Issue), Detail: "use ticket start branch and status policy"},
 	}
-	if report.StartResult != nil && strings.TrimSpace(report.StartResult.Branch) != "" {
+	if report.StartResult != nil && trimASCIIWhitespace(report.StartResult.Branch) != "" {
 		action := "branch:create_or_reuse"
 		if report.StartResult.BranchStrategy == "current" || report.StartResult.BranchStrategy == "adopt" {
 			action = "branch:bind"
@@ -369,7 +369,7 @@ func QueueTakeApprovalEvidence(report QueueTakeReport) *ApprovalEvidence {
 func queueTakeCommandForStart(item WorkspaceQueueItem, role string, profile string, mode string, start *WorkStartResult) string {
 	command := QueueTakeCommand(item, role, profile, "")
 	if start != nil {
-		if selection := strings.TrimSpace(start.BranchSelection); selection != "" {
+		if selection := trimASCIIWhitespace(start.BranchSelection); selection != "" {
 			effective := selection
 			if effective == "auto" {
 				switch start.BranchStrategy {
@@ -386,7 +386,7 @@ func queueTakeCommandForStart(item WorkspaceQueueItem, role string, profile stri
 			command += " --create"
 		} else if start.BranchStrategy == "current" {
 			command += " --current"
-		} else if start.BranchStrategy == "adopt" && strings.TrimSpace(start.Branch) != "" {
+		} else if start.BranchStrategy == "adopt" && trimASCIIWhitespace(start.Branch) != "" {
 			command += " --adopt " + QuoteShellArg(start.Branch)
 		}
 	}

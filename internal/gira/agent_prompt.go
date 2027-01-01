@@ -234,13 +234,13 @@ func agentPromptEvidence(pr *AgentPromptPR) *AgentPromptEvidence {
 
 func annotateAgentPromptPRBranchContext(pr *AgentPromptPR, issue devStartIssue) {
 	state := ParseTicketLifecycleState(issue.Body)
-	recorded := strings.TrimSpace(state.BaseBranch)
+	recorded := trimASCIIWhitespace(state.BaseBranch)
 	if recorded == "" {
 		return
 	}
 	pr.RecordedBase = recorded
-	pr.RecordedBaseSource = strings.TrimSpace(state.BaseSource)
-	actual := strings.TrimSpace(pr.BaseRefName)
+	pr.RecordedBaseSource = trimASCIIWhitespace(state.BaseSource)
+	actual := trimASCIIWhitespace(pr.BaseRefName)
 	if actual == "" || actual == recorded {
 		return
 	}
@@ -298,10 +298,10 @@ func RenderAgentPrompt(report AgentPromptReport) string {
 		if strings.TrimSpace(report.PR.URL) != "" {
 			fmt.Fprintf(&b, "- URL: %s\n", report.PR.URL)
 		}
-		if strings.TrimSpace(report.PR.HeadRefName) != "" {
+		if trimASCIIWhitespace(report.PR.HeadRefName) != "" {
 			fmt.Fprintf(&b, "- Head: `%s`\n", report.PR.HeadRefName)
 		}
-		if strings.TrimSpace(report.PR.BaseRefName) != "" {
+		if trimASCIIWhitespace(report.PR.BaseRefName) != "" {
 			fmt.Fprintf(&b, "- Base: `%s`\n", report.PR.BaseRefName)
 		}
 		if strings.TrimSpace(report.PR.RecordedBase) != "" {

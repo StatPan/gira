@@ -64,8 +64,8 @@ func runLocalCleanup(repo RepoRef, runner CommandRunner, dryRun bool, merged boo
 	if knownPRStatus == nil {
 		return skipAll("missing_pr_status")
 	}
-	ticketBranch := strings.TrimSpace(knownPRStatus.Binding.HeadRef)
-	baseBranch := strings.TrimSpace(knownPRStatus.Binding.BaseRef)
+	ticketBranch := trimASCIIWhitespace(knownPRStatus.Binding.HeadRef)
+	baseBranch := trimASCIIWhitespace(knownPRStatus.Binding.BaseRef)
 	prHeadSHA := strings.TrimSpace(knownPRStatus.HeadSHA)
 	cleanup.TicketBranch = ticketBranch
 	cleanup.BaseBranch = baseBranch
@@ -794,7 +794,7 @@ func localWorktreeReservedBranches(runner CommandRunner, records []localWorktree
 				}
 				continue
 			}
-			branch := strings.TrimSpace(string(data))
+			branch := trimGitLineOutput(data)
 			branch = strings.TrimPrefix(branch, "refs/heads/")
 			if branch == "" || IsFullCommitSHA(branch) {
 				continue

@@ -817,7 +817,7 @@ func validateFinishHeadIdentity(repo RepoRef, issueNumber int, expectedHeadSHA s
 	if initial.Binding.BaseRef == "" || observed.Binding.BaseRef == "" {
 		return "pr_base_mismatch", fmt.Sprintf("%s: target base branch identity is unavailable", phase)
 	}
-	if strings.TrimSpace(initial.Binding.BaseRef) != strings.TrimSpace(observed.Binding.BaseRef) {
+	if trimASCIIWhitespace(initial.Binding.BaseRef) != trimASCIIWhitespace(observed.Binding.BaseRef) {
 		return "pr_base_mismatch", fmt.Sprintf("%s: target base branch changed from %s to %s", phase, initial.Binding.BaseRef, observed.Binding.BaseRef)
 	}
 	if !observed.ClosingReference || !observed.Binding.Trusted {
@@ -1007,7 +1007,7 @@ func revalidateRecordedReviewBeforeMerge(repo RepoRef, issueNumber int, reviewed
 	if fresh.PRNumber != reviewed.PRNumber || !strings.EqualFold(strings.TrimSpace(fresh.State), "OPEN") || fresh.IsDraft || !fresh.ClosingReference || !fresh.Binding.Trusted ||
 		!strings.EqualFold(strings.TrimSpace(fresh.HeadSHA), strings.TrimSpace(reviewed.HeadSHA)) ||
 		!strings.EqualFold(strings.TrimSpace(fresh.BaseSHA), strings.TrimSpace(reviewed.BaseSHA)) ||
-		strings.TrimSpace(fresh.Binding.BaseRef) != strings.TrimSpace(reviewed.Binding.BaseRef) {
+		trimASCIIWhitespace(fresh.Binding.BaseRef) != trimASCIIWhitespace(reviewed.Binding.BaseRef) {
 		return fresh, FinishReviewEvidence{}, fmt.Errorf("PR identity, head, base, draft, state, closing reference, or branch binding changed since review")
 	}
 	for _, blocker := range fresh.Blockers {
@@ -1133,7 +1133,7 @@ func finishMergePRViaRESTForStatus(repo RepoRef, expected DevPRStatusResult, run
 	}
 	if !strings.EqualFold(strings.TrimSpace(pr.Head.SHA), headSHA) ||
 		!strings.EqualFold(strings.TrimSpace(pr.Base.SHA), strings.TrimSpace(expected.BaseSHA)) ||
-		strings.TrimSpace(pr.Base.Ref) != strings.TrimSpace(expected.Binding.BaseRef) {
+		trimASCIIWhitespace(pr.Base.Ref) != trimASCIIWhitespace(expected.Binding.BaseRef) {
 		return "", fmt.Errorf("PR #%d changed its reviewed head or base before REST merge", prNumber)
 	}
 	if _, err := runner.Run("gh", "api", "-X", "PUT", fmt.Sprintf("repos/%s/pulls/%d/merge", repo.FullName(), prNumber), "-f", "merge_method=squash", "-f", "sha="+headSHA); err != nil {
@@ -1873,7 +1873,7 @@ func planLocalBaseSync(repo RepoRef, runner CommandRunner, dryRun bool, knownPRS
 	}
 	targetBranch := ""
 	if knownPRStatus != nil {
-		targetBranch = strings.TrimSpace(knownPRStatus.Binding.BaseRef)
+		targetBranch = trimASCIIWhitespace(knownPRStatus.Binding.BaseRef)
 	}
 	if targetBranch == "" {
 		local.Skipped = true
@@ -1910,7 +1910,7 @@ func planLocalBaseSync(repo RepoRef, runner CommandRunner, dryRun bool, knownPRS
 		actions = append(actions, WorkFinishAction{Action: "local:sync_base", Status: "skipped", Detail: local.Reason})
 		return local, actions
 	}
-	local.Branch = strings.TrimSpace(string(branchOut))
+	local.Branch = trimGitLineOutput(branchOut)
 	statusOut, err := runner.Run("git", "status", "--porcelain")
 	if err != nil {
 		local.Skipped = true
@@ -1945,9 +1945,9 @@ func planLocalBaseSync(repo RepoRef, runner CommandRunner, dryRun bool, knownPRS
 }
 
 func branchCheckedOutInWorktree(output string, branch string) bool {
-	want := "branch refs/heads/" + strings.TrimSpace(branch)
+	want := "branch refs/heads/" + branch
 	for _, line := range strings.Split(output, "\n") {
-		if strings.TrimSpace(line) == want {
+		if trimASCIIWhitespace(line) == want {
 			return true
 		}
 	}

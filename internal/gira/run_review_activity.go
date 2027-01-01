@@ -87,12 +87,10 @@ func reviewerEventLogToolActivity(runDir *anchoredDir) (bool, bool, error) {
 }
 
 func isReviewerToolExecutionItem(itemType string) bool {
-	normalized := strings.ToLower(strings.TrimSpace(itemType))
-	switch normalized {
+	switch strings.ToLower(strings.TrimSpace(itemType)) {
 	case "command_execution", "file_change", "mcp_tool_call", "web_search", "computer_use":
 		return true
-	case "", "agent_message", "reasoning", "todo_list":
+	default:
 		return false
 	}
-	return strings.HasSuffix(normalized, "_call") || strings.Contains(normalized, "tool")
 }

@@ -175,6 +175,56 @@ func TestBuildRunStatusReportKeepsReviewerRunWithoutEventLogCompleted(t *testing
 	}
 }
 
+func TestIsReviewerToolExecutionItemOnlyAcceptsExecutionTypes(t *testing.T) {
+	for _, itemType := range []string{
+		"command_execution",
+		"file_change",
+		"mcp_tool_call",
+		"web_search",
+		"computer_use",
+		" Command_Execution ",
+	} {
+		if !isReviewerToolExecutionItem(itemType) {
+			t.Errorf("isReviewerToolExecutionItem(%q) = false, want true", itemType)
+		}
+	}
+	for _, itemType := range []string{
+		"",
+		"agent_message",
+		"reasoning",
+		"todo_list",
+		"tool_metadata",
+		"not_a_tool",
+		"local_shell_call",
+		"custom_tool_call",
+	} {
+		if isReviewerToolExecutionItem(itemType) {
+			t.Errorf("isReviewerToolExecutionItem(%q) = true, want false", itemType)
+		}
+	}
+}
+
+func TestReviewerUnknownToolLikeItemDoesNotCountAsToolActivity(t *testing.T) {
+	stateRoot := t.TempDir()
+	start := startRunForReviewerTest(t, stateRoot, "review-tool-metadata-only", "reviewer", true)
+	writeRunTestFile(t, start.Manifest.ResultPath, "판정: GO\n")
+	writeRunTestFile(t, start.Manifest.EventLogPath, `{"type":"thread.started"}
+{"type":"turn.started"}
+{"type":"item.completed","item":{"id":"item_0","type":"tool_metadata","text":"metadata"}}
+{"type":"item.completed","item":{"id":"item_1","type":"custom_tool_call","name":"metadata"}}
+{"type":"item.completed","item":{"id":"item_2","type":"agent_message","text":"판정: GO"}}
+{"type":"turn.completed"}
+`)
+
+	report, err := BuildRunStatusReport(RunSelectInput{RunID: start.Manifest.RunID, StateRoot: stateRoot})
+	if err != nil {
+		t.Fatalf("BuildRunStatusReport returned error: %v", err)
+	}
+	if report.Manifest == nil || report.Manifest.Status != RunStatusNotReviewed {
+		t.Fatalf("unknown tool-like item reviewer run status = %+v, want %q", report.Manifest, RunStatusNotReviewed)
+	}
+}
+
 func TestReviewerZeroToolEventLogIgnoresTodoOnlyActivity(t *testing.T) {
 	stateRoot := t.TempDir()
 	start := startRunForReviewerTest(t, stateRoot, "review-todo-only", "reviewer", true)
@@ -291,6 +341,37 @@ func TestBuildReviewReceiptRejectsZeroToolReviewerRun(t *testing.T) {
 	}
 	if persisted.Status != RunStatusNotReviewed {
 		t.Fatalf("persisted receipt run status = %q, want %q", persisted.Status, RunStatusNotReviewed)
+	}
+}
+
+type failingReceiptRunner struct {
+	calls int
+}
+
+func (r *failingReceiptRunner) Run(string, ...string) ([]byte, error) {
+	r.calls++
+	return nil, os.ErrPermission
+}
+
+func TestBuildReviewReceiptRejectsZeroToolReviewerRunWithoutProviderCalls(t *testing.T) {
+	stateRoot := t.TempDir()
+	manifest := writeReviewerRunFixture(t, stateRoot, "review-receipt-zero-tool-nil-status", "reviewer", "recommended_action: approve\n")
+	writeRunTestFile(t, filepath.Join(filepath.Dir(manifest.ManifestPath), "events.jsonl"), testZeroToolEventLog)
+	runner := &failingReceiptRunner{}
+	_, err := BuildReviewReceiptReport(ReviewReceiptInput{
+		Repo:              RepoRef{Owner: "StatPan", Name: "gira"},
+		Ticket:            7,
+		RunID:             manifest.RunID,
+		StateRoot:         stateRoot,
+		ImplementerID:     "implementer-run",
+		ImplementerRunRef: "worker://implementer-run",
+		DryRun:            true,
+	}, nil, runner)
+	if err == nil || !strings.Contains(err.Error(), "no tool execution") || !strings.Contains(err.Error(), "new reviewer run") {
+		t.Fatalf("zero-tool reviewer receipt error = %v, want not reviewed refusal", err)
+	}
+	if runner.calls != 0 {
+		t.Fatalf("zero-tool reviewer receipt made %d provider/policy calls before rejection", runner.calls)
 	}
 }
 

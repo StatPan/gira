@@ -87,14 +87,21 @@ func (b RunExitWatcherBinding) BindManifest(manifest RunManifest) RunManifest {
 		manifest.StderrLogPath = rebaseRunDirectoryPath(oldDir, physicalDir, manifest.StderrLogPath)
 		manifest.ResultPath = rebaseRunDirectoryPath(oldDir, physicalDir, manifest.ResultPath)
 		commandChanged := false
+		rebasedCommand := make([]string, len(manifest.Command))
 		for i, arg := range manifest.Command {
+			rebased := arg
 			if arg == oldDir {
-				manifest.Command[i] = physicalDir
-				commandChanged = true
+				rebased = physicalDir
 			} else if strings.HasPrefix(arg, oldDir+string(filepath.Separator)) {
-				manifest.Command[i] = physicalDir + arg[len(oldDir):]
+				rebased = physicalDir + arg[len(oldDir):]
+			}
+			rebasedCommand[i] = rebased
+			if rebased != arg {
 				commandChanged = true
 			}
+		}
+		if commandChanged {
+			manifest.Command = rebasedCommand
 		}
 		if commandChanged && strings.TrimSpace(manifest.CommandSummary) != "" {
 			manifest.CommandSummary = shellQuote(manifest.Command) + " < " + manifest.PromptPath + " > " + manifest.EventLogPath + " 2> " + manifest.StderrLogPath
@@ -351,6 +358,27 @@ func waitForRunExit(input runExitWatchInput) error {
 	}
 }
 
+func manifestPathsMatchRunDir(manifestPath, resultPath, physicalRunDir string) bool {
+	manifestPath = filepath.Clean(strings.TrimSpace(manifestPath))
+	resultPath = filepath.Clean(strings.TrimSpace(resultPath))
+	if !filepath.IsAbs(manifestPath) || !filepath.IsAbs(resultPath) {
+		return false
+	}
+	if filepath.Base(manifestPath) != "manifest.json" || filepath.Base(resultPath) != "result.md" {
+		return false
+	}
+	physicalRunDir = filepath.Clean(physicalRunDir)
+	manifestDir, err := runbinding.ResolveTargetPath(filepath.Dir(manifestPath))
+	if err != nil || filepath.Clean(manifestDir) != physicalRunDir {
+		return false
+	}
+	resultDir, err := runbinding.ResolveTargetPath(filepath.Dir(resultPath))
+	if err != nil || filepath.Clean(resultDir) != physicalRunDir {
+		return false
+	}
+	return true
+}
+
 // refreshExitedRunAtManifestPath refreshes the exact physical manifest bound
 // at launch. It only writes when the directory identity and freshly reloaded
 // run binding still match the launch-time binding and the run is still running
@@ -395,6 +423,9 @@ func refreshExitedRunAtManifestPath(manifestPath, dirIdentity, runID, repo strin
 		return RunManifest{}, false, fmt.Errorf("run manifest run_id %q does not match %q", current.RunID, runID)
 	}
 	if !strings.EqualFold(strings.TrimSpace(current.Repo), repo) || current.Ticket != ticket {
+		return RunManifest{}, false, fmt.Errorf("run manifest binding changed after launch")
+	}
+	if !manifestPathsMatchRunDir(current.ManifestPath, current.ResultPath, runDirPath) {
 		return RunManifest{}, false, fmt.Errorf("run manifest binding changed after launch")
 	}
 	current.ManifestPath = manifestPath

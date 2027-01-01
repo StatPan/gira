@@ -26,10 +26,15 @@ func probeProcess(pid int, identity string) processProbeState {
 	}
 	kinfo, err := unix.SysctlKinfoProc("kern.proc.pid", pid)
 	if err != nil {
-		// x/sys returns EIO when kern.proc.pid yields a zero-length result for
-		// a reaped or missing process.
-		if errors.Is(err, unix.ESRCH) || errors.Is(err, unix.ENOENT) || errors.Is(err, unix.EIO) {
+		if errors.Is(err, unix.ESRCH) || errors.Is(err, unix.ENOENT) {
 			return processProbeExited
+		}
+		// x/sys also reports EIO for a zero-length kern.proc.pid result, but
+		// that error is ambiguous. Confirm absence separately with kill(2).
+		if errors.Is(err, unix.EIO) {
+			if killErr := unix.Kill(pid, 0); errors.Is(killErr, unix.ESRCH) {
+				return processProbeExited
+			}
 		}
 		return processProbeIndeterminate
 	}

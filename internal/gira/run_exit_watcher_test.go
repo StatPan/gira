@@ -538,6 +538,180 @@ func TestRunExitWatcherRejectsChangedTaskBinding(t *testing.T) {
 	}
 }
 
+func TestRunExitWatcherRejectsChangedManifestDestinations(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		mutate func(*RunManifest, string)
+	}{
+		{
+			name: "manifest path",
+			mutate: func(manifest *RunManifest, otherDir string) {
+				manifest.ManifestPath = filepath.Join(otherDir, "manifest.json")
+			},
+		},
+		{
+			name: "result path",
+			mutate: func(manifest *RunManifest, otherDir string) {
+				manifest.ResultPath = filepath.Join(otherDir, "result.md")
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			stateRoot := t.TempDir()
+			start, err := BuildRunStartReport(RunStartInput{
+				Repo:      RepoRef{Owner: "StatPan", Name: "gira"},
+				Ticket:    1082,
+				RunID:     "watch-destination-" + strings.ReplaceAll(tc.name, " ", "-"),
+				StateRoot: stateRoot,
+				WorkDir:   t.TempDir(),
+				Apply:     true,
+				Exec:      true,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			manifest := start.Manifest
+			manifest.PID = 999999
+			manifest.PIDIdentity = "test-identity"
+			writeRunTestFile(t, manifest.ResultPath, "done\n")
+			input := exitWatchInput(t, manifest, manifest.PID, manifest.PIDIdentity, 10*time.Millisecond)
+			otherDir := filepath.Join(t.TempDir(), "other")
+			if err := os.MkdirAll(otherDir, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			changed := manifest
+			tc.mutate(&changed, otherDir)
+			encoded, err := json.MarshalIndent(changed, "", "  ")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(manifest.ManifestPath, append(encoded, '\n'), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if err := waitForRunExit(input); err == nil || !strings.Contains(err.Error(), "run manifest binding changed after launch") {
+				t.Fatalf("waitForRunExit changed destination error = %v, want binding change refusal", err)
+			}
+			data, err := os.ReadFile(manifest.ManifestPath)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var persisted RunManifest
+			if err := json.Unmarshal(data, &persisted); err != nil {
+				t.Fatal(err)
+			}
+			if persisted.ManifestPath != changed.ManifestPath || persisted.ResultPath != changed.ResultPath ||
+				persisted.Status != "running" || persisted.FinishedAt != "" || persisted.ResultSHA256 != "" {
+				t.Fatalf("watcher changed a manifest with a rebound destination: %+v", persisted)
+			}
+		})
+	}
+}
+
+func TestBindManifestDoesNotMutateSourceCommand(t *testing.T) {
+	stateRoot := t.TempDir()
+	physicalRuns := filepath.Join(t.TempDir(), "reviews")
+	if err := os.MkdirAll(physicalRuns, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(physicalRuns, filepath.Join(stateRoot, "runs")); err != nil {
+		t.Skipf("symlink unavailable: %v", err)
+	}
+	start, err := BuildRunStartReport(RunStartInput{
+		Repo:      RepoRef{Owner: "StatPan", Name: "gira"},
+		Ticket:    1082,
+		RunID:     "watch-command-copy",
+		StateRoot: stateRoot,
+		WorkDir:   t.TempDir(),
+		Apply:     true,
+		Exec:      true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	original := start.Manifest
+	originalResultArg := ""
+	for _, arg := range original.Command {
+		if arg == original.ResultPath {
+			originalResultArg = arg
+		}
+	}
+	if originalResultArg == "" {
+		t.Fatalf("prepared command did not reference result path: %+v", original.Command)
+	}
+	binding, err := BindRunExitWatcher(original)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = binding.Close() }()
+	bound := binding.BindManifest(original)
+	if bound.ResultPath == original.ResultPath {
+		t.Fatalf("bound result path did not change: %q", bound.ResultPath)
+	}
+	for _, arg := range original.Command {
+		if arg == bound.ResultPath {
+			t.Fatalf("source manifest command was mutated to bound result path: %+v", original.Command)
+		}
+	}
+	foundOriginalArg := false
+	for _, arg := range original.Command {
+		if arg == originalResultArg {
+			foundOriginalArg = true
+		}
+	}
+	if !foundOriginalArg || original.ResultPath != start.Manifest.ResultPath {
+		t.Fatalf("source manifest changed during BindManifest: %+v", original)
+	}
+	foundBoundArg := false
+	for _, arg := range bound.Command {
+		if arg == bound.ResultPath {
+			foundBoundArg = true
+		}
+	}
+	if !foundBoundArg {
+		t.Fatalf("bound command did not reference bound result path: %+v", bound.Command)
+	}
+}
+
+func TestReloadLockedRunManifestPreservesLaunchAnchor(t *testing.T) {
+	stateRoot := t.TempDir()
+	start, err := BuildRunStartReport(RunStartInput{
+		Repo:      RepoRef{Owner: "StatPan", Name: "gira"},
+		Ticket:    1082,
+		RunID:     "watch-reload-anchor",
+		StateRoot: stateRoot,
+		WorkDir:   t.TempDir(),
+		Apply:     true,
+		Exec:      true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	binding, err := BindRunExitWatcher(start.Manifest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = binding.Close() }()
+	bound := binding.BindManifest(start.Manifest)
+	if err := WriteRunManifest(bound); err != nil {
+		t.Fatal(err)
+	}
+	unlock, err := LockRunManifest(bound)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer unlock()
+	reloaded, err := ReloadLockedRunManifest(bound)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if reloaded.launchAnchor != bound.launchAnchor {
+		t.Fatalf("reloaded manifest dropped the launch anchor")
+	}
+	if err := reloaded.VerifyRunLaunchBinding(); err != nil {
+		t.Fatalf("reloaded launch binding is invalid: %v", err)
+	}
+}
+
 func TestRunExitWatcherBindingRejectsDirectoryReplacedBeforePublication(t *testing.T) {
 	stateRoot := t.TempDir()
 	start, err := BuildRunStartReport(RunStartInput{

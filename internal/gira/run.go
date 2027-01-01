@@ -525,6 +525,7 @@ func ReloadLockedRunManifest(manifest RunManifest) (RunManifest, error) {
 	current.storage = manifest.storage
 	current.runDir = manifest.runDir
 	current.runDirInfo = manifest.runDirInfo
+	current.launchAnchor = manifest.launchAnchor
 	return current, nil
 }
 

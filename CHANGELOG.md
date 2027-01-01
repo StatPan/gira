@@ -218,14 +218,15 @@ Fixed:
   receipt, or finish command, including when the runs directory is symlinked at
   launch. It writes only while that directory identity and the reloaded
   manifest binding still match the launch binding and the run remains running,
-  revalidates the bound path and unchanged manifest bytes before the manifest
-  rename, treats indeterminate process probes as still running instead of
-  finalizing a live executor (with Darwin zero-length lookups treated as a
-  confirmed exit), leaves already completed, replaced, or rebound runs
-  unchanged, and does not degrade to PID-only monitoring when process identity
-  is unavailable. A watcher spawn failure or unavailable process identity after
-  publication is reported on the CLI's stderr without stopping the executor
-  (#1082).
+  revalidates the bound path, rejects manifests whose recorded manifest or
+  result destination no longer resolves to the bound directory, and checks
+  unchanged manifest bytes before the manifest rename; treats indeterminate
+  process probes as still running instead of finalizing a live executor (with
+  Darwin zero-length lookups confirmed absent through a separate existence
+  probe), leaves already completed, replaced, or rebound runs unchanged, and
+  does not degrade to PID-only monitoring when process identity is unavailable.
+  A watcher spawn failure or unavailable process identity after publication is
+  reported on the CLI's stderr without stopping the executor (#1082).
 
 - Reviewer runs whose event log exists but records no tool execution now
   refresh and complete as `not_reviewed` instead of `completed`, and

@@ -344,12 +344,14 @@ existing lazy refresh remains available. The watcher writes only while the
 directory identity and freshly reloaded run binding still match the launch
 binding and the run remains running, so it leaves already completed, externally
 completed, replaced, or rebound runs untouched; immediately before the manifest
-rename it revalidates the bound path and identity and rejects a manifest whose
-bytes changed during refresh. An indeterminate process probe is treated as
-still running so transient inspection failures cannot finalize a live executor,
-while Darwin zero-length process lookups that x/sys reports as EIO count as a
-confirmed missing process. A watcher spawn failure or unavailable process
-identity after publication is reported on the start command's stderr without
+rename it revalidates the bound path and identity, rejects a manifest whose
+recorded manifest or result destination no longer resolves to the bound run
+directory, and rejects a manifest whose bytes changed during refresh. An
+indeterminate process probe is treated as still running so transient inspection
+failures cannot finalize a live executor,
+while a Darwin zero-length process lookup reported as EIO counts as exited only
+after a separate existence probe confirms the process is gone. A watcher spawn
+failure or unavailable process identity after publication is reported on the start command's stderr without
 stopping the already-started executor; manual `run status` refresh remains the
 fallback. The launcher
 records a platform process-instance identity with the running PID, and liveness

@@ -5345,18 +5345,18 @@ func startRunProcessImpl(manifest gira.RunManifest, publish runProcessPublisher)
 }
 
 func startRunExitWatcherImpl(manifest gira.RunManifest, pid int) error {
-	if strings.TrimSpace(manifest.ManifestPath) == "" || strings.TrimSpace(manifest.RunID) == "" || pid <= 0 {
-		return fmt.Errorf("run exit watcher requires a manifest path, run id, and process id")
+	manifestPath := strings.TrimSpace(manifest.ManifestPath)
+	if manifestPath == "" || !filepath.IsAbs(manifestPath) || strings.TrimSpace(manifest.RunID) == "" || pid <= 0 {
+		return fmt.Errorf("run exit watcher requires an absolute manifest path, run id, and process id")
 	}
 	executable, err := os.Executable()
 	if err != nil {
 		return fmt.Errorf("resolve Gira executable: %w", err)
 	}
-	stateRoot := filepath.Dir(filepath.Dir(filepath.Dir(manifest.ManifestPath)))
 	watcher := osexec.Command(
 		executable,
 		"__run-exit-watcher",
-		"--state-root", stateRoot,
+		"--manifest-path", manifestPath,
 		"--id", manifest.RunID,
 		"--pid", strconv.Itoa(pid),
 		"--pid-identity", manifest.PIDIdentity,
@@ -5365,7 +5365,7 @@ func startRunExitWatcherImpl(manifest gira.RunManifest, pid int) error {
 	if err := detachRunExitWatcher(watcher); err != nil {
 		return err
 	}
-	watcher.Dir = stateRoot
+	watcher.Dir = filepath.Dir(manifestPath)
 	if err := watcher.Start(); err != nil {
 		return err
 	}

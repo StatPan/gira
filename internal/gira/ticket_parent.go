@@ -378,17 +378,24 @@ func isGitHubParentMissing(err error) bool {
 	return strings.Contains(text, "no parent issue found") || strings.Contains(text, "http 404")
 }
 
+func ticketParentIssueDisplayRef(issue *TicketParentIssue) string {
+	if issue.Repo != "" {
+		return issue.Repo + "#" + strconv.Itoa(issue.Number)
+	}
+	return "#" + strconv.Itoa(issue.Number)
+}
+
 func FormatTicketParent(report TicketParentReport) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "ticket parent: #%d", report.Ticket)
 	if report.CurrentParent != nil {
-		fmt.Fprintf(&b, " parent=#%d", report.CurrentParent.Number)
+		fmt.Fprintf(&b, " parent=%s", ticketParentIssueDisplayRef(report.CurrentParent))
 	} else {
 		b.WriteString(" parent=none")
 	}
 	b.WriteString("\n")
 	if report.TargetParent != nil {
-		fmt.Fprintf(&b, "target parent: #%d %s\n", report.TargetParent.Number, report.TargetParent.Title)
+		fmt.Fprintf(&b, "target parent: %s %s\n", ticketParentIssueDisplayRef(report.TargetParent), report.TargetParent.Title)
 	}
 	if len(report.Actions) > 0 {
 		b.WriteString("actions:\n")

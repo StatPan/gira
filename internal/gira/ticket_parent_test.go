@@ -178,3 +178,18 @@ func TestTicketParentRejectsUnreadableCurrentParentURL(t *testing.T) {
 		t.Fatalf("expected unreadable current parent URL failure, got %v", err)
 	}
 }
+
+func TestTicketParentTextQualifiesCrossRepositoryParent(t *testing.T) {
+	report := TicketParentReport{
+		Repo:          "StatPan/gira",
+		Ticket:        42,
+		CurrentParent: &TicketParentIssue{Repo: "StatPan/backlog", Number: 42, Title: "Old"},
+		TargetParent:  &TicketParentIssue{Repo: "StatPan/agentree", Number: 42, Title: "New"},
+	}
+	text := FormatTicketParent(report)
+	for _, want := range []string{"parent=StatPan/backlog#42", "target parent: StatPan/agentree#42"} {
+		if !strings.Contains(text, want) {
+			t.Fatalf("parent text missing qualified reference %q:\n%s", want, text)
+		}
+	}
+}

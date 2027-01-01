@@ -436,7 +436,7 @@ func goalStatusReviewEvidenceForPR(issue devStartIssue, status DevPRStatusResult
 
 func goalStatusSnapshotRepoRef(refs []goalChildRef, fullName string) RepoRef {
 	for _, ref := range refs {
-		if ref.Repo.FullName() == fullName {
+		if strings.EqualFold(ref.Repo.FullName(), fullName) {
 			return ref.Repo
 		}
 	}

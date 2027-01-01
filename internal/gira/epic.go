@@ -131,7 +131,7 @@ func FinishEpic(input EpicInput, runner CommandRunner) (EpicReport, error) {
 	}
 	for _, child := range report.Children {
 		if strings.EqualFold(child.State, "open") {
-			report.Blockers = append(report.Blockers, fmt.Sprintf("open_child:#%d", child.Number))
+			report.Blockers = append(report.Blockers, "open_child:"+epicChildDisplayRef(child))
 		}
 	}
 	if len(report.Blockers) > 0 {
@@ -292,7 +292,7 @@ func fetchEpicChildren(repo RepoRef, epic epicRawIssue, runner CommandRunner) ([
 	referenced := extractIssueRefs(epic.Body)
 	childrenByKey := map[string]EpicChild{}
 	childKey := func(repoName string, number int) string {
-		return repoName + "#" + strconv.Itoa(number)
+		return strings.ToLower(repoName) + "#" + strconv.Itoa(number)
 	}
 	if nativeChildren, err := listGitHubSubIssues(repo, epic.Number, runner); err == nil {
 		for _, issue := range nativeChildren {
@@ -369,6 +369,13 @@ func fetchEpicChildren(repo RepoRef, epic epicRawIssue, runner CommandRunner) ([
 		return children[i].Repo < children[j].Repo
 	})
 	return children, nil
+}
+
+func epicChildDisplayRef(child EpicChild) string {
+	if child.Repo != "" {
+		return child.Repo + "#" + strconv.Itoa(child.Number)
+	}
+	return "#" + strconv.Itoa(child.Number)
 }
 
 func appendSource(existing string, source string) string {
@@ -610,7 +617,7 @@ func FormatEpicReport(report EpicReport) string {
 	if len(report.Children) > 0 {
 		b.WriteString("children:\n")
 		for _, child := range report.Children {
-			fmt.Fprintf(&b, "  #%d %s state=%s source=%s\n", child.Number, child.Title, child.State, child.Source)
+			fmt.Fprintf(&b, "  %s %s state=%s source=%s\n", epicChildDisplayRef(child), child.Title, child.State, child.Source)
 		}
 	}
 	if len(report.Blockers) > 0 {

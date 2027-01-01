@@ -144,3 +144,70 @@ func TestEpicStatusPreservesNativeCrossRepositoryChildIdentity(t *testing.T) {
 		t.Fatalf("epic cross-repo children were lost or mixed with parent-repo issue: %+v", report.Children)
 	}
 }
+
+func TestDiscoverGoalChildRefsMergesMixedCaseNativeAndTypedEvidence(t *testing.T) {
+	repo := RepoRef{Owner: "statpan", Name: "gira"}
+	runner := goalStatusFixtureRunner{responses: map[string]string{
+		"gh api repos/statpan/gira/issues/100/sub_issues -X GET -H Accept: application/vnd.github+json -H X-GitHub-Api-Version: 2026-03-10 -f per_page=100": `[{"number":101,"title":"Native","state":"open","html_url":"https://github.com/StatPan/gira/issues/101"}]`,
+		"gh issue view 100 --repo statpan/gira --json comments": `{"comments":[]}`,
+	}}
+	discovery := discoverGoalChildRefs(repo, devStartIssue{Number: 100, Body: "<!-- gira:goal-child-link/v1 repo=statpan/gira issue=101 -->\n<!-- gira:goal-child-link/v1 repo=statpan/gira issue=102 -->"}, runner)
+	if !discovery.Complete || len(discovery.Refs) != 2 {
+		t.Fatalf("mixed-case native/typed union = %+v, want two unique children", discovery)
+	}
+	byNumber := map[int]goalChildRef{}
+	for _, ref := range discovery.Refs {
+		if _, exists := byNumber[ref.Number]; exists {
+			t.Fatalf("duplicate child number after case-insensitive merge: %+v", discovery.Refs)
+		}
+		byNumber[ref.Number] = ref
+	}
+	if ref := byNumber[101]; ref.Repo.FullName() != "StatPan/gira" || ref.RelationSource != GoalChildRelationSourceGitHubSubIssue {
+		t.Fatalf("native precedence or canonical display casing was lost: %+v", ref)
+	}
+	if ref := byNumber[102]; ref.Repo.FullName() != "StatPan/gira" || ref.RelationSource != GoalChildRelationSourceGiraGoalChildLink {
+		t.Fatalf("same-repo typed child casing was not normalized to repo identity: %+v", ref)
+	}
+	if blocker := goalStatusChildBlockerKey(ParseRepoRefMust("StatPan/gira"), ParseRepoRefMust("statpan/gira"), 101); blocker != "child_101" {
+		t.Fatalf("same-repository blocker key was case-sensitive: %q", blocker)
+	}
+}
+
+func TestGoalStatusKeepsCrossRepoChildNumberEqualToParentGoal(t *testing.T) {
+	parent := RepoRef{Owner: "StatPan", Name: "gira"}
+	other := RepoRef{Owner: "StatPan", Name: "backlog"}
+	runner := &goalStatusCountingRunner{
+		responses: map[string]string{
+			"gh api repos/StatPan/gira/issues/100":                  `{"number":100,"title":"Goal","state":"open","body":"","labels":[{"name":"type:epic"}]}`,
+			"gh issue view 100 --repo StatPan/gira --json comments": `{"comments":[]}`,
+			"gh api repos/StatPan/gira/issues/100/sub_issues -X GET -H Accept: application/vnd.github+json -H X-GitHub-Api-Version: 2026-03-10 -f per_page=100": `[{"number":100,"title":"Cross repo same number","state":"open","html_url":"https://github.com/StatPan/backlog/issues/100"}]`,
+		},
+		graphql: map[string]string{other.FullName(): goalCrossRepoSnapshot(100, "ready", "OPEN", "Cross repo same number")},
+	}
+	report, err := BuildGoalStatusReport(GoalStatusInput{Repo: parent, Goal: 100}, runner)
+	if err != nil {
+		t.Fatalf("BuildGoalStatusReport error: %v", err)
+	}
+	if !report.DiscoveryComplete || len(report.Children) != 1 || report.Children[0].Repo != other.FullName() || report.Children[0].Number != 100 || report.Children[0].Category != "ready" {
+		t.Fatalf("cross-repo child with parent goal number was skipped or mixed: %+v", report)
+	}
+}
+
+func TestEpicStatusMergesMixedCaseNativeAndLegacyEvidence(t *testing.T) {
+	repo := RepoRef{Owner: "statpan", Name: "gira"}
+	runner := &epicRunner{outputs: map[string][]byte{
+		"gh api repos/statpan/gira/issues/100":                                                    []byte(`{"number":100,"title":"[Epic] Case","state":"open","body":"Tracks #101","labels":[{"name":"type:epic"}],"milestone":null,"html_url":"https://github.com/StatPan/gira/issues/100"}`),
+		"gh api repos/statpan/gira/issues --paginate --slurp -X GET -f state=all -f per_page=100": []byte(`[[{"number":100,"title":"[Epic] Case","state":"open","body":"Tracks #101","labels":[{"name":"type:epic"}],"milestone":null,"html_url":"https://github.com/StatPan/gira/issues/100"},{"number":101,"title":"Child","state":"open","labels":[{"name":"type:task"}],"milestone":null,"html_url":"https://github.com/StatPan/gira/issues/101"}]]`),
+		"gh api repos/statpan/gira/issues/100/sub_issues -X GET -H Accept: application/vnd.github+json -H X-GitHub-Api-Version: 2026-03-10 -f per_page=100": []byte(`[{"number":101,"title":"Child","state":"open","labels":[{"name":"type:task"}],"html_url":"https://github.com/StatPan/gira/issues/101"}]`),
+	}}
+	report, err := BuildEpicStatusReport(EpicInput{Repo: repo, Ticket: 100}, runner)
+	if err != nil {
+		t.Fatalf("BuildEpicStatusReport error: %v", err)
+	}
+	if report.ChildCount.Total != 1 || len(report.Children) != 1 || report.Children[0].Number != 101 || !strings.Contains(report.Children[0].Source, "native") || !strings.Contains(report.Children[0].Source, "body") {
+		t.Fatalf("mixed-case native and legacy evidence did not merge: children=%+v", report.Children)
+	}
+	if report.Children[0].Repo != "" {
+		t.Fatalf("same-repository child should remain parent-repo scoped: %+v", report.Children[0])
+	}
+}

@@ -587,8 +587,15 @@ func FormatQueueList(report QueueListReport, compact bool) string {
 	return b.String()
 }
 
+func writeQueueWarnings(b *strings.Builder, warnings []string) {
+	for _, warning := range warnings {
+		fmt.Fprintf(b, "warning: %s\n", warning)
+	}
+}
+
 func FormatQueueNext(report QueueNextReport, compact bool) string {
 	var b strings.Builder
+	writeQueueWarnings(&b, report.Warnings)
 	if report.Selected == nil {
 		fmt.Fprintf(&b, "queue next: stop=%s next=%s\n", strings.Join(report.StopReasons, ","), report.NextAction)
 		fmt.Fprintf(&b, "next step: %s\n", report.NextStep)
@@ -612,6 +619,7 @@ func FormatQueueNext(report QueueNextReport, compact bool) string {
 
 func FormatQueueHandoff(report QueueHandoffReport, compact bool) string {
 	var b strings.Builder
+	writeQueueWarnings(&b, report.Warnings)
 	if report.Selected == nil || len(report.StopReasons) > 0 {
 		fmt.Fprintf(&b, "queue handoff: stop=%s next=%s\n", strings.Join(report.StopReasons, ","), report.NextAction)
 		if report.Selected != nil {
@@ -641,6 +649,7 @@ func FormatQueueHandoff(report QueueHandoffReport, compact bool) string {
 
 func FormatQueueTake(report QueueTakeReport, compact bool) string {
 	var b strings.Builder
+	writeQueueWarnings(&b, report.Warnings)
 	if report.Handoff.Selected == nil || len(report.StopReasons) > 0 {
 		fmt.Fprintf(&b, "queue take: stop=%s next=%s\n", strings.Join(report.StopReasons, ","), report.NextAction)
 		if report.Handoff.Selected != nil {

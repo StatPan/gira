@@ -259,6 +259,50 @@ func TestQueueHandoffStopReasonsForBlockedItem(t *testing.T) {
 	}
 }
 
+func TestQueueTextFormatsSurfaceWarnings(t *testing.T) {
+	workspace := WorkspaceSummary{Name: "personal", Owner: "StatPan"}
+	warning := "workspace status unavailable for StatPan/app-b: boom"
+	workspaceReport := WorkspaceReport{
+		Workspace:   workspace,
+		ConfigPath:  ".gira/config.yaml",
+		FailedRepos: []WorkspaceFailedRepo{{Repo: "StatPan/app-b", Error: "boom"}},
+		Queues: BuildWorkspaceQueues(workspace, []WorkStatusResult{
+			{Repo: "StatPan/app-a", Issue: 10, Title: "Ready issue", State: "open", Status: "Ready", Labels: []string{"status:ready"}},
+		}),
+		Warnings:  []string{warning},
+		FetchedAt: "2026-06-06T00:00:00Z",
+	}
+	next, err := BuildQueueNextReport(workspaceReport, QueueNextOptions{})
+	if err != nil {
+		t.Fatalf("BuildQueueNextReport error: %v", err)
+	}
+	handoff := BuildQueueHandoffReportFromNext(next, &TicketHandoffReport{
+		SchemaVersion: WorkerHandoffSchemaVersion,
+		Repo:          "StatPan/app-a",
+		Issue:         10,
+		Role:          AgentPromptRoleImplementer,
+		Profile:       AgentPromptProfileDefault,
+		Readiness:     TicketReadinessReport{SchemaVersion: TicketReadinessSchemaVersion, Readiness: "ready"},
+		NextAction:    "implement",
+	}, AgentPromptRoleImplementer, AgentPromptProfileDefault)
+	take := BuildQueueTakeReport(handoff, nil, false, true)
+	for _, tc := range []struct {
+		name string
+		text string
+	}{
+		{name: "next", text: FormatQueueNext(next, false)},
+		{name: "next compact", text: FormatQueueNext(next, true)},
+		{name: "handoff", text: FormatQueueHandoff(handoff, false)},
+		{name: "handoff compact", text: FormatQueueHandoff(handoff, true)},
+		{name: "take", text: FormatQueueTake(take, false)},
+		{name: "take compact", text: FormatQueueTake(take, true)},
+	} {
+		if !strings.Contains(tc.text, "warning: "+warning) {
+			t.Fatalf("%s text did not surface partial workspace warning:\n%s", tc.name, tc.text)
+		}
+	}
+}
+
 func TestNormalizeWorkspaceQueueNameRejectsUnknownQueue(t *testing.T) {
 	if _, err := NormalizeWorkspaceQueueName("later"); err == nil {
 		t.Fatalf("expected unknown queue error")

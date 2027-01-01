@@ -319,9 +319,9 @@ func TestBuildWorkspaceStatusReportUsesDetailedQueueEvidence(t *testing.T) {
 		},
 	}
 
-	report, err := BuildWorkspaceStatusReport(config, client, time.Date(2026, 5, 6, 1, 0, 0, 0, time.UTC), 14)
+	report, err := BuildWorkspaceStatusReportWithOptions(config, client, time.Date(2026, 5, 6, 1, 0, 0, 0, time.UTC), 14, WorkspaceStatusOptions{IncludeQueueDetail: true})
 	if err != nil {
-		t.Fatalf("BuildWorkspaceStatusReport error: %v", err)
+		t.Fatalf("BuildWorkspaceStatusReportWithOptions error: %v", err)
 	}
 	if report.Queues.Counts.AgentReady != 1 || report.Queues.Counts.FinishReady != 1 || report.Queues.Counts.Blocked != 1 {
 		t.Fatalf("queue counts = %+v", report.Queues.Counts)

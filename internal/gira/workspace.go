@@ -54,19 +54,35 @@ func NewGHWorkspaceClient(runner CommandRunner) GHWorkspaceClient {
 }
 
 type WorkspaceReport struct {
-	Workspace  WorkspaceSummary       `json:"workspace"`
-	Source     string                 `json:"source,omitempty"`
-	ConfigPath string                 `json:"config_path,omitempty"`
-	Inbox      WorkspaceInbox         `json:"inbox"`
-	Repos      []WorkspaceRepo        `json:"repos"`
-	Counts     WorkspaceCounts        `json:"counts"`
-	Queues     WorkspaceQueuesReport  `json:"workspace_queues"`
-	Backlog    []WorkspaceBacklogItem `json:"backlog,omitempty"`
-	RateLimit  *WorkspaceRateLimit    `json:"rate_limit,omitempty"`
-	Cache      WorkspaceStatusCache   `json:"cache,omitempty"`
-	Warnings   []string               `json:"warnings,omitempty"`
-	NextSteps  []string               `json:"next_steps"`
-	FetchedAt  string                 `json:"fetched_at"`
+	Workspace      WorkspaceSummary         `json:"workspace"`
+	Source         string                   `json:"source,omitempty"`
+	ConfigPath     string                   `json:"config_path,omitempty"`
+	Inbox          WorkspaceInbox           `json:"inbox"`
+	Repos          []WorkspaceRepo          `json:"repos"`
+	FailedRepos    []WorkspaceFailedRepo    `json:"failed_repos,omitempty"`
+	DetailFailures []WorkspaceDetailFailure `json:"detail_failures,omitempty"`
+	Counts         WorkspaceCounts          `json:"counts"`
+	Queues         WorkspaceQueuesReport    `json:"workspace_queues"`
+	Backlog        []WorkspaceBacklogItem   `json:"backlog,omitempty"`
+	RateLimit      *WorkspaceRateLimit      `json:"rate_limit,omitempty"`
+	Cache          WorkspaceStatusCache     `json:"cache,omitempty"`
+	Warnings       []string                 `json:"warnings,omitempty"`
+	NextSteps      []string                 `json:"next_steps"`
+	FetchedAt      string                   `json:"fetched_at"`
+}
+
+type WorkspaceFailedRepo struct {
+	Repo  string `json:"repo"`
+	Error string `json:"error,omitempty"`
+}
+
+type WorkspaceDetailFailure struct {
+	Repo    string `json:"repo,omitempty"`
+	Warning string `json:"warning"`
+}
+
+func (r WorkspaceReport) HasPartialRead() bool {
+	return len(r.FailedRepos) > 0 || len(r.DetailFailures) > 0
 }
 
 type WorkspaceSummary struct {
@@ -1154,46 +1170,74 @@ func BuildWorkspaceStatusReportWithOptions(config WorkspaceConfigResolved, clien
 	if !workspaceContainsRepo(config.Repos, config.InboxRepo) {
 		tickets, err := client.FetchInboxTickets(config.InboxRepo)
 		if err != nil {
-			return WorkspaceReport{}, err
-		}
-		parsed, diagnostics := ParsePortfolioTickets(tickets, config.Repos)
-		invalid := portfolioInvalidTickets(diagnostics)
-		for _, ticket := range parsed {
-			status := workspaceInboxStatus(ticket, invalid)
-			item := WorkspaceBacklogItem{Source: "inbox", Repo: config.InboxRepo.FullName(), Number: ticket.Number, Title: ticket.Title, State: ticket.State, Status: status, Priority: ticket.Priority, URL: ticket.URL, NeedsRouting: status == "needs-routing", ChildIssues: append([]string(nil), ticket.ChildIssues...)}
-			report.Backlog = append(report.Backlog, item)
-			if !strings.EqualFold(ticket.State, "open") {
-				continue
-			}
-			report.Inbox.Open++
-			if item.NeedsRouting {
-				report.Inbox.NeedsRouting++
-			}
-			if status == "ready-to-route" {
-				report.Inbox.ExecutionReady++
+			repoName := config.InboxRepo.FullName()
+			errText := err.Error()
+			report.FailedRepos = append(report.FailedRepos, WorkspaceFailedRepo{Repo: repoName, Error: errText})
+			report.Warnings = append(report.Warnings, fmt.Sprintf("workspace status unavailable for %s: %s", repoName, errText))
+		} else {
+			parsed, diagnostics := ParsePortfolioTickets(tickets, config.Repos)
+			invalid := portfolioInvalidTickets(diagnostics)
+			for _, ticket := range parsed {
+				status := workspaceInboxStatus(ticket, invalid)
+				item := WorkspaceBacklogItem{Source: "inbox", Repo: config.InboxRepo.FullName(), Number: ticket.Number, Title: ticket.Title, State: ticket.State, Status: status, Priority: ticket.Priority, URL: ticket.URL, NeedsRouting: status == "needs-routing", ChildIssues: append([]string(nil), ticket.ChildIssues...)}
+				report.Backlog = append(report.Backlog, item)
+				if !strings.EqualFold(ticket.State, "open") {
+					continue
+				}
+				report.Inbox.Open++
+				if item.NeedsRouting {
+					report.Inbox.NeedsRouting++
+				}
+				if status == "ready-to-route" {
+					report.Inbox.ExecutionReady++
+				}
 			}
 		}
 	}
-	summaries, err := fetchWorkspaceStatusSummaries(repos, client, now, staleDays, options, cache)
-	if err != nil {
-		return WorkspaceReport{}, err
+	results := fetchWorkspaceStatusSummaries(repos, client, now, staleDays, options, cache)
+	summaries := make([]StatusSummary, 0, len(results))
+	for _, result := range results {
+		if result.err != nil {
+			repoName := result.repo.FullName()
+			errText := result.err.Error()
+			report.FailedRepos = append(report.FailedRepos, WorkspaceFailedRepo{Repo: repoName, Error: errText})
+			report.Warnings = append(report.Warnings, fmt.Sprintf("workspace status unavailable for %s: %s", repoName, errText))
+			continue
+		}
+		summaries = append(summaries, result.summary)
 	}
 	report.Cache = cache.summary()
 	queueStatuses := []WorkStatusResult{}
 	queueDetailRequests := 0
+	included := make([]StatusSummary, 0, len(summaries))
 	for _, summary := range summaries {
 		repoView := workspaceRepoFromStatus(summary)
 		if options.ActiveOnly && !workspaceRepoIsActive(repoView) {
 			continue
 		}
 		addWorkspaceStatusSummary(&report, summary, repoView)
-		if _, ok := client.(WorkspaceQueueStatusClient); ok {
-			queueDetailRequests += estimateWorkspaceQueueDetailRequests(summary)
-		}
-		statuses, warnings := workspaceQueueStatuses(client, summary, now, staleDays)
-		queueStatuses = append(queueStatuses, statuses...)
-		report.Warnings = append(report.Warnings, warnings...)
+		included = append(included, summary)
 	}
+	if options.IncludeQueueDetail {
+		if provider, ok := client.(WorkspaceQueueStatusClient); ok {
+			for _, summary := range included {
+				queueDetailRequests += estimateWorkspaceQueueDetailRequests(summary)
+			}
+			statuses, warnings, failures := fetchWorkspaceQueueDetailStatuses(provider, included, now, staleDays, options, cache)
+			queueStatuses = append(queueStatuses, statuses...)
+			report.Warnings = append(report.Warnings, warnings...)
+			report.DetailFailures = append(report.DetailFailures, failures...)
+		} else {
+			for _, summary := range included {
+				queueStatuses = append(queueStatuses, workspaceQueueStatusesFromSummary(summary)...)
+			}
+		}
+	} else {
+		for _, summary := range included {
+			queueStatuses = append(queueStatuses, workspaceQueueStatusesFromSummary(summary)...)
+		}
+	}
+	report.Cache = cache.summary()
 	report.Queues = BuildWorkspaceQueues(report.Workspace, queueStatuses)
 	if report.RateLimit != nil && queueDetailRequests > 0 {
 		report.RateLimit.EstimatedRequests += queueDetailRequests
@@ -1406,6 +1450,12 @@ func FormatWorkspaceReport(report WorkspaceReport) string {
 	}
 	for _, warning := range report.Warnings {
 		fmt.Fprintf(&b, "warning: %s\n", warning)
+	}
+	if len(report.FailedRepos) > 0 {
+		b.WriteString("failed repos:\n")
+		for _, failed := range report.FailedRepos {
+			fmt.Fprintf(&b, "  %s: %s\n", failed.Repo, failed.Error)
+		}
 	}
 	fmt.Fprintf(&b, "inbox:     %s open=%d needs-routing=%d ready-to-route=%d\n", report.Inbox.Repo, report.Inbox.Open, report.Inbox.NeedsRouting, report.Inbox.ExecutionReady)
 	b.WriteString("repos:\n")

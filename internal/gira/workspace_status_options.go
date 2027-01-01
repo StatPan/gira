@@ -1,6 +1,8 @@
 package gira
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -11,14 +13,17 @@ import (
 	"time"
 )
 
+const defaultWorkspaceStatusMaxConcurrency = 8
+
 type WorkspaceStatusOptions struct {
-	Repos          []RepoRef
-	Limit          int
-	ActiveOnly     bool
-	MaxConcurrency int
-	CacheTTL       time.Duration
-	Refresh        bool
-	CacheRoot      string
+	Repos              []RepoRef
+	Limit              int
+	ActiveOnly         bool
+	IncludeQueueDetail bool
+	MaxConcurrency     int
+	CacheTTL           time.Duration
+	Refresh            bool
+	CacheRoot          string
 }
 
 type WorkspaceRateLimitClient interface {
@@ -111,13 +116,13 @@ func (c *workspaceStatusCache) summary() WorkspaceStatusCache {
 	}
 }
 
-func fetchWorkspaceStatusSummaries(repos []RepoRef, client WorkspaceClient, now time.Time, staleDays int, options WorkspaceStatusOptions, cache *workspaceStatusCache) ([]StatusSummary, error) {
+func fetchWorkspaceStatusSummaries(repos []RepoRef, client WorkspaceClient, now time.Time, staleDays int, options WorkspaceStatusOptions, cache *workspaceStatusCache) []workspaceStatusResult {
 	if len(repos) == 0 {
-		return nil, nil
+		return nil
 	}
 	maxConcurrency := options.MaxConcurrency
 	if maxConcurrency <= 0 {
-		maxConcurrency = 4
+		maxConcurrency = defaultWorkspaceStatusMaxConcurrency
 	}
 	if maxConcurrency > len(repos) {
 		maxConcurrency = len(repos)
@@ -137,14 +142,7 @@ func fetchWorkspaceStatusSummaries(repos []RepoRef, client WorkspaceClient, now 
 		}()
 	}
 	wg.Wait()
-	summaries := make([]StatusSummary, 0, len(results))
-	for _, result := range results {
-		if result.err != nil {
-			return nil, fmt.Errorf("%s: %w", result.repo.FullName(), result.err)
-		}
-		summaries = append(summaries, result.summary)
-	}
-	return summaries, nil
+	return results
 }
 
 func fetchWorkspaceStatusSummary(repo RepoRef, client WorkspaceClient, now time.Time, staleDays int, options WorkspaceStatusOptions, cache *workspaceStatusCache) (StatusSummary, error) {
@@ -206,8 +204,182 @@ func (c *workspaceStatusCache) write(repo RepoRef, summary StatusSummary) {
 	}
 }
 
+type workspaceQueueDetailCacheEntry struct {
+	Fingerprint string                       `json:"fingerprint"`
+	Snapshot    WorkspaceQueueStatusSnapshot `json:"snapshot"`
+}
+
+type workspaceQueueDetailFingerprintIssue struct {
+	Number    int      `json:"number"`
+	Title     string   `json:"title"`
+	State     string   `json:"state"`
+	Labels    []string `json:"labels,omitempty"`
+	Milestone string   `json:"milestone,omitempty"`
+}
+
+type workspaceQueueDetailFingerprintInput struct {
+	Repo   string                                 `json:"repo"`
+	Issues []workspaceQueueDetailFingerprintIssue `json:"issues,omitempty"`
+}
+
+func workspaceQueueDetailFingerprint(summary StatusSummary) string {
+	input := workspaceQueueDetailFingerprintInput{Repo: summary.Repo, Issues: make([]workspaceQueueDetailFingerprintIssue, 0, len(summary.Issues.Open))}
+	for _, issue := range summary.Issues.Open {
+		milestone := ""
+		if issue.Milestone != nil {
+			milestone = *issue.Milestone
+		}
+		input.Issues = append(input.Issues, workspaceQueueDetailFingerprintIssue{
+			Number:    issue.Number,
+			Title:     issue.Title,
+			State:     issue.State,
+			Labels:    append([]string(nil), issue.Labels...),
+			Milestone: milestone,
+		})
+	}
+	content, _ := json.Marshal(input)
+	sum := sha256.Sum256(content)
+	return hex.EncodeToString(sum[:])
+}
+
+func (c *workspaceStatusCache) readQueueDetail(repo RepoRef, fingerprint string) (WorkspaceQueueStatusSnapshot, bool) {
+	path := c.queueDetailPath(repo)
+	info, err := os.Stat(path)
+	if err != nil {
+		c.addMiss()
+		return WorkspaceQueueStatusSnapshot{}, false
+	}
+	if c.now.Sub(info.ModTime()) > c.ttl {
+		c.addStale()
+		return WorkspaceQueueStatusSnapshot{}, false
+	}
+	content, err := os.ReadFile(path)
+	if err != nil {
+		c.addMiss()
+		return WorkspaceQueueStatusSnapshot{}, false
+	}
+	var entry workspaceQueueDetailCacheEntry
+	if err := json.Unmarshal(content, &entry); err != nil || entry.Fingerprint != fingerprint {
+		c.addMiss()
+		return WorkspaceQueueStatusSnapshot{}, false
+	}
+	c.mu.Lock()
+	c.hits++
+	c.mu.Unlock()
+	return entry.Snapshot, true
+}
+
+func (c *workspaceStatusCache) writeQueueDetail(repo RepoRef, fingerprint string, snapshot WorkspaceQueueStatusSnapshot) {
+	path := c.queueDetailPath(repo)
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		return
+	}
+	content, err := json.MarshalIndent(workspaceQueueDetailCacheEntry{Fingerprint: fingerprint, Snapshot: snapshot}, "", "  ")
+	if err != nil {
+		return
+	}
+	if err := os.WriteFile(path, append(content, '\n'), 0o644); err == nil {
+		c.mu.Lock()
+		c.writes++
+		c.mu.Unlock()
+	}
+}
+
 func (c *workspaceStatusCache) path(repo RepoRef) string {
 	return filepath.Join(c.root, repo.Owner, repo.Name+".json")
+}
+
+func (c *workspaceStatusCache) queueDetailPath(repo RepoRef) string {
+	return filepath.Join(c.root, "queue-detail", repo.Owner, repo.Name+".json")
+}
+
+type workspaceQueueDetailResult struct {
+	statuses []WorkStatusResult
+	warnings []string
+	failures []WorkspaceDetailFailure
+}
+
+func workspaceDetailFailures(repo string, warnings []string) []WorkspaceDetailFailure {
+	failures := make([]WorkspaceDetailFailure, 0, len(warnings))
+	for _, warning := range warnings {
+		failures = append(failures, WorkspaceDetailFailure{Repo: repo, Warning: warning})
+	}
+	return failures
+}
+
+func fetchWorkspaceQueueDetailStatuses(provider WorkspaceQueueStatusClient, summaries []StatusSummary, now time.Time, staleDays int, options WorkspaceStatusOptions, cache *workspaceStatusCache) ([]WorkStatusResult, []string, []WorkspaceDetailFailure) {
+	if len(summaries) == 0 {
+		return nil, nil, nil
+	}
+	maxConcurrency := options.MaxConcurrency
+	if maxConcurrency <= 0 {
+		maxConcurrency = defaultWorkspaceStatusMaxConcurrency
+	}
+	if maxConcurrency > len(summaries) {
+		maxConcurrency = len(summaries)
+	}
+	results := make([]workspaceQueueDetailResult, len(summaries))
+	sem := make(chan struct{}, maxConcurrency)
+	var wg sync.WaitGroup
+	for i, summary := range summaries {
+		i, summary := i, summary
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			sem <- struct{}{}
+			defer func() { <-sem }()
+			results[i] = fetchWorkspaceQueueDetailStatus(provider, summary, now, staleDays, options, cache)
+		}()
+	}
+	wg.Wait()
+	statuses := []WorkStatusResult{}
+	warnings := []string{}
+	failures := []WorkspaceDetailFailure{}
+	for _, result := range results {
+		statuses = append(statuses, result.statuses...)
+		warnings = append(warnings, result.warnings...)
+		failures = append(failures, result.failures...)
+	}
+	return statuses, warnings, failures
+}
+
+func fetchWorkspaceQueueDetailStatus(provider WorkspaceQueueStatusClient, summary StatusSummary, now time.Time, staleDays int, options WorkspaceStatusOptions, cache *workspaceStatusCache) workspaceQueueDetailResult {
+	repo, err := ParseRepoRef(summary.Repo)
+	if err != nil {
+		msg := fmt.Sprintf("workspace queue repo parse failed for %q: %v", summary.Repo, err)
+		return workspaceQueueDetailResult{
+			statuses: workspaceQueueStatusesFromSummary(summary),
+			warnings: []string{msg},
+			failures: []WorkspaceDetailFailure{{Repo: summary.Repo, Warning: msg}},
+		}
+	}
+	fingerprint := workspaceQueueDetailFingerprint(summary)
+	if cache != nil && cache.enabled && !options.Refresh {
+		if snapshot, ok := cache.readQueueDetail(repo, fingerprint); ok {
+			return workspaceQueueDetailResult{
+				statuses: snapshot.Statuses,
+				warnings: snapshot.Warnings,
+				failures: workspaceDetailFailures(summary.Repo, snapshot.Warnings),
+			}
+		}
+	}
+	snapshot, err := provider.FetchQueueStatuses(repo, summary, now, staleDays)
+	if err != nil {
+		msg := fmt.Sprintf("workspace queue detail unavailable for %s: %v", summary.Repo, err)
+		return workspaceQueueDetailResult{
+			statuses: workspaceQueueStatusesFromSummary(summary),
+			warnings: []string{msg},
+			failures: []WorkspaceDetailFailure{{Repo: summary.Repo, Warning: msg}},
+		}
+	}
+	if cache != nil && cache.enabled {
+		cache.writeQueueDetail(repo, fingerprint, snapshot)
+	}
+	return workspaceQueueDetailResult{
+		statuses: snapshot.Statuses,
+		warnings: snapshot.Warnings,
+		failures: workspaceDetailFailures(summary.Repo, snapshot.Warnings),
+	}
 }
 
 func (c *workspaceStatusCache) addMiss() {

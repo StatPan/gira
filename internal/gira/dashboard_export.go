@@ -477,6 +477,7 @@ func BuildWorkspaceDashboardExportPlanWithSignals(config WorkspaceConfigResolved
 	if client == nil {
 		return DashboardExportPlan{}, DashboardExportBundle{}, fmt.Errorf("workspace dashboard export client is required")
 	}
+	options.IncludeQueueDetail = true
 
 	report, err := BuildWorkspaceStatusReportWithOptions(config, client, snapshotAt, staleDays, options)
 	if err != nil {

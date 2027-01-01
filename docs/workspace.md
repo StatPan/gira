@@ -102,11 +102,17 @@ only when archived repositories should remain visible in the workspace.
 For large global workspaces, `workspace status` is rate-limit aware. It checks
 the GitHub API budget when available, keeps the structured budget in JSON
 output, and prints only concise low-budget warnings in daily text output. It
-bounds concurrent repo fetches with `--max-concurrency` (default `4`) and caches
+bounds concurrent repo fetches with `--max-concurrency` (default `8`) and caches
 per-repo status under the Gira cache directory for `--cache-ttl` (default `5m`).
-Use `--repo`, `--limit`, and `--active-only` for frequent CLI or future GUI
-refreshes. Use `--refresh` only when a fresh full read is more important than
-preserving API budget.
+By default the status command uses repo summaries and does not fetch per-ticket
+queue detail. Pass `--queue-detail` to fetch in-review ticket detail in bounded
+parallel and cache it under the same cache TTL. If one repository or detail
+read fails, the report keeps the other results, lists failed repositories and
+structured `detail_failures`, and adds actionable warnings. Queue detail cache
+entries are bound to the summary inputs they were derived from so a refreshed
+summary cannot be mixed with stale cached detail. Use `--repo`, `--limit`, and `--active-only` for
+frequent CLI or future GUI refreshes. Use `--refresh` only when a fresh full read
+is more important than preserving API budget.
 
 For a shared repository contract, keep using repo scope:
 
@@ -223,10 +229,12 @@ evidence into operator queues. `gira workspace status --json` includes it under
 including `ticket_readiness`, `pr_readiness`, checks, review state, labels,
 blockers, and next actions, into stable queue items.
 
-For compact workspace reads, Gira builds ready, blocked, and human-decision
-queues from the normal workspace issue summary. It reads detailed ticket status
-for `status:in-review` candidates so review, finish, and failed-check queues can
-use PR, checks, and review evidence without scanning every issue deeply.
+For fast default workspace reads, Gira builds ready, blocked, and
+human-decision queues from the normal workspace issue summary. `gira queue`
+commands include detailed ticket status for `status:in-review` candidates so
+review, finish, and failed-check queues can use PR, checks, and review evidence.
+`gira workspace status --queue-detail` opts into that bounded parallel,
+cache-backed detail read for workspace reports.
 
 The JSON report shape is:
 

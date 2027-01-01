@@ -34,7 +34,12 @@ The top-level queue commands expose smaller contracts for specific decisions:
 
 `queue take --apply` is the only mutating queue command. It preserves the
 existing `ticket start` branch policy and status behavior. It does not run
-Codex, call an LLM, or start a long-running worker.
+Codex, call an LLM, or start a long-running worker. When workspace status
+returns partial results because a repository summary, inbox read, or
+queue-detail read failed (including a cached partial detail snapshot), read-only
+queue commands retain healthy items and surface the warnings in text and JSON
+output; `queue take` fails closed with `workspace_partial_read_failure` instead
+of starting work from an incomplete workspace.
 
 ## Command Roles
 
@@ -64,6 +69,7 @@ Stop reasons are deliberate output, not errors to ignore.
 | Stop reason family | Meaning | Usual next step |
 | --- | --- | --- |
 | `no_agent_ready_item` | No item is eligible for automatic handoff. | Inspect `queue list`. |
+| `workspace_partial_read_failure` | A workspace summary, inbox, or queue-detail read was incomplete, so automatic take is unsafe. | Retry `gira workspace status --refresh` (add `--queue-detail` when detail failed) and inspect warnings. |
 | `queue_not_handoff_safe` | The explicit ticket is in review, finish, blocked, failed, or human-decision state. | Run the item's `next_safe_command`. |
 | `queue_blocked`, `queue_failed_check`, `queue_review_needed`, `queue_finish_ready`, `queue_human_decision` | The item belongs to a non-start queue. | Review, fix checks, finish, or ask a human instead of starting work. |
 | `worker_handoff_not_ready` | The queue item looks ready, but `worker-handoff/v1` readiness found weak or missing ticket context. | Refine or view the ticket. |

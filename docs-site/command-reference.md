@@ -1859,7 +1859,7 @@ Flags:
 - `--config`: Explicit workspace config path. Defaults to global registry, then .gira/config.yaml.
 - `--cache-root`: Override the workspace status cache root.
 - `--cache-ttl`: Reuse recent per-repo status cache for this duration. Default: 5m.
-- `--max-concurrency`: Bound concurrent repo status fetches. Default: 4.
+- `--max-concurrency`: Bound concurrent repo status fetches. Default: 8.
 - `--refresh`: Ignore cached status and fetch fresh data.
 - `--repo`: Narrow selection to one execution repo, or select the explicit ticket repo.
 - `--ticket`: Explicit ticket number. Without it, handoff uses queue next selection.
@@ -1897,7 +1897,7 @@ Flags:
 - `--config`: Explicit workspace config path. Defaults to global registry, then .gira/config.yaml.
 - `--cache-root`: Override the workspace status cache root.
 - `--cache-ttl`: Reuse recent per-repo status cache for this duration. Default: 5m.
-- `--max-concurrency`: Bound concurrent repo status fetches. Default: 4.
+- `--max-concurrency`: Bound concurrent repo status fetches. Default: 8.
 - `--refresh`: Ignore cached status and fetch fresh data.
 - `--repo`: Narrow queue items to one or more execution repos.
 - `--queue`: Filter by queue alias: ready, review, finish, blocked, failed, or human.
@@ -1934,7 +1934,7 @@ Flags:
 - `--config`: Explicit workspace config path. Defaults to global registry, then .gira/config.yaml.
 - `--cache-root`: Override the workspace status cache root.
 - `--cache-ttl`: Reuse recent per-repo status cache for this duration. Default: 5m.
-- `--max-concurrency`: Bound concurrent repo status fetches. Default: 4.
+- `--max-concurrency`: Bound concurrent repo status fetches. Default: 8.
 - `--refresh`: Ignore cached status and fetch fresh data.
 - `--repo`: Narrow selection to one or more execution repos.
 - `--role`: Handoff role: planner, implementer, or reviewer. Default: implementer.
@@ -1971,7 +1971,7 @@ Flags:
 - `--config`: Explicit workspace config path. Defaults to global registry, then .gira/config.yaml.
 - `--cache-root`: Override the workspace status cache root.
 - `--cache-ttl`: Reuse recent per-repo status cache for this duration. Default: 5m.
-- `--max-concurrency`: Bound concurrent repo status fetches. Default: 4.
+- `--max-concurrency`: Bound concurrent repo status fetches. Default: 8.
 - `--refresh`: Ignore cached status and fetch fresh data.
 - `--repo`: Narrow selection to one execution repo, or select the explicit ticket repo.
 - `--ticket`: Explicit ticket number. Without it, take uses queue next selection.
@@ -3619,7 +3619,7 @@ Compatibility aliases: `gira workspace list`.
 Usage:
 
 ```bash
-gira workspace backlog [--config .gira/config.yaml] [--repo OWNER/REPO] [--limit N] [--cache-ttl 5m] [--refresh] [--json]
+gira workspace backlog [--config .gira/config.yaml] [--repo OWNER/REPO] [--limit N] [--queue-detail] [--cache-ttl 5m] [--refresh] [--json]
 ```
 
 Flags:
@@ -3628,7 +3628,8 @@ Flags:
 - `--repo`: Narrow to execution repos.
 - `--limit`: Maximum execution repos to inspect.
 - `--active-only`: Show only repositories with open work or an active milestone.
-- `--max-concurrency`: Bound concurrent repo status fetches. Default: 4.
+- `--queue-detail`: Fetch per-ticket queue detail in parallel and cache it under the status cache TTL.
+- `--max-concurrency`: Bound concurrent repo status fetches. Default: 8.
 - `--cache-root`: Override the workspace status cache root.
 - `--cache-ttl`: Reuse recent per-repo status cache.
 - `--refresh`: Ignore cached status and fetch fresh data.
@@ -3769,7 +3770,7 @@ Discovery tier: `managed_delivery`.
 Usage:
 
 ```bash
-gira workspace status [--config .gira/config.yaml] [--repo OWNER/REPO] [--limit N] [--active-only] [--cache-ttl 5m] [--refresh] [--json]
+gira workspace status [--config .gira/config.yaml] [--repo OWNER/REPO] [--limit N] [--active-only] [--queue-detail] [--cache-ttl 5m] [--refresh] [--json]
 ```
 
 Since: `v1.0.0`
@@ -3779,11 +3780,12 @@ Flags:
 - `--config`: Explicit workspace config path. Defaults to global registry, then .gira/config.yaml.
 - `--cache-root`: Override the workspace status cache root.
 - `--cache-ttl`: Reuse recent per-repo status cache for this duration. Default: 5m.
-- `--max-concurrency`: Bound concurrent repo status fetches. Default: 4.
+- `--max-concurrency`: Bound concurrent repo status fetches. Default: 8.
 - `--refresh`: Ignore cached status and fetch fresh data.
 - `--repo`: Narrow status to one or more execution repos.
 - `--limit`: Inspect only the first N selected execution repos.
 - `--active-only`: Show only execution repos with open work or an active milestone.
+- `--queue-detail`: Fetch per-ticket queue detail in parallel and cache it under the status cache TTL.
 - `--json`: Emit stable JSON.
 
 Examples:

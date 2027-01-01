@@ -346,9 +346,9 @@ const workspaceHelp = `Personal workspace inbox and backlog commands.
 Usage:
   gira workspace init --inbox-repo OWNER/REPO [--repo OWNER/REPO] [--scope repo|global] [--project-owner OWNER] [--project-title TITLE] [--project-number N] [--merge] --dry-run|--apply [--path .] [--config-root PATH]
   gira workspace validate [--config .gira/config.yaml] [--json]
-  gira workspace status [--config .gira/config.yaml] [--repo OWNER/REPO] [--limit N] [--active-only] [--cache-ttl 5m] [--refresh] [--json]
-  gira workspace backlog [--config .gira/config.yaml] [--repo OWNER/REPO] [--limit N] [--cache-ttl 5m] [--refresh] [--json]
-  gira workspace list [--config .gira/config.yaml] [--repo OWNER/REPO] [--limit N] [--cache-ttl 5m] [--refresh] [--json]  (alias: backlog)
+  gira workspace status [--config .gira/config.yaml] [--repo OWNER/REPO] [--limit N] [--active-only] [--queue-detail] [--cache-ttl 5m] [--refresh] [--json]
+  gira workspace backlog [--config .gira/config.yaml] [--repo OWNER/REPO] [--limit N] [--queue-detail] [--cache-ttl 5m] [--refresh] [--json]
+  gira workspace list [--config .gira/config.yaml] [--repo OWNER/REPO] [--limit N] [--queue-detail] [--cache-ttl 5m] [--refresh] [--json]  (alias: backlog)
   gira workspace sync --dry-run|--apply [--config .gira/config.yaml] [--bootstrap-issues] [--json]
   gira workspace repos sync [--owner OWNER] [--workspace NAME] --dry-run|--apply [--config-root PATH] [--limit N] [--include-archived] [--json]
   gira workspace ticket new "Title" [--body TEXT|--body-file PATH|-] [--repo OWNER/REPO --dry-run|--apply] [--config .gira/config.yaml] [--json]
@@ -373,7 +373,8 @@ Flags:
   --repo string         Narrow status/backlog/list to execution repo. Repeatable or comma-separated
   --limit int           Maximum execution repos to inspect for status/backlog/list
   --active-only         Show only repos with open work or active milestone
-  --max-concurrency int Maximum concurrent repo status fetches (default 4)
+  --queue-detail        Fetch per-ticket queue detail in parallel and cache it under the status cache TTL
+  --max-concurrency int Maximum concurrent repo status fetches (default 8)
   --cache-ttl duration  Reuse recent per-repo status cache (default 5m)
   --refresh             Ignore cached workspace status and fetch fresh data
   --json                Emit stable JSON output
@@ -409,7 +410,7 @@ Flags:
   --current             Bind the current work branch without checkout or push
   --adopt string        Bind an existing local or origin work branch
   --compact             Print compact text output
-  --max-concurrency int Maximum concurrent repo status fetches (default 4)
+  --max-concurrency int Maximum concurrent repo status fetches (default 8)
   --cache-ttl duration  Reuse recent per-repo status cache (default 5m)
   --refresh             Ignore cached workspace status and fetch fresh data
   --json                Emit stable JSON output
@@ -799,7 +800,7 @@ Flags:
   --limit int         Maximum workspace execution repos to inspect
   --active-only       Include only active workspace repos
   --max-concurrency int
-                      Maximum concurrent workspace repo status fetches (default 4)
+                      Maximum concurrent workspace repo status fetches (default 8)
   --cache-ttl duration
                       Reuse recent per-repo status cache for this duration (default 5m)
   --cache-root string Workspace status cache root
@@ -9415,7 +9416,7 @@ func runQueueList(args []string, stdout io.Writer, stderr io.Writer) int {
 	fs.Var(&queues, "queue", "Queue filter. Repeatable or comma-separated")
 	limit := fs.Int("limit", 0, "Maximum queue items to print")
 	compact := fs.Bool("compact", false, "Print compact text output")
-	maxConcurrency := fs.Int("max-concurrency", 4, "Maximum concurrent repo status fetches")
+	maxConcurrency := fs.Int("max-concurrency", 8, "Maximum concurrent repo status fetches")
 	cacheTTL := fs.Duration("cache-ttl", 5*time.Minute, "Reuse recent per-repo status cache for this duration. Use 0 to disable")
 	refresh := fs.Bool("refresh", false, "Ignore cached workspace status and fetch fresh data")
 	cacheRoot := fs.String("cache-root", "", "Workspace status cache root")
@@ -9458,11 +9459,12 @@ func runQueueList(args []string, stdout io.Writer, stderr io.Writer) int {
 		return 2
 	}
 	workspaceReport, err := newWorkspaceStatusReportWithOptions(*configPath, gira.WorkspaceStatusOptions{
-		Repos:          selectedRepos,
-		MaxConcurrency: *maxConcurrency,
-		CacheTTL:       *cacheTTL,
-		Refresh:        *refresh,
-		CacheRoot:      *cacheRoot,
+		Repos:              selectedRepos,
+		IncludeQueueDetail: true,
+		MaxConcurrency:     *maxConcurrency,
+		CacheTTL:           *cacheTTL,
+		Refresh:            *refresh,
+		CacheRoot:          *cacheRoot,
 	})
 	if err != nil {
 		fmt.Fprintf(stderr, "%v\n", err)
@@ -9500,7 +9502,7 @@ func runQueueNext(args []string, stdout io.Writer, stderr io.Writer) int {
 	role := fs.String("role", gira.AgentPromptRoleImplementer, "Handoff role: planner|implementer|reviewer")
 	profile := fs.String("profile", gira.AgentPromptProfileDefault, "Handoff profile: default|python")
 	compact := fs.Bool("compact", false, "Print compact text output")
-	maxConcurrency := fs.Int("max-concurrency", 4, "Maximum concurrent repo status fetches")
+	maxConcurrency := fs.Int("max-concurrency", 8, "Maximum concurrent repo status fetches")
 	cacheTTL := fs.Duration("cache-ttl", 5*time.Minute, "Reuse recent per-repo status cache for this duration. Use 0 to disable")
 	refresh := fs.Bool("refresh", false, "Ignore cached workspace status and fetch fresh data")
 	cacheRoot := fs.String("cache-root", "", "Workspace status cache root")
@@ -9538,11 +9540,12 @@ func runQueueNext(args []string, stdout io.Writer, stderr io.Writer) int {
 		return 2
 	}
 	workspaceReport, err := newWorkspaceStatusReportWithOptions(*configPath, gira.WorkspaceStatusOptions{
-		Repos:          selectedRepos,
-		MaxConcurrency: *maxConcurrency,
-		CacheTTL:       *cacheTTL,
-		Refresh:        *refresh,
-		CacheRoot:      *cacheRoot,
+		Repos:              selectedRepos,
+		IncludeQueueDetail: true,
+		MaxConcurrency:     *maxConcurrency,
+		CacheTTL:           *cacheTTL,
+		Refresh:            *refresh,
+		CacheRoot:          *cacheRoot,
 	})
 	if err != nil {
 		fmt.Fprintf(stderr, "%v\n", err)
@@ -9582,7 +9585,7 @@ func runQueueHandoff(args []string, stdout io.Writer, stderr io.Writer) int {
 	roleValue := fs.String("role", gira.AgentPromptRoleImplementer, "Handoff role: planner|implementer|reviewer")
 	profileValue := fs.String("profile", gira.AgentPromptProfileDefault, "Handoff profile: default|python")
 	compact := fs.Bool("compact", false, "Print compact text output")
-	maxConcurrency := fs.Int("max-concurrency", 4, "Maximum concurrent repo status fetches")
+	maxConcurrency := fs.Int("max-concurrency", 8, "Maximum concurrent repo status fetches")
 	cacheTTL := fs.Duration("cache-ttl", 5*time.Minute, "Reuse recent per-repo status cache for this duration. Use 0 to disable")
 	refresh := fs.Bool("refresh", false, "Ignore cached workspace status and fetch fresh data")
 	cacheRoot := fs.String("cache-root", "", "Workspace status cache root")
@@ -9654,11 +9657,12 @@ func runQueueHandoff(args []string, stdout io.Writer, stderr io.Writer) int {
 		return 2
 	}
 	workspaceReport, err := newWorkspaceStatusReportWithOptions(*configPath, gira.WorkspaceStatusOptions{
-		Repos:          selectedRepos,
-		MaxConcurrency: *maxConcurrency,
-		CacheTTL:       *cacheTTL,
-		Refresh:        *refresh,
-		CacheRoot:      *cacheRoot,
+		Repos:              selectedRepos,
+		IncludeQueueDetail: true,
+		MaxConcurrency:     *maxConcurrency,
+		CacheTTL:           *cacheTTL,
+		Refresh:            *refresh,
+		CacheRoot:          *cacheRoot,
 	})
 	if err != nil {
 		fmt.Fprintf(stderr, "%v\n", err)
@@ -9703,7 +9707,7 @@ func runQueueTake(args []string, stdout io.Writer, stderr io.Writer) int {
 	current := fs.Bool("current", false, "Bind the current work branch without checkout or push")
 	adopt := fs.String("adopt", "", "Bind an existing local or origin work branch without checkout or push")
 	compact := fs.Bool("compact", false, "Print compact text output")
-	maxConcurrency := fs.Int("max-concurrency", 4, "Maximum concurrent repo status fetches")
+	maxConcurrency := fs.Int("max-concurrency", 8, "Maximum concurrent repo status fetches")
 	cacheTTL := fs.Duration("cache-ttl", 5*time.Minute, "Reuse recent per-repo status cache for this duration. Use 0 to disable")
 	refresh := fs.Bool("refresh", false, "Ignore cached workspace status and fetch fresh data")
 	cacheRoot := fs.String("cache-root", "", "Workspace status cache root")
@@ -9785,11 +9789,12 @@ func runQueueTake(args []string, stdout io.Writer, stderr io.Writer) int {
 		return 2
 	}
 	workspaceReport, err := newWorkspaceStatusReportWithOptions(*configPath, gira.WorkspaceStatusOptions{
-		Repos:          selectedRepos,
-		MaxConcurrency: *maxConcurrency,
-		CacheTTL:       *cacheTTL,
-		Refresh:        *refresh,
-		CacheRoot:      *cacheRoot,
+		Repos:              selectedRepos,
+		IncludeQueueDetail: true,
+		MaxConcurrency:     *maxConcurrency,
+		CacheTTL:           *cacheTTL,
+		Refresh:            *refresh,
+		CacheRoot:          *cacheRoot,
 	})
 	if err != nil {
 		fmt.Fprintf(stderr, "%v\n", err)
@@ -10074,7 +10079,8 @@ func runWorkspaceStatus(command string, args []string, stdout io.Writer, stderr 
 	fs.Var(&repos, "repo", "Execution repo to include. Repeatable or comma-separated")
 	limit := fs.Int("limit", 0, "Maximum execution repos to inspect")
 	activeOnly := fs.Bool("active-only", false, "Show only execution repos with open work or active milestone")
-	maxConcurrency := fs.Int("max-concurrency", 4, "Maximum concurrent repo status fetches")
+	queueDetail := fs.Bool("queue-detail", false, "Fetch per-ticket queue detail in parallel and cache it")
+	maxConcurrency := fs.Int("max-concurrency", 8, "Maximum concurrent repo status fetches")
 	cacheTTL := fs.Duration("cache-ttl", 5*time.Minute, "Reuse recent per-repo status cache for this duration. Use 0 to disable")
 	refresh := fs.Bool("refresh", false, "Ignore cached workspace status and fetch fresh data")
 	cacheRoot := fs.String("cache-root", "", "Workspace status cache root")
@@ -10127,13 +10133,14 @@ func runWorkspaceStatus(command string, args []string, stdout io.Writer, stderr 
 		}
 	}
 	report, err := newWorkspaceStatusReportWithOptions(*configPath, gira.WorkspaceStatusOptions{
-		Repos:          selectedRepos,
-		Limit:          *limit,
-		ActiveOnly:     *activeOnly,
-		MaxConcurrency: *maxConcurrency,
-		CacheTTL:       *cacheTTL,
-		Refresh:        *refresh,
-		CacheRoot:      *cacheRoot,
+		Repos:              selectedRepos,
+		Limit:              *limit,
+		ActiveOnly:         *activeOnly,
+		IncludeQueueDetail: *queueDetail,
+		MaxConcurrency:     *maxConcurrency,
+		CacheTTL:           *cacheTTL,
+		Refresh:            *refresh,
+		CacheRoot:          *cacheRoot,
 	})
 	if err != nil {
 		fmt.Fprintf(stderr, "%v\n", err)
@@ -10871,7 +10878,7 @@ func runExportDashboard(args []string, stdout io.Writer, stderr io.Writer) int {
 	outputRoot := fs.String("output", "./out/dashboard", "Output root directory for artifacts")
 	limit := fs.Int("limit", 0, "Maximum workspace execution repos to inspect")
 	activeOnly := fs.Bool("active-only", false, "Include only active workspace repos")
-	maxConcurrency := fs.Int("max-concurrency", 4, "Maximum concurrent workspace repo status fetches")
+	maxConcurrency := fs.Int("max-concurrency", 8, "Maximum concurrent workspace repo status fetches")
 	cacheTTL := fs.Duration("cache-ttl", 5*time.Minute, "Reuse recent per-repo status cache for this duration. Use 0 to disable")
 	refresh := fs.Bool("refresh", false, "Ignore cached workspace status and fetch fresh data")
 	cacheRoot := fs.String("cache-root", "", "Workspace status cache root")
@@ -10936,13 +10943,14 @@ func runExportDashboard(args []string, stdout io.Writer, stderr io.Writer) int {
 			selectedRepos = []gira.RepoRef{repo}
 		}
 		plan, bundle, err = newWorkspaceDashboardExportBundle(*configPath, *outputRoot, dashboardExportNow(), *dryRun, gira.WorkspaceStatusOptions{
-			Repos:          selectedRepos,
-			Limit:          *limit,
-			ActiveOnly:     *activeOnly,
-			MaxConcurrency: *maxConcurrency,
-			CacheTTL:       *cacheTTL,
-			Refresh:        *refresh,
-			CacheRoot:      *cacheRoot,
+			Repos:              selectedRepos,
+			Limit:              *limit,
+			ActiveOnly:         *activeOnly,
+			IncludeQueueDetail: true,
+			MaxConcurrency:     *maxConcurrency,
+			CacheTTL:           *cacheTTL,
+			Refresh:            *refresh,
+			CacheRoot:          *cacheRoot,
 		})
 	} else {
 		repo, parseErr := gira.ParseRepoRef(*repoValue)
@@ -12351,10 +12359,28 @@ func queueExplicitHandoffReport(workspaceReport gira.WorkspaceReport, repoFilter
 	return report, err
 }
 
+func workspacePartialReadRetryStep(workspaceReport gira.WorkspaceReport) string {
+	step := "gira workspace status"
+	if strings.TrimSpace(workspaceReport.ConfigPath) != "" {
+		step += " --config " + gira.QuoteShellArg(workspaceReport.ConfigPath)
+	}
+	if len(workspaceReport.DetailFailures) > 0 {
+		step += " --queue-detail"
+	}
+	return step + " --refresh"
+}
+
 func queueTakeReport(workspaceReport gira.WorkspaceReport, repoFilters []string, ticket int, role string, profile string, dryRun bool, apply bool, startOptions gira.WorkStartOptions) (gira.QueueTakeReport, error) {
 	handoff, err := queueHandoffReport(workspaceReport, repoFilters, ticket, role, profile)
 	if err != nil {
 		return gira.BuildQueueTakeReport(handoff, nil, dryRun, apply), err
+	}
+	if workspaceReport.HasPartialRead() {
+		report := gira.BuildQueueTakeReport(handoff, nil, dryRun, apply)
+		report.StopReasons = []string{"workspace_partial_read_failure"}
+		report.NextAction = "inspect_workspace"
+		report.NextStep = workspacePartialReadRetryStep(workspaceReport)
+		return report, nil
 	}
 	if handoff.Selected == nil || len(handoff.StopReasons) > 0 || handoff.WorkerHandoff == nil {
 		return gira.BuildQueueTakeReport(handoff, nil, dryRun, apply), nil

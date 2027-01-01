@@ -5230,6 +5230,8 @@ type runProcessPublisher func(pid int, manifest gira.RunManifest) error
 
 var startRunProcess func(gira.RunManifest, runProcessPublisher) (int, error) = startRunProcessImpl
 
+var startRunExitWatcher = startRunExitWatcherImpl
+
 var beforeRunStartTransitionLock = func() {}
 
 var beforeRunStartBuild = func() {}
@@ -5331,12 +5333,43 @@ func startRunProcessImpl(manifest gira.RunManifest, publish runProcessPublisher)
 		}
 		return 0, fmt.Errorf("publish running run manifest: %w", err)
 	}
+	if err := startRunExitWatcher(manifest, pid); err != nil {
+		fmt.Fprintf(os.Stderr, "run start: start exit watcher: %v\n", err)
+	}
 	launch.ReleaseResult()
 	releaseRunProcessTree(cmd)
 	if err := cmd.Process.Release(); err != nil {
 		return 0, fmt.Errorf("release run process: %w", err)
 	}
 	return pid, nil
+}
+
+func startRunExitWatcherImpl(manifest gira.RunManifest, pid int) error {
+	if strings.TrimSpace(manifest.ManifestPath) == "" || strings.TrimSpace(manifest.RunID) == "" || pid <= 0 {
+		return fmt.Errorf("run exit watcher requires a manifest path, run id, and process id")
+	}
+	executable, err := os.Executable()
+	if err != nil {
+		return fmt.Errorf("resolve Gira executable: %w", err)
+	}
+	stateRoot := filepath.Dir(filepath.Dir(filepath.Dir(manifest.ManifestPath)))
+	watcher := osexec.Command(
+		executable,
+		"__run-exit-watcher",
+		"--state-root", stateRoot,
+		"--id", manifest.RunID,
+		"--pid", strconv.Itoa(pid),
+		"--pid-identity", manifest.PIDIdentity,
+		"--poll-interval", time.Second.String(),
+	)
+	if err := detachRunExitWatcher(watcher); err != nil {
+		return err
+	}
+	watcher.Dir = stateRoot
+	if err := watcher.Start(); err != nil {
+		return err
+	}
+	return watcher.Process.Release()
 }
 
 func runFeature(args []string, stdout io.Writer, stderr io.Writer) int {

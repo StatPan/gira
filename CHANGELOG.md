@@ -201,6 +201,12 @@ Changed:
 
 Fixed:
 
+- Local runs started with `--exec` now start a detached exit watcher that
+  refreshes and persists the manifest after the executor process exits, so
+  completed runs and zero-tool reviewer runs do not remain `running` until a
+  later status, receipt, or finish command. A watcher launch failure is
+  reported on stderr without stopping the executor (#1082).
+
 - Reviewer runs whose event log exists but records no tool execution now
   refresh and complete as `not_reviewed` instead of `completed`, and
   `gira run receipt` refuses them without changing their verdict or retrying

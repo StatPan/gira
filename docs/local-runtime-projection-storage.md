@@ -321,7 +321,13 @@ next refresh, and receipt generation refuses `not_reviewed` runs. A missing
 event log does not trigger this downgrade because external completion has no
 local tool trace to inspect. The run status next step directs the operator to
 start a new reviewer run, without changing the recorded verdict or retrying
-automatically. The launcher
+automatically. After `--exec` publishes a running manifest, the launcher starts
+a detached internal exit watcher bound to the run ID, PID, and process-instance
+identity. When that executor exits, the watcher refreshes and persists the run
+status without requiring a later status, receipt, or finish command, so
+completed and zero-tool reviewer runs leave `running` promptly; existing lazy
+refresh remains available. A watcher launch failure is reported on the start
+command's stderr without stopping the already-started executor. The launcher
 records a platform process-instance identity with the running PID, and liveness
 checks compare that identity so a zombie process (including one under an init
 that does not reap) or a reused PID is treated as exited instead of blocking

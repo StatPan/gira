@@ -17,6 +17,17 @@ var (
 	runProcessJobs   = map[*exec.Cmd]windows.Handle{}
 )
 
+func detachRunExitWatcher(cmd *exec.Cmd) error {
+	if cmd == nil {
+		return fmt.Errorf("run exit watcher command is missing")
+	}
+	if cmd.SysProcAttr == nil {
+		cmd.SysProcAttr = &syscall.SysProcAttr{}
+	}
+	cmd.SysProcAttr.CreationFlags |= windows.CREATE_NEW_PROCESS_GROUP | windows.DETACHED_PROCESS
+	return nil
+}
+
 // configureRunProcess creates the job that owns the executor and marks the
 // child suspended so job assignment completes before executor code can run.
 func configureRunProcess(cmd *exec.Cmd) error {

@@ -12,6 +12,11 @@ func configureRunProcess(cmd *exec.Cmd) error {
 	return nil
 }
 
+func detachRunExitWatcher(cmd *exec.Cmd) error {
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+	return nil
+}
+
 func trackRunProcessTree(*exec.Cmd) error {
 	return nil
 }

@@ -1,6 +1,8 @@
 package gira
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -202,7 +204,45 @@ func (c *workspaceStatusCache) write(repo RepoRef, summary StatusSummary) {
 	}
 }
 
-func (c *workspaceStatusCache) readQueueDetail(repo RepoRef) (WorkspaceQueueStatusSnapshot, bool) {
+type workspaceQueueDetailCacheEntry struct {
+	Fingerprint string                       `json:"fingerprint"`
+	Snapshot    WorkspaceQueueStatusSnapshot `json:"snapshot"`
+}
+
+type workspaceQueueDetailFingerprintIssue struct {
+	Number    int      `json:"number"`
+	Title     string   `json:"title"`
+	State     string   `json:"state"`
+	Labels    []string `json:"labels,omitempty"`
+	Milestone string   `json:"milestone,omitempty"`
+}
+
+type workspaceQueueDetailFingerprintInput struct {
+	Repo   string                                 `json:"repo"`
+	Issues []workspaceQueueDetailFingerprintIssue `json:"issues,omitempty"`
+}
+
+func workspaceQueueDetailFingerprint(summary StatusSummary) string {
+	input := workspaceQueueDetailFingerprintInput{Repo: summary.Repo, Issues: make([]workspaceQueueDetailFingerprintIssue, 0, len(summary.Issues.Open))}
+	for _, issue := range summary.Issues.Open {
+		milestone := ""
+		if issue.Milestone != nil {
+			milestone = *issue.Milestone
+		}
+		input.Issues = append(input.Issues, workspaceQueueDetailFingerprintIssue{
+			Number:    issue.Number,
+			Title:     issue.Title,
+			State:     issue.State,
+			Labels:    append([]string(nil), issue.Labels...),
+			Milestone: milestone,
+		})
+	}
+	content, _ := json.Marshal(input)
+	sum := sha256.Sum256(content)
+	return hex.EncodeToString(sum[:])
+}
+
+func (c *workspaceStatusCache) readQueueDetail(repo RepoRef, fingerprint string) (WorkspaceQueueStatusSnapshot, bool) {
 	path := c.queueDetailPath(repo)
 	info, err := os.Stat(path)
 	if err != nil {
@@ -218,23 +258,23 @@ func (c *workspaceStatusCache) readQueueDetail(repo RepoRef) (WorkspaceQueueStat
 		c.addMiss()
 		return WorkspaceQueueStatusSnapshot{}, false
 	}
-	var snapshot WorkspaceQueueStatusSnapshot
-	if err := json.Unmarshal(content, &snapshot); err != nil {
+	var entry workspaceQueueDetailCacheEntry
+	if err := json.Unmarshal(content, &entry); err != nil || entry.Fingerprint != fingerprint {
 		c.addMiss()
 		return WorkspaceQueueStatusSnapshot{}, false
 	}
 	c.mu.Lock()
 	c.hits++
 	c.mu.Unlock()
-	return snapshot, true
+	return entry.Snapshot, true
 }
 
-func (c *workspaceStatusCache) writeQueueDetail(repo RepoRef, snapshot WorkspaceQueueStatusSnapshot) {
+func (c *workspaceStatusCache) writeQueueDetail(repo RepoRef, fingerprint string, snapshot WorkspaceQueueStatusSnapshot) {
 	path := c.queueDetailPath(repo)
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return
 	}
-	content, err := json.MarshalIndent(snapshot, "", "  ")
+	content, err := json.MarshalIndent(workspaceQueueDetailCacheEntry{Fingerprint: fingerprint, Snapshot: snapshot}, "", "  ")
 	if err != nil {
 		return
 	}
@@ -300,8 +340,9 @@ func fetchWorkspaceQueueDetailStatus(provider WorkspaceQueueStatusClient, summar
 			warnings: []string{fmt.Sprintf("workspace queue repo parse failed for %q: %v", summary.Repo, err)},
 		}
 	}
+	fingerprint := workspaceQueueDetailFingerprint(summary)
 	if cache != nil && cache.enabled && !options.Refresh {
-		if snapshot, ok := cache.readQueueDetail(repo); ok {
+		if snapshot, ok := cache.readQueueDetail(repo, fingerprint); ok {
 			return workspaceQueueDetailResult{statuses: snapshot.Statuses, warnings: snapshot.Warnings}
 		}
 	}
@@ -313,7 +354,7 @@ func fetchWorkspaceQueueDetailStatus(provider WorkspaceQueueStatusClient, summar
 		}
 	}
 	if cache != nil && cache.enabled {
-		cache.writeQueueDetail(repo, snapshot)
+		cache.writeQueueDetail(repo, fingerprint, snapshot)
 	}
 	return workspaceQueueDetailResult{statuses: snapshot.Statuses, warnings: snapshot.Warnings}
 }

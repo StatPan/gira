@@ -2682,6 +2682,89 @@ func TestQueueTakeApplyRefusesWorkerHandoffNotReadyWithoutCallingStart(t *testin
 	}
 }
 
+func TestQueueTakeApplyStopsOnPartialWorkspaceReadFailure(t *testing.T) {
+	restoreWorkspace := newWorkspaceStatusReportWithOptions
+	restoreHandoff := newTicketHandoffReport
+	restoreStart := newWorkStartResultWithOptions
+	t.Cleanup(func() {
+		newWorkspaceStatusReportWithOptions = restoreWorkspace
+		newTicketHandoffReport = restoreHandoff
+		newWorkStartResultWithOptions = restoreStart
+	})
+	newWorkspaceStatusReportWithOptions = func(configPath string, options gira.WorkspaceStatusOptions) (gira.WorkspaceReport, error) {
+		workspace := gira.WorkspaceSummary{Name: "personal", Owner: "StatPan"}
+		return gira.WorkspaceReport{
+			Workspace:   workspace,
+			ConfigPath:  ".gira/config.yaml",
+			FailedRepos: []gira.WorkspaceFailedRepo{{Repo: "StatPan/app-b", Error: "boom"}},
+			Warnings:    []string{"workspace status unavailable for StatPan/app-b: boom"},
+			Queues: gira.BuildWorkspaceQueues(workspace, []gira.WorkStatusResult{
+				{Repo: "StatPan/app-a", Issue: 10, Title: "Ready issue", State: "open", Status: "Ready", Labels: []string{"status:ready"}},
+			}),
+		}, nil
+	}
+	newTicketHandoffReport = func(input gira.TicketHandoffInput) (gira.TicketHandoffReport, error) {
+		return gira.TicketHandoffReport{
+			Command:       "ticket handoff",
+			SchemaVersion: gira.WorkerHandoffSchemaVersion,
+			Repo:          input.Repo.FullName(),
+			Issue:         input.Ticket,
+			Role:          input.Role,
+			Profile:       input.Profile,
+			Readiness:     gira.TicketReadinessReport{SchemaVersion: gira.TicketReadinessSchemaVersion, Readiness: "ready"},
+			NextAction:    "implement",
+		}, nil
+	}
+	newWorkStartResultWithOptions = func(repo gira.RepoRef, issue int, options gira.WorkStartOptions) (gira.WorkStartResult, error) {
+		t.Fatalf("ticket start builder must not be called after partial workspace read failure")
+		return gira.WorkStartResult{}, nil
+	}
+
+	var stdout, stderr bytes.Buffer
+	code := Run([]string{"queue", "take", "--apply", "--json"}, &stdout, &stderr)
+	if code != 1 {
+		t.Fatalf("exit code = %d, want 1; stderr: %s stdout: %s", code, stderr.String(), stdout.String())
+	}
+	for _, want := range []string{
+		`"workspace_partial_read_failure"`,
+		`"next_action": "inspect_workspace"`,
+		`"workspace status unavailable for StatPan/app-b: boom"`,
+		`"start_result": null`,
+	} {
+		if !strings.Contains(stdout.String(), want) {
+			t.Fatalf("partial workspace queue take JSON missing %q:\n%s", want, stdout.String())
+		}
+	}
+}
+
+func TestQueueNextTextSurfacesPartialWorkspaceWarnings(t *testing.T) {
+	restoreWorkspace := newWorkspaceStatusReportWithOptions
+	t.Cleanup(func() { newWorkspaceStatusReportWithOptions = restoreWorkspace })
+	newWorkspaceStatusReportWithOptions = func(configPath string, options gira.WorkspaceStatusOptions) (gira.WorkspaceReport, error) {
+		workspace := gira.WorkspaceSummary{Name: "personal", Owner: "StatPan"}
+		return gira.WorkspaceReport{
+			Workspace:   workspace,
+			ConfigPath:  ".gira/config.yaml",
+			FailedRepos: []gira.WorkspaceFailedRepo{{Repo: "StatPan/app-b", Error: "boom"}},
+			Warnings:    []string{"workspace status unavailable for StatPan/app-b: boom"},
+			Queues: gira.BuildWorkspaceQueues(workspace, []gira.WorkStatusResult{
+				{Repo: "StatPan/app-a", Issue: 10, Title: "Ready issue", State: "open", Status: "Ready", Labels: []string{"status:ready"}},
+			}),
+		}, nil
+	}
+
+	var stdout, stderr bytes.Buffer
+	code := Run([]string{"queue", "next"}, &stdout, &stderr)
+	if code != 0 {
+		t.Fatalf("exit code = %d, want 0; stderr: %s", code, stderr.String())
+	}
+	for _, want := range []string{"warning: workspace status unavailable for StatPan/app-b: boom", "queue next: selected StatPan/app-a#10"} {
+		if !strings.Contains(stdout.String(), want) {
+			t.Fatalf("queue next text missing %q:\n%s", want, stdout.String())
+		}
+	}
+}
+
 func TestWorkspaceListAliasesBacklog(t *testing.T) {
 	restore := newWorkspaceStatusReportWithOptions
 	t.Cleanup(func() { newWorkspaceStatusReportWithOptions = restore })

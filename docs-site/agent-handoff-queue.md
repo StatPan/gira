@@ -20,7 +20,9 @@ issues, labels, PRs, checks, reviews, readiness reports, and workspace config.
 
 `queue take --apply` is the only mutating queue command. It preserves the
 existing `ticket start` branch policy and status behavior. It does not run
-Codex, call an LLM, or start a long-running worker.
+Codex, call an LLM, or start a long-running worker. Partial workspace reads keep
+healthy queue items with visible warnings, but `queue take` fails closed with
+`workspace_partial_read_failure` instead of starting from an incomplete view.
 
 ## Stop Reasons
 
@@ -29,6 +31,7 @@ Stop reasons are policy gates, not noise.
 | Stop reason family | Meaning | Usual next step |
 | --- | --- | --- |
 | `no_agent_ready_item` | No item is eligible for automatic handoff. | Inspect `queue list`. |
+| `workspace_partial_read_failure` | A workspace repository read failed, so automatic take is unsafe. | Retry `gira workspace status --refresh`. |
 | `queue_not_handoff_safe` | The ticket is in review, finish, blocked, failed, or human-decision state. | Run the item's `next_safe_command`. |
 | `worker_handoff_not_ready` | `worker-handoff/v1` found weak or missing ticket context. | Refine or view the ticket. |
 | `readiness_needs_refinement`, `finding_*`, `next_refine_ticket` | Ticket readiness named concrete missing evidence. | Add scope, acceptance, doctor impact, or evidence expectations. |

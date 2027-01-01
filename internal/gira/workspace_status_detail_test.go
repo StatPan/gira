@@ -2,6 +2,8 @@ package gira
 
 import (
 	"errors"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -10,16 +12,19 @@ import (
 
 type detailWorkspaceTestClient struct {
 	fakeWorkspaceClient
-	queues       map[string]WorkspaceQueueStatusSnapshot
-	statusErr    map[string]error
-	detailErr    map[string]error
-	inboxErr     error
-	detailDelay  time.Duration
-	mu           sync.Mutex
-	statusCalls  map[string]int
-	detailCalls  map[string]int
-	activeDetail int
-	maxActive    int
+	queues          map[string]WorkspaceQueueStatusSnapshot
+	statusErr       map[string]error
+	detailErr       map[string]error
+	inboxErr        error
+	statusDelay     time.Duration
+	detailDelay     time.Duration
+	mu              sync.Mutex
+	statusCalls     map[string]int
+	detailCalls     map[string]int
+	activeStatus    int
+	maxActiveStatus int
+	activeDetail    int
+	maxActive       int
 }
 
 func newDetailWorkspaceTestClient(status map[string]StatusSummary, queues map[string]WorkspaceQueueStatusSnapshot) *detailWorkspaceTestClient {
@@ -44,8 +49,19 @@ func (c *detailWorkspaceTestClient) FetchStatus(repo RepoRef, _ time.Time, _ int
 	name := repo.FullName()
 	c.mu.Lock()
 	c.statusCalls[name]++
+	c.activeStatus++
+	if c.activeStatus > c.maxActiveStatus {
+		c.maxActiveStatus = c.activeStatus
+	}
+	delay := c.statusDelay
 	err := c.statusErr[name]
 	summary := c.status[name]
+	c.mu.Unlock()
+	if delay > 0 {
+		time.Sleep(delay)
+	}
+	c.mu.Lock()
+	c.activeStatus--
 	c.mu.Unlock()
 	return summary, err
 }
@@ -87,6 +103,12 @@ func (c *detailWorkspaceTestClient) maxDetailConcurrency() int {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return c.maxActive
+}
+
+func (c *detailWorkspaceTestClient) maxStatusConcurrency() int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.maxActiveStatus
 }
 
 func detailWorkspaceTestSummary(repo RepoRef) StatusSummary {
@@ -210,6 +232,132 @@ func TestBuildWorkspaceStatusReportQueueDetailIsBoundedParallelAndCached(t *test
 	for _, repo := range repos {
 		if got := client.detailCallCount(repo.FullName()); got != 2 {
 			t.Fatalf("refresh detail calls for %s = %d, want 2", repo.FullName(), got)
+		}
+	}
+}
+
+func TestBuildWorkspaceStatusReportQueueDetailCacheMatchesRefreshedSummary(t *testing.T) {
+	repo := ParseRepoRefMust("StatPan/gira")
+	client := newDetailWorkspaceTestClient(
+		map[string]StatusSummary{repo.FullName(): detailWorkspaceTestSummary(repo)},
+		map[string]WorkspaceQueueStatusSnapshot{repo.FullName(): detailWorkspaceTestFinishStatus(repo)},
+	)
+	options := WorkspaceStatusOptions{IncludeQueueDetail: true, CacheRoot: t.TempDir(), CacheTTL: time.Hour, MaxConcurrency: 1}
+	now := time.Date(2026, 5, 6, 1, 0, 0, 0, time.UTC)
+
+	first, err := BuildWorkspaceStatusReportWithOptions(detailWorkspaceTestConfig(repo), client, now, 14, options)
+	if err != nil {
+		t.Fatalf("first BuildWorkspaceStatusReportWithOptions error: %v", err)
+	}
+	if first.Queues.Counts.FinishReady != 1 || client.detailCallCount(repo.FullName()) != 1 {
+		t.Fatalf("first report should use detailed queue: finish-ready=%d detail-calls=%d", first.Queues.Counts.FinishReady, client.detailCallCount(repo.FullName()))
+	}
+
+	client.mu.Lock()
+	client.status[repo.FullName()] = StatusSummary{Repo: repo.FullName()}
+	client.queues[repo.FullName()] = WorkspaceQueueStatusSnapshot{}
+	client.mu.Unlock()
+	refreshOptions := options
+	refreshOptions.Refresh = true
+	second, err := BuildWorkspaceStatusReportWithOptions(detailWorkspaceTestConfig(repo), client, now.Add(time.Minute), 14, refreshOptions)
+	if err != nil {
+		t.Fatalf("refresh BuildWorkspaceStatusReportWithOptions error: %v", err)
+	}
+	if len(second.Repos) != 1 || second.Repos[0].Open != 0 || second.Queues.Counts.FinishReady != 0 {
+		t.Fatalf("refreshed summary was mixed with stale detail cache: repos=%+v finish-ready=%d", second.Repos, second.Queues.Counts.FinishReady)
+	}
+	if got := client.detailCallCount(repo.FullName()); got != 2 {
+		t.Fatalf("detail calls after summary refresh = %d, want refetch from provider", got)
+	}
+
+	third, err := BuildWorkspaceStatusReportWithOptions(detailWorkspaceTestConfig(repo), client, now.Add(2*time.Minute), 14, options)
+	if err != nil {
+		t.Fatalf("cached BuildWorkspaceStatusReportWithOptions error: %v", err)
+	}
+	if third.Queues.Counts.FinishReady != 0 || client.detailCallCount(repo.FullName()) != 2 {
+		t.Fatalf("updated detail cache was not reused safely: finish-ready=%d detail-calls=%d", third.Queues.Counts.FinishReady, client.detailCallCount(repo.FullName()))
+	}
+}
+
+func TestBuildWorkspaceStatusReportQueueDetailCacheEntriesExpireIndependently(t *testing.T) {
+	repo := ParseRepoRefMust("StatPan/gira")
+	client := newDetailWorkspaceTestClient(
+		map[string]StatusSummary{repo.FullName(): detailWorkspaceTestSummary(repo)},
+		map[string]WorkspaceQueueStatusSnapshot{repo.FullName(): detailWorkspaceTestFinishStatus(repo)},
+	)
+	cacheRoot := t.TempDir()
+	options := WorkspaceStatusOptions{IncludeQueueDetail: true, CacheRoot: cacheRoot, CacheTTL: time.Hour, MaxConcurrency: 1}
+	now := time.Date(2026, 5, 6, 1, 0, 0, 0, time.UTC)
+	if _, err := BuildWorkspaceStatusReportWithOptions(detailWorkspaceTestConfig(repo), client, now, 14, options); err != nil {
+		t.Fatalf("first BuildWorkspaceStatusReportWithOptions error: %v", err)
+	}
+
+	old := now.Add(-2 * time.Hour)
+	summaryPath := filepath.Join(cacheRoot, repo.Owner, repo.Name+".json")
+	if err := os.Chtimes(summaryPath, old, old); err != nil {
+		t.Fatalf("age summary cache: %v", err)
+	}
+	second, err := BuildWorkspaceStatusReportWithOptions(detailWorkspaceTestConfig(repo), client, now.Add(time.Minute), 14, options)
+	if err != nil {
+		t.Fatalf("second BuildWorkspaceStatusReportWithOptions error: %v", err)
+	}
+	if second.Queues.Counts.FinishReady != 1 || client.statusCallCount(repo.FullName()) != 2 || client.detailCallCount(repo.FullName()) != 1 {
+		t.Fatalf("summary refresh should reuse matching detail cache: finish-ready=%d status-calls=%d detail-calls=%d", second.Queues.Counts.FinishReady, client.statusCallCount(repo.FullName()), client.detailCallCount(repo.FullName()))
+	}
+
+	detailPath := filepath.Join(cacheRoot, "queue-detail", repo.Owner, repo.Name+".json")
+	if err := os.Chtimes(detailPath, old, old); err != nil {
+		t.Fatalf("age detail cache: %v", err)
+	}
+	third, err := BuildWorkspaceStatusReportWithOptions(detailWorkspaceTestConfig(repo), client, now.Add(2*time.Minute), 14, options)
+	if err != nil {
+		t.Fatalf("third BuildWorkspaceStatusReportWithOptions error: %v", err)
+	}
+	if third.Queues.Counts.FinishReady != 1 || client.statusCallCount(repo.FullName()) != 2 || client.detailCallCount(repo.FullName()) != 2 {
+		t.Fatalf("expired detail cache should refetch while summary stays cached: finish-ready=%d status-calls=%d detail-calls=%d", third.Queues.Counts.FinishReady, client.statusCallCount(repo.FullName()), client.detailCallCount(repo.FullName()))
+	}
+}
+
+func TestBuildWorkspaceStatusReportScaleSkipsDetailAtDefaultConcurrency(t *testing.T) {
+	repos := make([]RepoRef, 0, 40)
+	statuses := map[string]StatusSummary{}
+	for i := 0; i < 40; i++ {
+		repo := RepoRef{Owner: "StatPan", Name: "app-" + string(rune('a'+i/26)) + string(rune('a'+i%26))}
+		repos = append(repos, repo)
+		statuses[repo.FullName()] = detailWorkspaceTestSummary(repo)
+	}
+	client := newDetailWorkspaceTestClient(statuses, map[string]WorkspaceQueueStatusSnapshot{})
+	client.statusDelay = 10 * time.Millisecond
+	client.detailDelay = 100 * time.Millisecond
+	options := WorkspaceStatusOptions{CacheRoot: t.TempDir(), CacheTTL: time.Hour}
+	now := time.Date(2026, 5, 6, 1, 0, 0, 0, time.UTC)
+	start := time.Now()
+	report, err := BuildWorkspaceStatusReportWithOptions(detailWorkspaceTestConfig(repos...), client, now, 14, options)
+	elapsed := time.Since(start)
+	if err != nil {
+		t.Fatalf("BuildWorkspaceStatusReportWithOptions error: %v", err)
+	}
+	if len(report.Repos) != len(repos) || report.Counts.RepoOpen != len(repos) {
+		t.Fatalf("scale report lost repos: repos=%d open=%d", len(report.Repos), report.Counts.RepoOpen)
+	}
+	if elapsed >= 15*time.Second {
+		t.Fatalf("default scale status took %s, want under 15s", elapsed)
+	}
+	if got := client.maxStatusConcurrency(); got != 8 {
+		t.Fatalf("default max status concurrency = %d, want 8", got)
+	}
+	for _, repo := range repos {
+		if got := client.detailCallCount(repo.FullName()); got != 0 {
+			t.Fatalf("default scale status fetched detail for %s %d times", repo.FullName(), got)
+		}
+	}
+
+	if _, err := BuildWorkspaceStatusReportWithOptions(detailWorkspaceTestConfig(repos...), client, now.Add(time.Minute), 14, options); err != nil {
+		t.Fatalf("warm BuildWorkspaceStatusReportWithOptions error: %v", err)
+	}
+	for _, repo := range repos {
+		if got := client.statusCallCount(repo.FullName()); got != 1 {
+			t.Fatalf("warm status calls for %s = %d, want cache reuse", repo.FullName(), got)
 		}
 	}
 }

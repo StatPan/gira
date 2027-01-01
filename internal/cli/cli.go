@@ -12359,6 +12359,14 @@ func queueExplicitHandoffReport(workspaceReport gira.WorkspaceReport, repoFilter
 	return report, err
 }
 
+func workspacePartialReadRetryStep(configPath string) string {
+	step := "gira workspace status"
+	if strings.TrimSpace(configPath) != "" {
+		step += " --config " + gira.QuoteShellArg(configPath)
+	}
+	return step + " --refresh"
+}
+
 func queueTakeReport(workspaceReport gira.WorkspaceReport, repoFilters []string, ticket int, role string, profile string, dryRun bool, apply bool, startOptions gira.WorkStartOptions) (gira.QueueTakeReport, error) {
 	handoff, err := queueHandoffReport(workspaceReport, repoFilters, ticket, role, profile)
 	if err != nil {
@@ -12366,6 +12374,13 @@ func queueTakeReport(workspaceReport gira.WorkspaceReport, repoFilters []string,
 	}
 	if handoff.Selected == nil || len(handoff.StopReasons) > 0 || handoff.WorkerHandoff == nil {
 		return gira.BuildQueueTakeReport(handoff, nil, dryRun, apply), nil
+	}
+	if len(workspaceReport.FailedRepos) > 0 {
+		report := gira.BuildQueueTakeReport(handoff, nil, dryRun, apply)
+		report.StopReasons = []string{"workspace_partial_read_failure"}
+		report.NextAction = "inspect_workspace"
+		report.NextStep = workspacePartialReadRetryStep(workspaceReport.ConfigPath)
+		return report, nil
 	}
 	repo, err := gira.ParseRepoRef(handoff.Selected.Repo)
 	if err != nil {

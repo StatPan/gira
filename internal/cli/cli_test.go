@@ -2530,6 +2530,7 @@ func TestQueueTakeApplyJSONDelegatesTicketStart(t *testing.T) {
 		return gira.WorkspaceReport{
 			Workspace:  workspace,
 			ConfigPath: ".gira/config.yaml",
+			Warnings:   []string{"advisory warning only"},
 			Queues: gira.BuildWorkspaceQueues(workspace, []gira.WorkStatusResult{
 				{Repo: "StatPan/gira", Issue: 10, Title: "Ready issue", State: "open", Status: "Ready", Labels: []string{"status:ready"}},
 			}),
@@ -2577,6 +2578,7 @@ func TestQueueTakeApplyJSONDelegatesTicketStart(t *testing.T) {
 		`"schema_version": "queue-take/v1"`,
 		`"dry_run": false`,
 		`"apply": true`,
+		`"advisory warning only"`,
 		`"next_action": "handoff_ticket"`,
 		`"next_step": "gira ticket handoff --repo StatPan/gira --ticket 10 implementer --json"`,
 	} {
@@ -2733,6 +2735,62 @@ func TestQueueTakeApplyStopsOnPartialWorkspaceReadFailure(t *testing.T) {
 	} {
 		if !strings.Contains(stdout.String(), want) {
 			t.Fatalf("partial workspace queue take JSON missing %q:\n%s", want, stdout.String())
+		}
+	}
+}
+
+func TestQueueTakeApplyStopsOnQueueDetailFailure(t *testing.T) {
+	restoreWorkspace := newWorkspaceStatusReportWithOptions
+	restoreHandoff := newTicketHandoffReport
+	restoreStart := newWorkStartResultWithOptions
+	t.Cleanup(func() {
+		newWorkspaceStatusReportWithOptions = restoreWorkspace
+		newTicketHandoffReport = restoreHandoff
+		newWorkStartResultWithOptions = restoreStart
+	})
+	warning := "workspace queue detail unavailable for StatPan/app-a: ticket boom"
+	newWorkspaceStatusReportWithOptions = func(configPath string, options gira.WorkspaceStatusOptions) (gira.WorkspaceReport, error) {
+		workspace := gira.WorkspaceSummary{Name: "personal", Owner: "StatPan"}
+		return gira.WorkspaceReport{
+			Workspace:      workspace,
+			ConfigPath:     ".gira/config.yaml",
+			DetailFailures: []gira.WorkspaceDetailFailure{{Repo: "StatPan/app-a", Warning: warning}},
+			Warnings:       []string{warning},
+			Queues: gira.BuildWorkspaceQueues(workspace, []gira.WorkStatusResult{
+				{Repo: "StatPan/app-a", Issue: 10, Title: "Ready issue", State: "open", Status: "Ready", Labels: []string{"status:ready"}},
+			}),
+		}, nil
+	}
+	newTicketHandoffReport = func(input gira.TicketHandoffInput) (gira.TicketHandoffReport, error) {
+		return gira.TicketHandoffReport{
+			Command:       "ticket handoff",
+			SchemaVersion: gira.WorkerHandoffSchemaVersion,
+			Repo:          input.Repo.FullName(),
+			Issue:         input.Ticket,
+			Role:          input.Role,
+			Profile:       input.Profile,
+			Readiness:     gira.TicketReadinessReport{SchemaVersion: gira.TicketReadinessSchemaVersion, Readiness: "ready"},
+			NextAction:    "implement",
+		}, nil
+	}
+	newWorkStartResultWithOptions = func(repo gira.RepoRef, issue int, options gira.WorkStartOptions) (gira.WorkStartResult, error) {
+		t.Fatalf("ticket start builder must not be called after queue-detail partial failure")
+		return gira.WorkStartResult{}, nil
+	}
+
+	var stdout, stderr bytes.Buffer
+	code := Run([]string{"queue", "take", "--apply", "--json"}, &stdout, &stderr)
+	if code != 1 {
+		t.Fatalf("exit code = %d, want 1; stderr: %s stdout: %s", code, stderr.String(), stdout.String())
+	}
+	for _, want := range []string{
+		`"workspace_partial_read_failure"`,
+		`"next_action": "inspect_workspace"`,
+		`"` + warning + `"`,
+		`"start_result": null`,
+	} {
+		if !strings.Contains(stdout.String(), want) {
+			t.Fatalf("detail partial workspace queue take JSON missing %q:\n%s", want, stdout.String())
 		}
 	}
 }

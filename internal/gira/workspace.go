@@ -54,25 +54,35 @@ func NewGHWorkspaceClient(runner CommandRunner) GHWorkspaceClient {
 }
 
 type WorkspaceReport struct {
-	Workspace   WorkspaceSummary       `json:"workspace"`
-	Source      string                 `json:"source,omitempty"`
-	ConfigPath  string                 `json:"config_path,omitempty"`
-	Inbox       WorkspaceInbox         `json:"inbox"`
-	Repos       []WorkspaceRepo        `json:"repos"`
-	FailedRepos []WorkspaceFailedRepo  `json:"failed_repos,omitempty"`
-	Counts      WorkspaceCounts        `json:"counts"`
-	Queues      WorkspaceQueuesReport  `json:"workspace_queues"`
-	Backlog     []WorkspaceBacklogItem `json:"backlog,omitempty"`
-	RateLimit   *WorkspaceRateLimit    `json:"rate_limit,omitempty"`
-	Cache       WorkspaceStatusCache   `json:"cache,omitempty"`
-	Warnings    []string               `json:"warnings,omitempty"`
-	NextSteps   []string               `json:"next_steps"`
-	FetchedAt   string                 `json:"fetched_at"`
+	Workspace      WorkspaceSummary         `json:"workspace"`
+	Source         string                   `json:"source,omitempty"`
+	ConfigPath     string                   `json:"config_path,omitempty"`
+	Inbox          WorkspaceInbox           `json:"inbox"`
+	Repos          []WorkspaceRepo          `json:"repos"`
+	FailedRepos    []WorkspaceFailedRepo    `json:"failed_repos,omitempty"`
+	DetailFailures []WorkspaceDetailFailure `json:"detail_failures,omitempty"`
+	Counts         WorkspaceCounts          `json:"counts"`
+	Queues         WorkspaceQueuesReport    `json:"workspace_queues"`
+	Backlog        []WorkspaceBacklogItem   `json:"backlog,omitempty"`
+	RateLimit      *WorkspaceRateLimit      `json:"rate_limit,omitempty"`
+	Cache          WorkspaceStatusCache     `json:"cache,omitempty"`
+	Warnings       []string                 `json:"warnings,omitempty"`
+	NextSteps      []string                 `json:"next_steps"`
+	FetchedAt      string                   `json:"fetched_at"`
 }
 
 type WorkspaceFailedRepo struct {
 	Repo  string `json:"repo"`
 	Error string `json:"error,omitempty"`
+}
+
+type WorkspaceDetailFailure struct {
+	Repo    string `json:"repo,omitempty"`
+	Warning string `json:"warning"`
+}
+
+func (r WorkspaceReport) HasPartialRead() bool {
+	return len(r.FailedRepos) > 0 || len(r.DetailFailures) > 0
 }
 
 type WorkspaceSummary struct {
@@ -1213,9 +1223,10 @@ func BuildWorkspaceStatusReportWithOptions(config WorkspaceConfigResolved, clien
 			for _, summary := range included {
 				queueDetailRequests += estimateWorkspaceQueueDetailRequests(summary)
 			}
-			statuses, warnings := fetchWorkspaceQueueDetailStatuses(provider, included, now, staleDays, options, cache)
+			statuses, warnings, failures := fetchWorkspaceQueueDetailStatuses(provider, included, now, staleDays, options, cache)
 			queueStatuses = append(queueStatuses, statuses...)
 			report.Warnings = append(report.Warnings, warnings...)
+			report.DetailFailures = append(report.DetailFailures, failures...)
 		} else {
 			for _, summary := range included {
 				queueStatuses = append(queueStatuses, workspaceQueueStatusesFromSummary(summary)...)

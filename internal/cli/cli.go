@@ -12375,7 +12375,7 @@ func queueTakeReport(workspaceReport gira.WorkspaceReport, repoFilters []string,
 	if handoff.Selected == nil || len(handoff.StopReasons) > 0 || handoff.WorkerHandoff == nil {
 		return gira.BuildQueueTakeReport(handoff, nil, dryRun, apply), nil
 	}
-	if len(workspaceReport.FailedRepos) > 0 {
+	if workspaceReport.HasPartialRead() {
 		report := gira.BuildQueueTakeReport(handoff, nil, dryRun, apply)
 		report.StopReasons = []string{"workspace_partial_read_failure"}
 		report.NextAction = "inspect_workspace"

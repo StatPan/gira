@@ -106,9 +106,11 @@ bounds concurrent repo fetches with `--max-concurrency` (default `8`) and caches
 per-repo status under the Gira cache directory for `--cache-ttl` (default `5m`).
 By default the status command uses repo summaries and does not fetch per-ticket
 queue detail. Pass `--queue-detail` to fetch in-review ticket detail in bounded
-parallel and cache it under the same cache TTL. If one repository fails, the
-report keeps the other repositories, lists failed repositories explicitly, and
-adds actionable warnings. Use `--repo`, `--limit`, and `--active-only` for
+parallel and cache it under the same cache TTL. If one repository or detail
+read fails, the report keeps the other results, lists failed repositories and
+structured `detail_failures`, and adds actionable warnings. Queue detail cache
+entries are bound to the summary inputs they were derived from so a refreshed
+summary cannot be mixed with stale cached detail. Use `--repo`, `--limit`, and `--active-only` for
 frequent CLI or future GUI refreshes. Use `--refresh` only when a fresh full read
 is more important than preserving API budget.
 

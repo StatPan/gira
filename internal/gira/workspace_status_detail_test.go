@@ -111,29 +111,38 @@ func (c *detailWorkspaceTestClient) maxStatusConcurrency() int {
 	return c.maxActiveStatus
 }
 
-func detailWorkspaceTestSummary(repo RepoRef) StatusSummary {
+func detailWorkspaceTestSummaryFor(repo RepoRef, issue int, title string) StatusSummary {
 	return StatusSummary{
 		Repo:   repo.FullName(),
 		Counts: StatusCounts{Issues: IssueCounts{Open: 1}},
 		Issues: StatusIssueLists{Open: []IssueStats{{
-			Number: 11, Title: "Finishable", State: "open", Labels: []string{"status:in-review"},
+			Number: issue, Title: title, State: "open", Labels: []string{"status:in-review"},
 		}}},
 	}
 }
 
-func detailWorkspaceTestFinishStatus(repo RepoRef) WorkspaceQueueStatusSnapshot {
+func detailWorkspaceTestSummary(repo RepoRef) StatusSummary {
+	return detailWorkspaceTestSummaryFor(repo, 11, "Finishable")
+}
+
+func detailWorkspaceTestFinishStatusFor(repo RepoRef, issue int, title string) WorkspaceQueueStatusSnapshot {
+	pullRequest := 100 + issue
 	return WorkspaceQueueStatusSnapshot{Statuses: []WorkStatusResult{{
 		Repo:         repo.FullName(),
-		Issue:        11,
-		Title:        "Finishable",
+		Issue:        issue,
+		Title:        title,
 		State:        "open",
 		Status:       "In review",
 		Labels:       []string{"status:in-review"},
 		ChecksStatus: "passed",
 		ReviewStatus: "approved",
-		PullRequest:  &TicketStatusPullRequest{Available: true, Number: 101, State: "OPEN", ReviewDecision: "APPROVED"},
-		PRReadiness:  &PRReadinessReport{SchemaVersion: PRReadinessSchemaVersion, PullRequest: 101, Readiness: "ready_for_finish", NextAction: "finish_ticket"},
+		PullRequest:  &TicketStatusPullRequest{Available: true, Number: pullRequest, State: "OPEN", ReviewDecision: "APPROVED"},
+		PRReadiness:  &PRReadinessReport{SchemaVersion: PRReadinessSchemaVersion, PullRequest: pullRequest, Readiness: "ready_for_finish", NextAction: "finish_ticket"},
 	}}}
+}
+
+func detailWorkspaceTestFinishStatus(repo RepoRef) WorkspaceQueueStatusSnapshot {
+	return detailWorkspaceTestFinishStatusFor(repo, 11, "Finishable")
 }
 
 func detailWorkspaceTestConfig(repos ...RepoRef) WorkspaceConfigResolved {
@@ -236,7 +245,7 @@ func TestBuildWorkspaceStatusReportQueueDetailIsBoundedParallelAndCached(t *test
 	}
 }
 
-func TestBuildWorkspaceStatusReportQueueDetailCacheMatchesRefreshedSummary(t *testing.T) {
+func TestBuildWorkspaceStatusReportQueueDetailCacheMatchesSummaryOnlyRefresh(t *testing.T) {
 	repo := ParseRepoRefMust("StatPan/gira")
 	client := newDetailWorkspaceTestClient(
 		map[string]StatusSummary{repo.FullName(): detailWorkspaceTestSummary(repo)},
@@ -244,6 +253,16 @@ func TestBuildWorkspaceStatusReportQueueDetailCacheMatchesRefreshedSummary(t *te
 	)
 	options := WorkspaceStatusOptions{IncludeQueueDetail: true, CacheRoot: t.TempDir(), CacheTTL: time.Hour, MaxConcurrency: 1}
 	now := time.Date(2026, 5, 6, 1, 0, 0, 0, time.UTC)
+	refreshSummaryOnly := func(at time.Time) WorkspaceReport {
+		refreshOptions := options
+		refreshOptions.IncludeQueueDetail = false
+		refreshOptions.Refresh = true
+		report, err := BuildWorkspaceStatusReportWithOptions(detailWorkspaceTestConfig(repo), client, at, 14, refreshOptions)
+		if err != nil {
+			t.Fatalf("summary-only refresh error: %v", err)
+		}
+		return report
+	}
 
 	first, err := BuildWorkspaceStatusReportWithOptions(detailWorkspaceTestConfig(repo), client, now, 14, options)
 	if err != nil {
@@ -253,29 +272,56 @@ func TestBuildWorkspaceStatusReportQueueDetailCacheMatchesRefreshedSummary(t *te
 		t.Fatalf("first report should use detailed queue: finish-ready=%d detail-calls=%d", first.Queues.Counts.FinishReady, client.detailCallCount(repo.FullName()))
 	}
 
+	// Removal: a default summary-only refresh drops the ticket, then queue detail must invalidate.
 	client.mu.Lock()
 	client.status[repo.FullName()] = StatusSummary{Repo: repo.FullName()}
 	client.queues[repo.FullName()] = WorkspaceQueueStatusSnapshot{}
 	client.mu.Unlock()
-	refreshOptions := options
-	refreshOptions.Refresh = true
-	second, err := BuildWorkspaceStatusReportWithOptions(detailWorkspaceTestConfig(repo), client, now.Add(time.Minute), 14, refreshOptions)
+	refreshed := refreshSummaryOnly(now.Add(time.Minute))
+	if refreshed.Queues.Counts.FinishReady != 0 || client.detailCallCount(repo.FullName()) != 1 {
+		t.Fatalf("summary-only refresh should not call detail: finish-ready=%d detail-calls=%d", refreshed.Queues.Counts.FinishReady, client.detailCallCount(repo.FullName()))
+	}
+	removed, err := BuildWorkspaceStatusReportWithOptions(detailWorkspaceTestConfig(repo), client, now.Add(2*time.Minute), 14, options)
 	if err != nil {
-		t.Fatalf("refresh BuildWorkspaceStatusReportWithOptions error: %v", err)
+		t.Fatalf("removal detailed read error: %v", err)
 	}
-	if len(second.Repos) != 1 || second.Repos[0].Open != 0 || second.Queues.Counts.FinishReady != 0 {
-		t.Fatalf("refreshed summary was mixed with stale detail cache: repos=%+v finish-ready=%d", second.Repos, second.Queues.Counts.FinishReady)
+	if removed.Queues.Counts.FinishReady != 0 || client.detailCallCount(repo.FullName()) != 2 {
+		t.Fatalf("summary-only removal left stale detail cache: finish-ready=%d detail-calls=%d", removed.Queues.Counts.FinishReady, client.detailCallCount(repo.FullName()))
 	}
-	if got := client.detailCallCount(repo.FullName()); got != 2 {
-		t.Fatalf("detail calls after summary refresh = %d, want refetch from provider", got)
+	removedCached, err := BuildWorkspaceStatusReportWithOptions(detailWorkspaceTestConfig(repo), client, now.Add(3*time.Minute), 14, options)
+	if err != nil {
+		t.Fatalf("removal cached read error: %v", err)
+	}
+	if removedCached.Queues.Counts.FinishReady != 0 || client.detailCallCount(repo.FullName()) != 2 {
+		t.Fatalf("updated empty detail cache was not reused: finish-ready=%d detail-calls=%d", removedCached.Queues.Counts.FinishReady, client.detailCallCount(repo.FullName()))
 	}
 
-	third, err := BuildWorkspaceStatusReportWithOptions(detailWorkspaceTestConfig(repo), client, now.Add(2*time.Minute), 14, options)
+	// Addition: a newly opened ticket appears after summary-only refresh and gets fresh detail.
+	client.mu.Lock()
+	client.status[repo.FullName()] = detailWorkspaceTestSummaryFor(repo, 12, "Newfinishable")
+	client.queues[repo.FullName()] = detailWorkspaceTestFinishStatusFor(repo, 12, "Newfinishable")
+	client.mu.Unlock()
+	_ = refreshSummaryOnly(now.Add(4 * time.Minute))
+	added, err := BuildWorkspaceStatusReportWithOptions(detailWorkspaceTestConfig(repo), client, now.Add(5*time.Minute), 14, options)
 	if err != nil {
-		t.Fatalf("cached BuildWorkspaceStatusReportWithOptions error: %v", err)
+		t.Fatalf("addition detailed read error: %v", err)
 	}
-	if third.Queues.Counts.FinishReady != 0 || client.detailCallCount(repo.FullName()) != 2 {
-		t.Fatalf("updated detail cache was not reused safely: finish-ready=%d detail-calls=%d", third.Queues.Counts.FinishReady, client.detailCallCount(repo.FullName()))
+	if added.Queues.Counts.FinishReady != 1 || len(added.Queues.Queues.FinishReady) != 1 || added.Queues.Queues.FinishReady[0].Issue != 12 || client.detailCallCount(repo.FullName()) != 3 {
+		t.Fatalf("new ticket was omitted after summary-only refresh: finish-ready=%+v detail-calls=%d", added.Queues.Queues.FinishReady, client.detailCallCount(repo.FullName()))
+	}
+
+	// Metadata: a title change invalidates detail even when membership is unchanged.
+	client.mu.Lock()
+	client.status[repo.FullName()] = detailWorkspaceTestSummaryFor(repo, 12, "Renamed")
+	client.queues[repo.FullName()] = detailWorkspaceTestFinishStatusFor(repo, 12, "Renamed")
+	client.mu.Unlock()
+	_ = refreshSummaryOnly(now.Add(6 * time.Minute))
+	renamed, err := BuildWorkspaceStatusReportWithOptions(detailWorkspaceTestConfig(repo), client, now.Add(7*time.Minute), 14, options)
+	if err != nil {
+		t.Fatalf("metadata detailed read error: %v", err)
+	}
+	if len(renamed.Queues.Queues.FinishReady) != 1 || renamed.Queues.Queues.FinishReady[0].Title != "Renamed" || client.detailCallCount(repo.FullName()) != 4 {
+		t.Fatalf("metadata change kept stale detail cache: finish-ready=%+v detail-calls=%d", renamed.Queues.Queues.FinishReady, client.detailCallCount(repo.FullName()))
 	}
 }
 
@@ -359,6 +405,54 @@ func TestBuildWorkspaceStatusReportScaleSkipsDetailAtDefaultConcurrency(t *testi
 		if got := client.statusCallCount(repo.FullName()); got != 1 {
 			t.Fatalf("warm status calls for %s = %d, want cache reuse", repo.FullName(), got)
 		}
+	}
+}
+
+func TestBuildWorkspaceStatusReportDetailFailureIsStructuredAndCached(t *testing.T) {
+	repo := ParseRepoRefMust("StatPan/gira")
+	summary := detailWorkspaceTestSummary(repo)
+	warning := "workspace queue detail unavailable for StatPan/gira#11: ticket boom"
+	client := newDetailWorkspaceTestClient(
+		map[string]StatusSummary{repo.FullName(): summary},
+		map[string]WorkspaceQueueStatusSnapshot{repo.FullName(): {
+			Statuses: []WorkStatusResult{workspaceQueueStatusFromIssue(repo.FullName(), summary.Issues.Open[0])},
+			Warnings: []string{warning},
+		}},
+	)
+	options := WorkspaceStatusOptions{IncludeQueueDetail: true, CacheRoot: t.TempDir(), CacheTTL: time.Hour, MaxConcurrency: 1}
+	now := time.Date(2026, 5, 6, 1, 0, 0, 0, time.UTC)
+	first, err := BuildWorkspaceStatusReportWithOptions(detailWorkspaceTestConfig(repo), client, now, 14, options)
+	if err != nil {
+		t.Fatalf("first BuildWorkspaceStatusReportWithOptions error: %v", err)
+	}
+	if !first.HasPartialRead() || len(first.DetailFailures) != 1 || first.DetailFailures[0].Repo != repo.FullName() || !strings.Contains(first.DetailFailures[0].Warning, warning) {
+		t.Fatalf("detail failure was not structured: partial=%v failures=%+v", first.HasPartialRead(), first.DetailFailures)
+	}
+	if !containsSubstring(first.Warnings, warning) || first.Queues.Counts.FinishReady != 0 {
+		t.Fatalf("detail failure warnings/queues = %+v finish-ready=%d", first.Warnings, first.Queues.Counts.FinishReady)
+	}
+	second, err := BuildWorkspaceStatusReportWithOptions(detailWorkspaceTestConfig(repo), client, now.Add(time.Minute), 14, options)
+	if err != nil {
+		t.Fatalf("second BuildWorkspaceStatusReportWithOptions error: %v", err)
+	}
+	if client.detailCallCount(repo.FullName()) != 1 {
+		t.Fatalf("cached partial detail snapshot was refetched: calls=%d", client.detailCallCount(repo.FullName()))
+	}
+	if !second.HasPartialRead() || len(second.DetailFailures) != 1 || !strings.Contains(second.DetailFailures[0].Warning, warning) || !containsSubstring(second.Warnings, warning) {
+		t.Fatalf("cached partial detail snapshot lost structured failure: partial=%v failures=%+v warnings=%+v", second.HasPartialRead(), second.DetailFailures, second.Warnings)
+	}
+}
+
+func TestBuildWorkspaceStatusReportDetailProviderErrorIsStructured(t *testing.T) {
+	repo := ParseRepoRefMust("StatPan/gira")
+	client := newDetailWorkspaceTestClient(map[string]StatusSummary{repo.FullName(): detailWorkspaceTestSummary(repo)}, map[string]WorkspaceQueueStatusSnapshot{})
+	client.detailErr[repo.FullName()] = errors.New("detail boom")
+	report, err := BuildWorkspaceStatusReportWithOptions(detailWorkspaceTestConfig(repo), client, time.Date(2026, 5, 6, 1, 0, 0, 0, time.UTC), 14, WorkspaceStatusOptions{IncludeQueueDetail: true})
+	if err != nil {
+		t.Fatalf("BuildWorkspaceStatusReportWithOptions error: %v", err)
+	}
+	if !report.HasPartialRead() || len(report.DetailFailures) != 1 || !strings.Contains(report.DetailFailures[0].Warning, "detail boom") || !containsSubstring(report.Warnings, "workspace queue detail unavailable for StatPan/gira: detail boom") {
+		t.Fatalf("provider detail failure was not structured: partial=%v failures=%+v warnings=%+v", report.HasPartialRead(), report.DetailFailures, report.Warnings)
 	}
 }
 

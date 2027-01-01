@@ -1710,7 +1710,7 @@ var newWorkStartResult = func(repo gira.RepoRef, issue int, dryRun bool) (gira.W
 }
 
 var newWorkStartResultWithOptions = func(repo gira.RepoRef, issue int, options gira.WorkStartOptions) (gira.WorkStartResult, error) {
-	if strings.TrimSpace(options.BaseOverride) == "" && strings.TrimSpace(options.Branch) == "" && !options.Create && !options.Current && strings.TrimSpace(options.AdoptBranch) == "" {
+	if trimCLIASCIIWhitespace(options.BaseOverride) == "" && trimCLIASCIIWhitespace(options.Branch) == "" && !options.Create && !options.Current && trimCLIASCIIWhitespace(options.AdoptBranch) == "" {
 		return newWorkStartResult(repo, issue, options.DryRun)
 	}
 	return gira.StartWorkWithOptions(repo, issue, options, devCommandRunner)
@@ -7107,7 +7107,7 @@ func runTicketStart(args []string, stdout io.Writer, stderr io.Writer) int {
 		_, _ = io.WriteString(stdout, ticketHelp)
 		return 0
 	}
-	if strings.TrimSpace(*branch) != "" && (*create || *current || strings.TrimSpace(*adopt) != "") {
+	if trimCLIASCIIWhitespace(*branch) != "" && (*create || *current || trimCLIASCIIWhitespace(*adopt) != "") {
 		fmt.Fprintln(stderr, "--branch cannot be combined with --create, --current, or --adopt")
 		_, _ = io.WriteString(stderr, ticketHelp)
 		return 2
@@ -7845,7 +7845,7 @@ func runWorkStart(args []string, stdout io.Writer, stderr io.Writer) int {
 		_, _ = io.WriteString(stdout, workHelp)
 		return 0
 	}
-	if strings.TrimSpace(*branch) != "" && (*create || *current || strings.TrimSpace(*adopt) != "") {
+	if trimCLIASCIIWhitespace(*branch) != "" && (*create || *current || trimCLIASCIIWhitespace(*adopt) != "") {
 		fmt.Fprintln(stderr, "--branch cannot be combined with --create, --current, or --adopt")
 		_, _ = io.WriteString(stderr, workHelp)
 		return 2
@@ -8566,13 +8566,28 @@ func parseTicketRequiredFlags(repoValue string, ticket int, dryRun bool, apply b
 	return repo, true
 }
 
+func trimCLIASCIIWhitespace(value string) string {
+	return strings.Trim(value, " \t\r\n\v\f")
+}
+
+func trimCLIGitOutput(output []byte) string {
+	value := string(output)
+	if strings.HasSuffix(value, "\r\n") {
+		return value[:len(value)-2]
+	}
+	if strings.HasSuffix(value, "\n") {
+		return value[:len(value)-1]
+	}
+	return value
+}
+
 func inferTicketFromCurrentContext(repo gira.RepoRef, runner gira.CommandRunner) (int, error) {
 	if runner == nil {
 		runner = gira.ExecCommandRunner{}
 	}
 	branch := ""
 	if out, err := runner.Run("git", "branch", "--show-current"); err == nil {
-		branch = strings.TrimSpace(string(out))
+		branch = trimCLIGitOutput(out)
 		if n := issueNumberFromRef(branch); n > 0 {
 			return n, nil
 		}
@@ -8713,7 +8728,7 @@ func ambiguousTicketContextError(candidates []ticketContextCandidate) error {
 }
 
 func missingTicketContextError(repo gira.RepoRef, branch string) error {
-	if strings.TrimSpace(branch) != "" {
+	if trimCLIASCIIWhitespace(branch) != "" {
 		return fmt.Errorf("cannot determine current ticket for branch %q\nMissing: explicit --ticket, issue-N-* branch name, or PR closing reference\nTry: gira ticket status --repo %s --ticket N\nOr: open a PR with Closes #N in %s", branch, repo.FullName(), repo.FullName())
 	}
 	return fmt.Errorf("cannot determine current ticket\nMissing: explicit --ticket, issue-N-* branch name, or PR closing reference\nTry: gira ticket status --repo %s --ticket N\nOr: run from an issue-N-* branch or PR checkout", repo.FullName())
@@ -8769,7 +8784,7 @@ func formatTicketStart(result gira.WorkStartResult) string {
 	if result.SuggestedBranch != "" && result.Branch != "" && result.SuggestedBranch != result.Branch {
 		fmt.Fprintf(&b, "branch advisory: selected %s differs from suggested %s\n", result.Branch, result.SuggestedBranch)
 	}
-	if strings.TrimSpace(result.BaseBranch) != "" {
+	if trimCLIASCIIWhitespace(result.BaseBranch) != "" {
 		fmt.Fprintf(&b, "base: %s", result.BaseBranch)
 		if strings.TrimSpace(result.BaseSource) != "" {
 			fmt.Fprintf(&b, " (%s)", result.BaseSource)
@@ -9674,7 +9689,7 @@ func runQueueTake(args []string, stdout io.Writer, stderr io.Writer) int {
 		fmt.Fprint(stdout, queueHelp)
 		return 0
 	}
-	if strings.TrimSpace(*branch) != "" && (*create || *current || strings.TrimSpace(*adopt) != "") {
+	if trimCLIASCIIWhitespace(*branch) != "" && (*create || *current || trimCLIASCIIWhitespace(*adopt) != "") {
 		fmt.Fprintln(stderr, "--branch cannot be combined with --create, --current, or --adopt")
 		fmt.Fprint(stderr, queueHelp)
 		return 2

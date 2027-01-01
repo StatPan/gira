@@ -11126,3 +11126,48 @@ func (c weeklyReviewClient) MergePR(number int) error {
 	}
 	return nil
 }
+
+func TestInferTicketFromCurrentContextPreservesUnicodeWhitespaceBranchIdentity(t *testing.T) {
+	branch := "topic\u00a0"
+	exactCall := "gh pr list --repo StatPan/gira --head " + branch + " --state all --json number,body,headRefName,title,url --limit 20"
+	trimmedCall := "gh pr list --repo StatPan/gira --head topic --state all --json number,body,headRefName,title,url --limit 20"
+	runner := devCLIRunner{outputs: map[string][]byte{
+		"git branch --show-current": []byte(branch + "\n"),
+		exactCall:                   []byte(`[{"number":91,"body":"Closes #611","headRefName":"topic\u00a0","title":"exact branch","url":"https://github.com/StatPan/gira/pull/91"}]`),
+		trimmedCall:                 []byte(`[{"number":92,"body":"Closes #612","headRefName":"topic","title":"trimmed branch","url":"https://github.com/StatPan/gira/pull/92"}]`),
+	}}
+	ticket, err := inferTicketFromCurrentContext(gira.RepoRef{Owner: "StatPan", Name: "gira"}, runner)
+	if err != nil {
+		t.Fatalf("inferTicketFromCurrentContext error: %v", err)
+	}
+	if ticket != 611 {
+		t.Fatalf("ticket = %d, want 611 (exact Unicode-whitespace branch PR)", ticket)
+	}
+}
+
+func TestNewWorkStartResultWithOptionsKeepsUnicodeWhitespaceSelections(t *testing.T) {
+	restoreLegacy := newWorkStartResult
+	restoreRunner := devCommandRunner
+	t.Cleanup(func() {
+		newWorkStartResult = restoreLegacy
+		devCommandRunner = restoreRunner
+	})
+	legacyCalled := false
+	newWorkStartResult = func(repo gira.RepoRef, issue int, dryRun bool) (gira.WorkStartResult, error) {
+		legacyCalled = true
+		return gira.WorkStartResult{}, nil
+	}
+	devCommandRunner = devCLIRunner{}
+	repo := gira.RepoRef{Owner: "StatPan", Name: "gira"}
+	for _, options := range []gira.WorkStartOptions{
+		{DryRun: true, Branch: "\u00a0"},
+		{DryRun: true, AdoptBranch: "\u00a0"},
+		{DryRun: true, BaseOverride: "\u00a0"},
+	} {
+		legacyCalled = false
+		_, _ = newWorkStartResultWithOptions(repo, 126, options)
+		if legacyCalled {
+			t.Fatalf("explicit Unicode-whitespace option %+v was discarded as absent", options)
+		}
+	}
+}

@@ -168,3 +168,39 @@ func containsCall(calls []string, target string) bool {
 	}
 	return false
 }
+
+func TestInspectExistingBranchReusePreservesUnicodeWhitespaceBaseIdentity(t *testing.T) {
+	base := "main\u00a0"
+	branch := "issue-126-work-command"
+	runner := &devStartRunner{outputs: map[string][]byte{
+		"git merge-base " + branch + " origin/" + base:                      []byte("base-exact\n"),
+		"git rev-list --left-right --count " + branch + "...origin/" + base: []byte("1\t1\n"),
+		"git cherry -v origin/" + base + " " + branch:                       []byte("+ local change\n"),
+		// Decoy trimmed sibling: if inspection trims the base it reports this safe result.
+		"git merge-base " + branch + " origin/main":                      []byte("base-trimmed\n"),
+		"git rev-list --left-right --count " + branch + "...origin/main": []byte("0\t0\n"),
+		"git cherry -v origin/main " + branch:                            []byte("+ local change\n"),
+	}}
+	reuse, err := inspectExistingBranchReuse(branch, base, runner)
+	if err != nil {
+		t.Fatalf("inspectExistingBranchReuse error: %v", err)
+	}
+	if reuse.BaseRef != "origin/"+base {
+		t.Fatalf("base ref = %q, want %q", reuse.BaseRef, "origin/"+base)
+	}
+	if reuse.Safe || reuse.Behind != 1 || reuse.MergeBase != "base-exact" {
+		t.Fatalf("inspection used trimmed base or missed divergence: %+v", reuse)
+	}
+}
+
+func TestFindCleanLinkedWorktreePreservesUnicodeWhitespaceBranchIdentity(t *testing.T) {
+	branch := "topic\u00a0"
+	runner := &devStartRunner{outputs: map[string][]byte{
+		"git worktree list --porcelain":         []byte("worktree /repo/current\nbranch refs/heads/main\n\nworktree /repo/trimmed\nbranch refs/heads/topic\n\nworktree /repo/exact\nbranch refs/heads/" + branch + "\n"),
+		"git -C /repo/exact status --porcelain": nil,
+	}}
+	got := findCleanLinkedWorktreeForBranch(branch, "/repo/current", runner)
+	if got != "/repo/exact" {
+		t.Fatalf("worktree = %q, want /repo/exact; calls=%v", got, runner.calls)
+	}
+}

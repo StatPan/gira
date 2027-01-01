@@ -82,7 +82,7 @@ func StartDevBranchWithOptions(repo RepoRef, issueNumber int, options DevStartOp
 		return DevStartResult{}, fmt.Errorf("issue must be > 0")
 	}
 	pattern := options.Pattern
-	if strings.TrimSpace(pattern) == "" {
+	if trimASCIIWhitespace(pattern) == "" {
 		pattern = DefaultDevBranchPattern
 	}
 	base := trimASCIIWhitespace(options.Base)
@@ -201,7 +201,7 @@ func StartDevBranchWithOptions(repo RepoRef, issueNumber int, options DevStartOp
 }
 
 func inspectExistingBranchReuse(branch string, base string, runner CommandRunner) (DevStartBranchReuseCheck, error) {
-	baseRef := "origin/" + strings.TrimSpace(base)
+	baseRef := "origin/" + base
 	report := DevStartBranchReuseCheck{
 		ExistingLocalBranch: true,
 		BaseRef:             baseRef,
@@ -411,14 +411,14 @@ func findCleanLinkedWorktreeForBranch(branch string, currentWorktree string, run
 	if err != nil {
 		return ""
 	}
-	for _, record := range strings.Split(strings.TrimSpace(string(out)), "\n\n") {
+	for _, record := range strings.Split(trimASCIIWhitespace(string(out)), "\n\n") {
 		var path, checkedOut string
 		for _, line := range strings.Split(record, "\n") {
 			if value, ok := strings.CutPrefix(line, "worktree "); ok {
-				path = strings.TrimSpace(value)
+				path = strings.TrimSuffix(value, "\r")
 			}
 			if value, ok := strings.CutPrefix(line, "branch refs/heads/"); ok {
-				checkedOut = strings.TrimSpace(value)
+				checkedOut = strings.TrimSuffix(value, "\r")
 			}
 		}
 		if path == "" || path == currentWorktree || checkedOut != branch {

@@ -487,6 +487,21 @@ func TestRunExitWatcherRetriesAfterTransientLivenessFailure(t *testing.T) {
 	}
 }
 
+func TestRunManifestProcessAliveKeepsSupervisorLiveWithoutIdentity(t *testing.T) {
+	previous := runProcessProbe
+	t.Cleanup(func() { runProcessProbe = previous })
+	runProcessProbe = func(pid int, identity string) processProbeState {
+		if pid == 777 {
+			return processProbeRunning
+		}
+		return processProbeExited
+	}
+	manifest := RunManifest{PID: 555, PIDIdentity: "executor-identity", SupervisorPID: 777, SupervisorPIDIdentity: ""}
+	if !runManifestProcessAlive(manifest) {
+		t.Fatal("supervisor without captured identity was treated as dead while its process is live")
+	}
+}
+
 func TestRunExitWatcherRejectsChangedTaskBinding(t *testing.T) {
 	for _, tc := range []struct {
 		name   string

@@ -222,12 +222,20 @@ exit 0
 		}
 		time.Sleep(20 * time.Millisecond)
 	}
+	var result []byte
+	for {
+		data, readErr := os.ReadFile(filepath.Join(movedRunDir, "result.md"))
+		if readErr == nil && string(data) == "bound result\n" {
+			result = data
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("original run directory did not receive supervisor-transferred result: data=%q err=%v", data, readErr)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
 	if _, err := os.Stat(filepath.Join(physicalRunDir, "result.md")); !os.IsNotExist(err) {
 		t.Fatalf("replacement run directory received executor result: stat err=%v", err)
-	}
-	result, err := os.ReadFile(filepath.Join(movedRunDir, "result.md"))
-	if err != nil {
-		t.Fatalf("original run directory did not receive executor result: %v", err)
 	}
 	if string(result) != "bound result\n" {
 		t.Fatalf("original run directory result = %q, want pinned executor result", result)

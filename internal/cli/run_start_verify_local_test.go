@@ -983,6 +983,15 @@ func TestRunStartVerifyLocalPublishFailureStopsExecutor(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(runDir, "result.md")); !os.IsNotExist(err) {
 		t.Fatalf("failed publication left result reservation: %v", err)
 	}
+	entries, err := os.ReadDir(filepath.Dir(runDir))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, entry := range entries {
+		if strings.HasPrefix(entry.Name(), ".gira-executor-") {
+			t.Fatalf("failed publication left private executor output directory: %s", entry.Name())
+		}
+	}
 }
 
 func TestRunStartVerifyLocalWorkdirSymlinkRetargetBeforeCaptureRefuses(t *testing.T) {

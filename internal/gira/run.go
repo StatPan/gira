@@ -690,7 +690,7 @@ func runManifestProcessAlive(manifest RunManifest) bool {
 	if manifest.PID > 0 && runProcessRunning(manifest.PID, manifest.PIDIdentity) {
 		return true
 	}
-	if manifest.SupervisorPID > 0 && manifest.SupervisorPID != manifest.PID && manifest.SupervisorPIDIdentity != "" &&
+	if manifest.SupervisorPID > 0 && manifest.SupervisorPID != manifest.PID &&
 		runProcessRunning(manifest.SupervisorPID, manifest.SupervisorPIDIdentity) {
 		return true
 	}
@@ -1116,14 +1116,20 @@ func inspectRunResultInDir(manifest RunManifest, runDir *anchoredDir, requireSea
 	if sealAfterErr != nil {
 		return false, false, "", "", 0, fmt.Errorf("read run result seal after inspection: %w", sealAfterErr)
 	}
+	if !finalized {
+		// A live supervisor may publish its seal while an unfinalized result is
+		// being inspected. Keep reporting the running state; the finalized
+		// refresh after supervisor exit enforces the strict seal checks.
+		if sealAfter != nil {
+			exitCode = sealAfter.ExitCode
+		}
+		return true, hasContent, digest, identity, exitCode, nil
+	}
 	if (seal == nil) != (sealAfter == nil) {
 		return false, false, "", "", 0, fmt.Errorf("run result seal changed during inspection")
 	}
 	if seal != nil && *seal != *sealAfter {
 		return false, false, "", "", 0, fmt.Errorf("run result seal changed during inspection")
-	}
-	if !finalized {
-		return true, hasContent, digest, identity, exitCode, nil
 	}
 	if afterInfo.Size() != info.Size() || int64(len(data)) != info.Size() {
 		return false, false, "", "", 0, fmt.Errorf("run result changed during inspection")

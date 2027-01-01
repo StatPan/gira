@@ -228,6 +228,7 @@ type PreparedExecutor struct {
 	resultInfo       os.FileInfo
 	dir              *anchoredDir
 	keepResult       *os.File
+	outputAlias      *executorOutputAlias
 	executorPID      int
 	executorIdentity string
 }
@@ -421,8 +422,20 @@ func PrepareRunExecutor(manifest RunManifest, command []string) (*PreparedExecut
 		_ = dir.removeIfMatches("result.md", resultInfo)
 		return nil, fmt.Errorf("clone verified directory handle: %w", err)
 	}
+	outputAlias, err := prepareExecutorOutputAlias(dir)
+	if err != nil {
+		_ = resultFile.Close()
+		_ = dirClone.Close()
+		if workDirClone != nil {
+			_ = workDirClone.Close()
+		}
+		_ = dir.removeIfMatches("result.md", resultInfo)
+		return nil, fmt.Errorf("prepare executor output alias: %w", err)
+	}
 	ackRead, ackWrite, err := os.Pipe()
 	if err != nil {
+		_ = outputAlias.cleanup()
+		outputAlias.closeParent()
 		_ = resultFile.Close()
 		_ = dirClone.Close()
 		if workDirClone != nil {
@@ -449,11 +462,13 @@ func PrepareRunExecutor(manifest RunManifest, command []string) (*PreparedExecut
 		supervisorArgs = append(supervisorArgs, "--hold-result-only")
 	}
 	if hasWorkDir {
-		supervisorArgs = append(supervisorArgs, "--workdir-fd=6", "--workdir-check="+manifest.WorkDir)
+		supervisorArgs = append(supervisorArgs, "--workdir-fd=7", "--workdir-check="+manifest.WorkDir)
 	}
+	supervisorArgs = append(supervisorArgs, "--result-alias-name="+outputAlias.dirName)
 	supervisorArgs = append(supervisorArgs, resolvedCommand...)
-	extraFiles := []*os.File{resultFile, ackWrite, dirClone}
-	parentFiles := []*os.File{resultFile, ackWrite, dirClone}
+	aliasParent := outputAlias.parentDescriptor()
+	extraFiles := []*os.File{resultFile, ackWrite, dirClone, aliasParent}
+	parentFiles := []*os.File{resultFile, ackWrite, dirClone, aliasParent}
 	if workDirClone != nil {
 		extraFiles = append(extraFiles, workDirClone)
 		parentFiles = append(parentFiles, workDirClone)
@@ -468,6 +483,7 @@ func PrepareRunExecutor(manifest RunManifest, command []string) (*PreparedExecut
 		resultInfo:  resultInfo,
 		dir:         dir,
 		keepResult:  resultFile,
+		outputAlias: outputAlias,
 	}, nil
 }
 
@@ -479,8 +495,12 @@ func (p *PreparedExecutor) CloseParent() {
 	if p == nil {
 		return
 	}
+	var aliasParent *os.File
+	if p.outputAlias != nil {
+		aliasParent = p.outputAlias.parentDescriptor()
+	}
 	for _, file := range p.parentFiles {
-		if file == nil || file == p.keepResult {
+		if file == nil || file == p.keepResult || (aliasParent != nil && file == aliasParent) {
 			continue
 		}
 		_ = file.Close()
@@ -492,11 +512,16 @@ func (p *PreparedExecutor) CloseParent() {
 // ReleaseResult closes the parent copy of the reserved result descriptor
 // after the supervisor has acknowledged launching the executor.
 func (p *PreparedExecutor) ReleaseResult() {
-	if p == nil || p.keepResult == nil {
+	if p == nil {
 		return
 	}
-	_ = p.keepResult.Close()
-	p.keepResult = nil
+	if p.keepResult != nil {
+		_ = p.keepResult.Close()
+		p.keepResult = nil
+	}
+	if p.outputAlias != nil {
+		p.outputAlias.closeParent()
+	}
 }
 
 // Abort releases the result reservation if startup fails. The reserved
@@ -511,12 +536,16 @@ func (p *PreparedExecutor) Abort() error {
 		p.ackRead = nil
 	}
 	p.CloseParent()
+	var aliasErr error
+	if p.outputAlias != nil {
+		aliasErr = p.outputAlias.cleanup()
+	}
 	var removeErr error
 	if p.dir != nil && p.resultInfo != nil {
 		removeErr = p.dir.removeIfMatches("result.md", p.resultInfo)
 	}
 	p.ReleaseResult()
-	return removeErr
+	return errors.Join(aliasErr, removeErr)
 }
 
 // WaitStarted waits for the supervisor to confirm that the resolved executor
@@ -584,13 +613,18 @@ func RunVerifiedExecutorSupervisor(args []string) int {
 	}
 	hasWorkDir := false
 	workDirCheck := ""
-	if args[0] == "--workdir-fd=6" {
+	if args[0] == "--workdir-fd=7" {
 		hasWorkDir = true
 		if len(args) < 2 || !strings.HasPrefix(args[1], "--workdir-check=") {
 			return reportFailure(fmt.Errorf("missing verified workdir check path"))
 		}
 		workDirCheck = strings.TrimPrefix(args[1], "--workdir-check=")
 		args = args[2:]
+	}
+	resultAliasName := ""
+	if len(args) > 0 && strings.HasPrefix(args[0], "--result-alias-name=") {
+		resultAliasName = strings.TrimPrefix(args[0], "--result-alias-name=")
+		args = args[1:]
 	}
 	if len(args) == 0 {
 		return reportFailure(fmt.Errorf("missing executor command"))
@@ -599,7 +633,12 @@ func RunVerifiedExecutorSupervisor(args []string) int {
 	if dirFile == nil {
 		return reportFailure(fmt.Errorf("verified run directory descriptor is unavailable"))
 	}
-	alias, aliasErr := openSupervisorResultAlias(dirFile)
+	aliasParent := os.NewFile(6, "gira-result-alias-parent")
+	if aliasParent == nil {
+		_ = dirFile.Close()
+		return reportFailure(fmt.Errorf("executor output parent descriptor is unavailable"))
+	}
+	alias, aliasErr := openSupervisorResultAlias(aliasParent, resultAliasName)
 	if aliasErr != nil {
 		_ = dirFile.Close()
 		return reportFailure(fmt.Errorf("prepare executor output alias: %w", aliasErr))
@@ -613,7 +652,7 @@ func RunVerifiedExecutorSupervisor(args []string) int {
 	workDirPath := ""
 	var workDirFile *os.File
 	if hasWorkDir {
-		workDirFile = os.NewFile(6, "gira-verified-workdir")
+		workDirFile = os.NewFile(7, "gira-verified-workdir")
 		if workDirFile == nil {
 			return reportFailure(fmt.Errorf("verified workdir descriptor is unavailable"))
 		}
@@ -629,7 +668,7 @@ func RunVerifiedExecutorSupervisor(args []string) int {
 		if !pathInfo.IsDir() || !os.SameFile(handleInfo, pathInfo) {
 			return reportFailure(fmt.Errorf("run workdir %q no longer matches the verified directory", workDirCheck))
 		}
-		workDirPath = fmt.Sprintf("/proc/%d/fd/6", os.Getpid())
+		workDirPath = fmt.Sprintf("/proc/%d/fd/7", os.Getpid())
 	}
 	resolved := make([]string, len(args))
 	for i, arg := range args {
@@ -674,8 +713,9 @@ func RunVerifiedExecutorSupervisor(args []string) int {
 		}
 	} else if copyErr := alias.copyToResult(resultFile); copyErr != nil {
 		_, _ = fmt.Fprintf(os.Stderr, "gira executor output copy: %v\n", copyErr)
-		_ = resultFile.Close()
-		_ = dirFile.Close()
+		if abandonErr := abandonSupervisorResult(resultFile, dirFile, holdResultOnly); abandonErr != nil {
+			_, _ = fmt.Fprintf(os.Stderr, "gira executor output abandon: %v\n", abandonErr)
+		}
 		if exitCode == 0 {
 			exitCode = 1
 		}

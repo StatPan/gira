@@ -35,9 +35,21 @@ func markSupervisorFDsCloseOnExec() {}
 
 func procInitialDirPath(dir *anchoredDir) string { return "" }
 
+type executorOutputAlias struct{ dirName string }
+
+func prepareExecutorOutputAlias(*anchoredDir) (*executorOutputAlias, error) {
+	return nil, fmt.Errorf("executor result aliases are not supported on this platform")
+}
+
+func (a *executorOutputAlias) parentDescriptor() *os.File { return nil }
+
+func (a *executorOutputAlias) cleanup() error { return nil }
+
+func (a *executorOutputAlias) closeParent() {}
+
 type supervisorResultAlias struct{ filePath string }
 
-func openSupervisorResultAlias(*os.File) (*supervisorResultAlias, error) {
+func openSupervisorResultAlias(*os.File, string) (*supervisorResultAlias, error) {
 	return nil, fmt.Errorf("executor result aliases are not supported on this platform")
 }
 
@@ -46,6 +58,10 @@ func (a *supervisorResultAlias) copyToResult(*os.File) error {
 }
 
 func (a *supervisorResultAlias) cleanup() error { return nil }
+
+func abandonSupervisorResult(*os.File, *os.File, bool) error {
+	return fmt.Errorf("executor result transfer abandonment is not supported on this platform")
+}
 
 func (d *anchoredDir) identityInfo() (os.FileInfo, error) {
 	if d == nil || d.root == nil {

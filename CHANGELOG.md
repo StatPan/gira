@@ -208,15 +208,23 @@ Fixed:
   running manifest through the pinned handle with pre-start, pre-rename path
   and identity revalidation; binding mismatches abort before startup or
   publication. Where descriptor paths are available, ordinary executors run
-  through a result-holding supervisor that gives the executor a private
-  single-link output file and transfers its bytes into the reserved result
-  inode without writing a verified seal, preserving ordinary completion
-  classification while executors that reject symlinks and hard links accept
-  the output path; the supervisor reports the actual executor PID and process
-  identity so direct termination targets the executor. It persists the
-  supervisor PID and identity in the manifest so every refresh path keeps the
-  run live while either executor or supervisor still matches, records the
-  reserved result identity, removes empty reservations under the run-directory
+  through a result-holding supervisor that gives the executor a
+  launcher-owned private single-link output file and transfers its bytes into
+  the reserved result inode without writing a verified seal, preserving
+  ordinary completion classification while executors that reject symlinks and
+  hard links accept the output path; the supervisor reports the actual executor
+  PID and process identity so direct termination targets the executor. The
+  launcher removes the private output directory on abort, startup, or
+  publication failure even if the supervisor is killed; the supervisor verifies
+  a single-link regular output without blocking on FIFO or other nonregular
+  replacements, rejects atomic rename publication over the supplied path, and
+  abandons a partially transferred reservation so incomplete ordinary output
+  cannot be finalized as completed. The manifest persists the supervisor PID
+  and identity so every refresh path keeps the run live while either executor
+  or supervisor probe reports live, including a recorded supervisor PID without
+  a captured identity, and a live supervisor publishing a seal during an
+  unfinalized read keeps status running rather than failing refresh; it records
+  the reserved result identity, removes empty reservations under the run-directory
   lock after no-output exits (or the watcher or manual locked status refresh
   removes an identity-matching zero-byte reservation after abrupt termination,
   while preserving nonempty whitespace output) so external completion remains

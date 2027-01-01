@@ -209,14 +209,26 @@ are performed relative to verified directory handles. On Unix, the result
 file is created exclusively through the verified handle and a small Gira
 supervisor process keeps a descriptor to that result inode open while it
 launches the resolved executor. Because executors such as codex open their
-output path with `O_NOFOLLOW` and reject multi-link files, the supervisor
-creates a private single-link output file in a hidden sibling directory of the
-anchored run directory, passes that regular path to the executor, verifies on
+output path with `O_NOFOLLOW` and reject multi-link files, the launcher creates
+a private single-link output file in a hidden sibling directory of the anchored
+run directory and passes that directory handle to the supervisor. The
+supervisor verifies the entry is a regular single-link file without blocking on
+nonregular replacements, gives the executor its regular pathname, verifies on
 exit that the entry still names the originally created single-link file, copies
 the bytes into the still-open reserved result inode, and removes the private
-output directory. A launcher that does not forward extra descriptors still
-writes output, and replacing the run directory or result pathname with a
-symlink cannot redirect or replace the result write. The verified workdir is similarly opened through a
+output directory. Executors must open and write the supplied path in place;
+publishing by atomically renaming a replacement over that path, or replacing it
+with a symlink, hard link, or nonregular file, is rejected. If the transfer
+fails, the supervisor logs the failure, abandons the reserved result entry by
+removing an identity-matching reservation or truncating the held inode so
+partial ordinary output cannot be finalized as completed, and returns a
+nonzero status; the error log and exit status distinguish transfer failure
+from a genuine no-output exit. The launcher retains the private directory
+handle and removes a leftover private output directory when startup or
+publication aborts, even if the supervisor was killed before its own cleanup.
+A launcher that does not forward extra descriptors still writes output, and
+replacing the run directory or result pathname with a symlink cannot redirect
+or replace the result write. The verified workdir is similarly opened through a
 directory handle before allocation and passed to the supervisor, which checks
 the workdir path still names that directory and uses the descriptor path for
 the child's working directory and matching `-C` argument, so swapping the
@@ -334,20 +346,27 @@ executor command arguments are rebound to the physical directory so symlink
 retargeting cannot redirect result output. Where descriptor path support is
 available, the launcher reserves the ordinary executor's result file
 exclusively through that pinned directory handle, records its identity in the
-manifest, and launches the executor through a supervisor that keeps the result
-descriptor open for the executor lifetime, transfers the executor's private
-regular output file into that reserved result inode, and removes an empty
-reservation under the transition lock without writing a verified result seal,
-preserving ordinary completion classification while wrapper processes that
-drop inherited descriptors cannot break result delivery. The supervisor
+manifest, creates the private single-link executor output directory, and
+launches the executor through a supervisor that keeps the result descriptor
+open for the executor lifetime, transfers the executor's private regular output
+file into that reserved result inode, and removes an empty reservation under
+the transition lock without writing a verified result seal, preserving ordinary
+completion classification while wrapper processes that drop inherited
+descriptors cannot break result delivery. Abort, startup failure, and
+publication failure remove the launcher-owned private output directory even if
+the supervisor is killed, and rejected transfers abandon any partial reserved
+result instead of publishing it. The supervisor
 reports the actual executor PID and process identity in its startup
 acknowledgement, and that executor PID is published and watched instead of the
 supervisor PID so direct termination targets the executor. The supervisor PID
 and process identity are persisted in the running manifest, and every refresh
-path treats the run as live while either the executor or its supervisor still
-matches its recorded process identity, so manual status, receipt, and external
-completion cannot mistake verified supervisor seal finalization for a missing
-seal. Renaming the physical run directory and installing a replacement cannot
+path treats the run as live while either the executor or its supervisor process
+probe reports live, including a recorded supervisor PID whose process identity
+could not be captured, so manual status, receipt, and external completion
+cannot mistake verified supervisor seal finalization for a missing seal. While
+the supervisor is live, a seal published during an unfinalized result read
+keeps the run in the running state rather than failing manual refresh; strict
+seal equality and finalization checks apply once the supervisor has exited. Renaming the physical run directory and installing a replacement cannot
 redirect result writes; empty reservations are removed by the supervisor under
 the run-directory transition lock, or after an abrupt termination by the
 watcher or manual locked status refresh only when the entry still matches the

@@ -41,7 +41,7 @@ func openVerifiedExistingDirPath(path string) (*anchoredDir, error) {
 }
 
 func markSupervisorFDsCloseOnExec() {
-	for _, fd := range []int{3, 4, 5, 6} {
+	for _, fd := range []int{3, 4, 5, 6, 7} {
 		unix.CloseOnExec(fd)
 	}
 }
@@ -53,96 +53,247 @@ func procInitialDirPath(dir *anchoredDir) string {
 	return fmt.Sprintf("/proc/%d/fd/%d", os.Getpid(), int(dir.file.Fd()))
 }
 
-type supervisorResultAlias struct {
-	parentFD   int
-	dirFD      int
-	parentName string
-	filePath   string
-	info       os.FileInfo
+type executorOutputAlias struct {
+	parent   *os.File
+	dirName  string
+	dirInfo  os.FileInfo
+	fileInfo os.FileInfo
 }
 
-// openSupervisorResultAlias creates a private single-link output file in a
+// prepareExecutorOutputAlias creates a private single-link output file in a
 // hidden sibling directory of the anchored run directory. Executors such as
 // codex reject both proc fd symlinks and multi-link files, so the supervisor
 // lets the executor write this regular file and then copies the bytes into the
-// pinned result inode itself.
-func openSupervisorResultAlias(runDir *os.File) (*supervisorResultAlias, error) {
-	if runDir == nil {
-		return nil, fmt.Errorf("run directory descriptor is unavailable")
+// pinned result inode itself. The parent keeps the parent-directory handle so
+// abort paths can remove the private directory even if the supervisor is
+// killed before its own cleanup runs.
+func prepareExecutorOutputAlias(dir *anchoredDir) (*executorOutputAlias, error) {
+	if dir == nil {
+		return nil, fmt.Errorf("run directory handle is unavailable")
 	}
-	runFD := int(runDir.Fd())
+	runFD, err := dir.dirFD()
+	if err != nil {
+		return nil, err
+	}
 	parentFD, err := unix.Openat(runFD, "..", unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
 	if err != nil {
 		return nil, fmt.Errorf("open executor output parent directory: %w", err)
 	}
+	parent := os.NewFile(uintptr(parentFD), "gira-result-alias-parent")
+	if parent == nil {
+		_ = unix.Close(parentFD)
+		return nil, fmt.Errorf("wrap executor output parent directory descriptor")
+	}
 	for attempt := 0; attempt < 5; attempt++ {
 		var random [16]byte
 		if _, err := rand.Read(random[:]); err != nil {
-			_ = unix.Close(parentFD)
+			_ = parent.Close()
 			return nil, fmt.Errorf("generate executor output directory name: %w", err)
 		}
-		parentName := ".gira-executor-" + hex.EncodeToString(random[:])
-		if err := unix.Mkdirat(parentFD, parentName, 0o700); err != nil {
+		dirName := ".gira-executor-" + hex.EncodeToString(random[:])
+		if err := unix.Mkdirat(parentFD, dirName, 0o700); err != nil {
 			if err == unix.EEXIST {
 				continue
 			}
-			_ = unix.Close(parentFD)
+			_ = parent.Close()
 			return nil, fmt.Errorf("create executor output directory: %w", err)
 		}
-		dirFD, err := unix.Openat(parentFD, parentName, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+		aliasDirFD, err := unix.Openat(parentFD, dirName, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
 		if err != nil {
-			_ = unix.Unlinkat(parentFD, parentName, unix.AT_REMOVEDIR)
-			_ = unix.Close(parentFD)
+			_ = unix.Unlinkat(parentFD, dirName, unix.AT_REMOVEDIR)
+			_ = parent.Close()
 			return nil, fmt.Errorf("open executor output directory: %w", err)
 		}
-		fileFD, err := unix.Openat(dirFD, "result.md", unix.O_WRONLY|unix.O_CREAT|unix.O_EXCL|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0o600)
+		aliasDir := os.NewFile(uintptr(aliasDirFD), dirName)
+		dirInfo, dirStatErr := aliasDir.Stat()
+		if dirStatErr != nil {
+			_ = aliasDir.Close()
+			_ = unix.Unlinkat(parentFD, dirName, unix.AT_REMOVEDIR)
+			_ = parent.Close()
+			return nil, fmt.Errorf("inspect executor output directory: %w", dirStatErr)
+		}
+		fileFD, err := unix.Openat(aliasDirFD, "result.md", unix.O_WRONLY|unix.O_CREAT|unix.O_EXCL|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0o600)
 		if err != nil {
-			_ = unix.Close(dirFD)
-			_ = unix.Unlinkat(parentFD, parentName, unix.AT_REMOVEDIR)
-			_ = unix.Close(parentFD)
+			_ = aliasDir.Close()
+			_ = unix.Unlinkat(parentFD, dirName, unix.AT_REMOVEDIR)
+			_ = parent.Close()
 			return nil, fmt.Errorf("create executor output file: %w", err)
 		}
 		file := os.NewFile(uintptr(fileFD), "executor-output")
-		info, statErr := file.Stat()
-		closeErr := file.Close()
-		if statErr != nil || closeErr != nil {
-			_ = unix.Unlinkat(dirFD, "result.md", 0)
-			_ = unix.Close(dirFD)
-			_ = unix.Unlinkat(parentFD, parentName, unix.AT_REMOVEDIR)
-			_ = unix.Close(parentFD)
-			if statErr != nil {
-				return nil, fmt.Errorf("inspect executor output file: %w", statErr)
+		fileInfo, fileStatErr := file.Stat()
+		fileCloseErr := file.Close()
+		dirCloseErr := aliasDir.Close()
+		if fileStatErr != nil || fileCloseErr != nil || dirCloseErr != nil {
+			_ = removeExecutorOutputDir(parentFD, dirName, dirInfo)
+			_ = parent.Close()
+			switch {
+			case fileStatErr != nil:
+				return nil, fmt.Errorf("inspect executor output file: %w", fileStatErr)
+			case fileCloseErr != nil:
+				return nil, fmt.Errorf("close executor output file: %w", fileCloseErr)
+			default:
+				return nil, fmt.Errorf("close executor output directory: %w", dirCloseErr)
 			}
-			return nil, fmt.Errorf("close executor output file: %w", closeErr)
 		}
-		dirPath, linkErr := os.Readlink(fmt.Sprintf("/proc/self/fd/%d", dirFD))
-		if linkErr != nil || !filepath.IsAbs(dirPath) {
-			_ = unix.Unlinkat(dirFD, "result.md", 0)
-			_ = unix.Close(dirFD)
-			_ = unix.Unlinkat(parentFD, parentName, unix.AT_REMOVEDIR)
-			_ = unix.Close(parentFD)
-			if linkErr != nil {
-				return nil, fmt.Errorf("resolve executor output directory path: %w", linkErr)
-			}
-			return nil, fmt.Errorf("executor output directory path %q is not absolute", dirPath)
-		}
-		return &supervisorResultAlias{
-			parentFD:   parentFD,
-			dirFD:      dirFD,
-			parentName: parentName,
-			filePath:   filepath.Join(dirPath, "result.md"),
-			info:       info,
+		return &executorOutputAlias{
+			parent:   parent,
+			dirName:  dirName,
+			dirInfo:  dirInfo,
+			fileInfo: fileInfo,
 		}, nil
 	}
-	_ = unix.Close(parentFD)
+	_ = parent.Close()
 	return nil, fmt.Errorf("could not allocate a unique executor output directory")
+}
+
+func (a *executorOutputAlias) parentDescriptor() *os.File {
+	if a == nil {
+		return nil
+	}
+	return a.parent
+}
+
+func (a *executorOutputAlias) closeParent() {
+	if a == nil || a.parent == nil {
+		return
+	}
+	_ = a.parent.Close()
+	a.parent = nil
+}
+
+func (a *executorOutputAlias) cleanup() error {
+	if a == nil || a.parent == nil {
+		return nil
+	}
+	return removeExecutorOutputDir(int(a.parent.Fd()), a.dirName, a.dirInfo)
+}
+
+func removeExecutorOutputDir(parentFD int, dirName string, expectedDirInfo os.FileInfo) error {
+	dirFD, err := unix.Openat(parentFD, dirName, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+	if err != nil {
+		if errors.Is(err, unix.ENOENT) {
+			return nil
+		}
+		return fmt.Errorf("open executor output directory for cleanup: %w", err)
+	}
+	dirFile := os.NewFile(uintptr(dirFD), dirName)
+	dirInfo, statErr := dirFile.Stat()
+	if statErr != nil {
+		_ = dirFile.Close()
+		return fmt.Errorf("inspect executor output directory for cleanup: %w", statErr)
+	}
+	if expectedDirInfo != nil && !os.SameFile(expectedDirInfo, dirInfo) {
+		_ = dirFile.Close()
+		return fmt.Errorf("executor output directory changed before cleanup")
+	}
+	var cleanupErr error
+	if unlinkErr := unix.Unlinkat(dirFD, "result.md", 0); unlinkErr != nil && !errors.Is(unlinkErr, unix.ENOENT) {
+		if errors.Is(unlinkErr, unix.EISDIR) || errors.Is(unlinkErr, unix.EPERM) {
+			if retryErr := unix.Unlinkat(dirFD, "result.md", unix.AT_REMOVEDIR); retryErr != nil && !errors.Is(retryErr, unix.ENOENT) {
+				cleanupErr = fmt.Errorf("remove executor output entry: %w", retryErr)
+			}
+		} else {
+			cleanupErr = fmt.Errorf("remove executor output entry: %w", unlinkErr)
+		}
+	}
+	if closeErr := dirFile.Close(); closeErr != nil && cleanupErr == nil {
+		cleanupErr = fmt.Errorf("close executor output directory during cleanup: %w", closeErr)
+	}
+	if cleanupErr == nil {
+		if err := unix.Unlinkat(parentFD, dirName, unix.AT_REMOVEDIR); err != nil && !errors.Is(err, unix.ENOENT) {
+			cleanupErr = fmt.Errorf("remove executor output directory: %w", err)
+		}
+	}
+	return cleanupErr
+}
+
+type supervisorResultAlias struct {
+	parentFile *os.File
+	dirName    string
+	dirInfo    os.FileInfo
+	dirFile    *os.File
+	filePath   string
+	info       os.FileInfo
+}
+
+func openSupervisorResultAlias(parentFile *os.File, dirName string) (*supervisorResultAlias, error) {
+	if parentFile == nil {
+		return nil, fmt.Errorf("executor output parent directory descriptor is unavailable")
+	}
+	if dirName == "" || filepath.Base(dirName) != dirName {
+		return nil, fmt.Errorf("invalid executor output directory name %q", dirName)
+	}
+	parentFD := int(parentFile.Fd())
+	parentPath, err := os.Readlink(fmt.Sprintf("/proc/self/fd/%d", parentFD))
+	if err != nil || !filepath.IsAbs(parentPath) {
+		_ = parentFile.Close()
+		if err != nil {
+			return nil, fmt.Errorf("resolve executor output parent directory path: %w", err)
+		}
+		return nil, fmt.Errorf("executor output parent directory path %q is not absolute", parentPath)
+	}
+	dirFD, err := unix.Openat(parentFD, dirName, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+	if err != nil {
+		_ = parentFile.Close()
+		return nil, fmt.Errorf("open executor output directory: %w", err)
+	}
+	dirFile := os.NewFile(uintptr(dirFD), dirName)
+	if dirFile == nil {
+		_ = unix.Close(dirFD)
+		_ = parentFile.Close()
+		return nil, fmt.Errorf("wrap executor output directory descriptor")
+	}
+	dirInfo, statErr := dirFile.Stat()
+	if statErr != nil {
+		_ = dirFile.Close()
+		_ = parentFile.Close()
+		return nil, fmt.Errorf("inspect executor output directory: %w", statErr)
+	}
+	entryFD, err := unix.Openat(dirFD, "result.md", unix.O_RDONLY|unix.O_NONBLOCK|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+	if err != nil {
+		_ = dirFile.Close()
+		_ = parentFile.Close()
+		return nil, fmt.Errorf("open executor output file: %w", err)
+	}
+	entry := os.NewFile(uintptr(entryFD), filepath.Join(parentPath, dirName, "result.md"))
+	info, infoErr := entry.Stat()
+	var stat unix.Stat_t
+	statErr = unix.Fstat(entryFD, &stat)
+	closeErr := entry.Close()
+	if infoErr != nil || statErr != nil || closeErr != nil || !info.Mode().IsRegular() || stat.Nlink != 1 {
+		_ = dirFile.Close()
+		_ = parentFile.Close()
+		switch {
+		case infoErr != nil:
+			return nil, fmt.Errorf("inspect executor output file: %w", infoErr)
+		case statErr != nil:
+			return nil, fmt.Errorf("inspect executor output file links: %w", statErr)
+		case closeErr != nil:
+			return nil, fmt.Errorf("close executor output file: %w", closeErr)
+		case !info.Mode().IsRegular():
+			return nil, fmt.Errorf("executor output is not a regular file")
+		default:
+			return nil, fmt.Errorf("executor output has multiple hard links")
+		}
+	}
+	return &supervisorResultAlias{
+		parentFile: parentFile,
+		dirName:    dirName,
+		dirInfo:    dirInfo,
+		dirFile:    dirFile,
+		filePath:   filepath.Join(parentPath, dirName, "result.md"),
+		info:       info,
+	}, nil
 }
 
 func (a *supervisorResultAlias) copyToResult(resultFile *os.File) error {
 	if a == nil || resultFile == nil {
 		return fmt.Errorf("executor output alias or result descriptor is unavailable")
 	}
-	entryFD, err := unix.Openat(a.dirFD, "result.md", unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+	if a.dirFile == nil {
+		return fmt.Errorf("executor output directory descriptor is unavailable")
+	}
+	entryFD, err := unix.Openat(int(a.dirFile.Fd()), "result.md", unix.O_RDONLY|unix.O_NONBLOCK|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
 	if err != nil {
 		return fmt.Errorf("open executor output for transfer: %w", err)
 	}
@@ -179,41 +330,86 @@ func (a *supervisorResultAlias) cleanup() error {
 		return nil
 	}
 	var cleanupErr error
-	if a.dirFD >= 0 {
-		entryFD, err := unix.Openat(a.dirFD, "result.md", unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
-		switch {
-		case err == nil:
-			entry := os.NewFile(uintptr(entryFD), a.filePath)
-			info, statErr := entry.Stat()
-			_ = entry.Close()
-			if statErr != nil {
-				cleanupErr = fmt.Errorf("inspect executor output during cleanup: %w", statErr)
-			} else if !os.SameFile(a.info, info) {
-				cleanupErr = fmt.Errorf("executor output changed before cleanup")
-			} else if unlinkErr := unix.Unlinkat(a.dirFD, "result.md", 0); unlinkErr != nil && unlinkErr != unix.ENOENT {
-				cleanupErr = fmt.Errorf("remove executor output file: %w", unlinkErr)
+	if a.dirFile != nil {
+		dirFD := int(a.dirFile.Fd())
+		if err := unix.Unlinkat(dirFD, "result.md", 0); err != nil && !errors.Is(err, unix.ENOENT) {
+			if errors.Is(err, unix.EISDIR) || errors.Is(err, unix.EPERM) {
+				if retryErr := unix.Unlinkat(dirFD, "result.md", unix.AT_REMOVEDIR); retryErr != nil && !errors.Is(retryErr, unix.ENOENT) {
+					cleanupErr = fmt.Errorf("remove executor output entry: %w", retryErr)
+				}
+			} else {
+				cleanupErr = fmt.Errorf("remove executor output entry: %w", err)
 			}
-		case errors.Is(err, unix.ENOENT):
-		default:
-			cleanupErr = fmt.Errorf("open executor output during cleanup: %w", err)
 		}
-		if closeErr := unix.Close(a.dirFD); closeErr != nil && cleanupErr == nil {
+		if closeErr := a.dirFile.Close(); closeErr != nil && cleanupErr == nil {
 			cleanupErr = fmt.Errorf("close executor output directory: %w", closeErr)
 		}
-		a.dirFD = -1
+		a.dirFile = nil
 	}
-	if a.parentFD >= 0 {
+	if a.parentFile != nil {
 		if cleanupErr == nil {
-			if err := unix.Unlinkat(a.parentFD, a.parentName, unix.AT_REMOVEDIR); err != nil && !errors.Is(err, unix.ENOENT) {
-				cleanupErr = fmt.Errorf("remove executor output directory: %w", err)
+			if err := removeExecutorOutputDir(int(a.parentFile.Fd()), a.dirName, a.dirInfo); err != nil {
+				cleanupErr = err
 			}
 		}
-		if closeErr := unix.Close(a.parentFD); closeErr != nil && cleanupErr == nil {
+		if closeErr := a.parentFile.Close(); closeErr != nil && cleanupErr == nil {
 			cleanupErr = fmt.Errorf("close executor output parent directory: %w", closeErr)
 		}
-		a.parentFD = -1
+		a.parentFile = nil
 	}
 	return cleanupErr
+}
+
+// abandonSupervisorResult removes the pinned result reservation after a failed
+// output transfer so partial bytes cannot be published as a completed ordinary
+// result. If entry removal cannot be confirmed it truncates the held inode to
+// leave no nonempty result at the reserved pathname.
+func abandonSupervisorResult(resultFile, dirFile *os.File, lock bool) error {
+	var errs []error
+	var info os.FileInfo
+	if resultFile != nil {
+		if current, err := resultFile.Stat(); err != nil {
+			errs = append(errs, fmt.Errorf("inspect incomplete run result: %w", err))
+		} else {
+			info = current
+		}
+	}
+	entryRemoved := false
+	if dirFile != nil && info != nil {
+		dir := &anchoredDir{file: dirFile}
+		unlock := func() {}
+		lockOK := !lock
+		if lock {
+			if u, err := dir.lock(); err != nil {
+				errs = append(errs, fmt.Errorf("lock run directory for incomplete result cleanup: %w", err))
+			} else {
+				unlock = u
+				lockOK = true
+			}
+		}
+		if lockOK {
+			if err := dir.removeIfMatchesChecked("result.md", info, false); err != nil {
+				errs = append(errs, fmt.Errorf("remove incomplete run result: %w", err))
+			} else {
+				entryRemoved = true
+			}
+		}
+		unlock()
+		_ = dir.close()
+		dirFile = nil
+	}
+	if resultFile != nil {
+		if !entryRemoved {
+			if err := resultFile.Truncate(0); err != nil {
+				errs = append(errs, fmt.Errorf("truncate incomplete run result: %w", err))
+			}
+		}
+		_ = resultFile.Close()
+	}
+	if dirFile != nil {
+		_ = dirFile.Close()
+	}
+	return errors.Join(errs...)
 }
 
 func (d *anchoredDir) identityInfo() (os.FileInfo, error) {

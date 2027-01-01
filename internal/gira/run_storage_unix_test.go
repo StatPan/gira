@@ -18,7 +18,11 @@ import (
 
 func newAnchoredTestRun(t *testing.T) (base, stateRoot, runsDir, runsRoot, movedRuns, runID, anchorPath string, runDir *anchoredDir) {
 	t.Helper()
-	base = t.TempDir()
+	rawBase := t.TempDir()
+	base, err := filepath.EvalSymlinks(rawBase)
+	if err != nil {
+		t.Fatalf("resolve temporary fixture root: %v", err)
+	}
 	stateRoot = filepath.Join(base, "state")
 	runsDir = filepath.Join(stateRoot, "runs")
 	if err := os.MkdirAll(runsDir, 0o700); err != nil {
@@ -129,6 +133,139 @@ func TestPrepareRunExecutorPassesRegularResultAlias(t *testing.T) {
 	for _, entry := range entries {
 		if strings.HasPrefix(entry.Name(), ".gira-executor-") {
 			t.Fatalf("executor output directory was not removed after execution: %s", entry.Name())
+		}
+	}
+}
+
+func TestPrepareRunExecutorAbortRemovesPrivateOutputDirectory(t *testing.T) {
+	if !VerifiedExecutorSupported() {
+		t.Skip("verified executor requires /proc fd path support")
+	}
+	_, _, _, _, movedRuns, runID, anchorPath, runDir := newAnchoredTestRun(t)
+	defer runDir.close()
+	anchor := &runStorageAnchor{dir: runDir, path: anchorPath}
+	manifest := RunManifest{ResultPath: filepath.Join(anchorPath, "result.md"), storage: anchor}
+	prepared, err := PrepareRunExecutor(manifest, []string{"sh", "-c", "exit 0", "sh", manifest.ResultPath})
+	if err != nil {
+		t.Fatalf("PrepareRunExecutor: %v", err)
+	}
+	if err := prepared.Abort(); err != nil {
+		t.Fatalf("Abort: %v", err)
+	}
+	entries, err := os.ReadDir(movedRuns)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, entry := range entries {
+		if strings.HasPrefix(entry.Name(), ".gira-executor-") {
+			t.Fatalf("abort left private executor output directory: %s", entry.Name())
+		}
+	}
+	if _, err := os.Stat(filepath.Join(movedRuns, runID, "result.md")); !os.IsNotExist(err) {
+		t.Fatalf("abort left result reservation: %v", err)
+	}
+}
+
+func TestAbandonSupervisorResultRemovesPartialReservation(t *testing.T) {
+	runPath := t.TempDir()
+	runDir, err := openVerifiedExistingDirPath(runPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer runDir.close()
+	resultFile, err := runDir.createExclusive("result.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := resultFile.WriteString("partial verdict"); err != nil {
+		t.Fatal(err)
+	}
+	dirClone, err := runDir.cloneHandle()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := abandonSupervisorResult(resultFile, dirClone, true); err != nil {
+		t.Fatalf("abandonSupervisorResult: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(runPath, "result.md")); !os.IsNotExist(err) {
+		t.Fatalf("incomplete result reservation was not removed: %v", err)
+	}
+}
+
+func TestSupervisorResultAliasRejectsFifoOutputWithoutBlocking(t *testing.T) {
+	if !VerifiedExecutorSupported() {
+		t.Skip("verified executor requires /proc fd path support")
+	}
+	parentPath := t.TempDir()
+	parentFile, err := os.Open(parentPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dirName := ".gira-executor-fifo-test"
+	if err := os.Mkdir(filepath.Join(parentPath, dirName), 0o700); err != nil {
+		_ = parentFile.Close()
+		t.Fatal(err)
+	}
+	outPath := filepath.Join(parentPath, dirName, "result.md")
+	if err := os.WriteFile(outPath, nil, 0o600); err != nil {
+		_ = parentFile.Close()
+		t.Fatal(err)
+	}
+	alias, err := openSupervisorResultAlias(parentFile, dirName)
+	if err != nil {
+		t.Fatalf("openSupervisorResultAlias: %v", err)
+	}
+	defer func() { _ = alias.cleanup() }()
+	if err := os.Remove(outPath); err != nil {
+		t.Fatal(err)
+	}
+	if err := syscall.Mkfifo(outPath, 0o600); err != nil {
+		t.Fatalf("mkfifo: %v", err)
+	}
+	resultFile, err := os.OpenFile(filepath.Join(t.TempDir(), "result.md"), os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resultFile.Close()
+	done := make(chan error, 1)
+	go func() { done <- alias.copyToResult(resultFile) }()
+	select {
+	case err := <-done:
+		if err == nil {
+			t.Fatal("FIFO output was accepted")
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("FIFO output blocked the transfer")
+	}
+}
+
+func TestPrepareRunExecutorRejectsAtomicRenameOutputAndCleansPrivateDir(t *testing.T) {
+	if !VerifiedExecutorSupported() {
+		t.Skip("verified executor requires /proc fd path support")
+	}
+	if _, err := exec.LookPath("sh"); err != nil {
+		t.Skipf("sh unavailable: %v", err)
+	}
+	_, _, _, _, movedRuns, runID, anchorPath, runDir := newAnchoredTestRun(t)
+	defer runDir.close()
+	anchor := &runStorageAnchor{dir: runDir, path: anchorPath}
+	resultPath := filepath.Join(anchorPath, "result.md")
+	manifest := RunManifest{ResultPath: resultPath, storage: anchor}
+	command := []string{"sh", "-c", `printf 'renamed-result\n' > "$1.tmp"; mv "$1.tmp" "$1"`, "sh", resultPath}
+	cmd, _ := startPrepared(t, manifest, command)
+	if err := cmd.Wait(); err == nil {
+		t.Fatal("atomic rename over the supplied output path was accepted")
+	}
+	if _, err := os.Stat(filepath.Join(movedRuns, runID, "result.md")); !os.IsNotExist(err) {
+		t.Fatalf("rejected renamed output was left at result path: %v", err)
+	}
+	entries, err := os.ReadDir(movedRuns)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, entry := range entries {
+		if strings.HasPrefix(entry.Name(), ".gira-executor-") {
+			t.Fatalf("rejected renamed output left private executor directory: %s", entry.Name())
 		}
 	}
 }

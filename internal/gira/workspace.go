@@ -704,17 +704,31 @@ func validateRepoLocalConfigRepo(path string) error {
 	if err != nil || !hasConfig {
 		return err
 	}
-	resolvedDir := canonicalWorkspaceIdentityPath(filepath.Dir(path))
+	checkoutDirs := []string{}
+	seen := map[string]struct{}{}
+	addCheckoutDir := func(dir string) {
+		clean := filepath.Clean(dir)
+		if _, ok := seen[clean]; ok {
+			return
+		}
+		seen[clean] = struct{}{}
+		checkoutDirs = append(checkoutDirs, clean)
+	}
+	lexicalDir := filepath.Dir(path)
+	addCheckoutDir(filepath.Dir(lexicalDir))
+	resolvedDir := canonicalWorkspaceIdentityPath(lexicalDir)
 	if strings.TrimSpace(resolvedDir) == "" {
-		resolvedDir = filepath.Dir(path)
+		resolvedDir = lexicalDir
 	}
-	checkoutDir := filepath.Dir(filepath.Clean(resolvedDir))
-	origin, hasOrigin, err := repoContextFromGitOrigin(checkoutDir, ExecCommandRunner{})
-	if err != nil {
-		return err
-	}
-	if hasOrigin && !sameRepoRef(configured, origin) {
-		return fmt.Errorf("repo-local config %s declares repo %s but checkout origin is %s; update repo to match the checkout or rerun gira workspace init without --merge in this checkout", path, configured.FullName(), origin.FullName())
+	addCheckoutDir(filepath.Dir(filepath.Clean(resolvedDir)))
+	for _, checkoutDir := range checkoutDirs {
+		origin, hasOrigin, err := repoContextFromGitOrigin(checkoutDir, ExecCommandRunner{})
+		if err != nil {
+			return err
+		}
+		if hasOrigin && !sameRepoRef(configured, origin) {
+			return fmt.Errorf("repo-local config %s declares repo %s but checkout origin is %s; update repo to match the checkout or rerun gira workspace init without --merge in this checkout", path, configured.FullName(), origin.FullName())
+		}
 	}
 	return nil
 }

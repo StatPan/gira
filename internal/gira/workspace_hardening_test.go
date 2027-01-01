@@ -1416,6 +1416,32 @@ func TestWorkspaceInitRejectsIntermediateSymlinkParentTraversalIntoOtherCheckout
 	}
 }
 
+func TestImplicitWorkspaceResolversRejectSymlinkedGiraDirectoryIntoOtherCheckout(t *testing.T) {
+	for _, resolver := range []struct {
+		name string
+		fn   func(string) (WorkspaceConfigResolved, error)
+	}{
+		{name: "workspace", fn: ResolveWorkspaceConfig},
+		{name: "projects sync", fn: ResolveProjectsSyncWorkspaceConfig},
+	} {
+		t.Run(resolver.name, func(t *testing.T) {
+			defaultGlobalConfigRootForTest(t)
+			checkoutA := t.TempDir()
+			checkoutB := t.TempDir()
+			initCheckoutWithOrigin(t, checkoutA, "https://github.com/Org/a.git")
+			initCheckoutWithOrigin(t, checkoutB, "https://github.com/Org/b.git")
+			writeTestFile(t, filepath.Join(checkoutB, ".gira", "config.yaml"), "repo: Org/b\nworkspace:\n  name: local\n  owner: Org\n  inbox_repo: Org/backlog\n  repos:\n    - Org/b\n")
+			if err := os.Symlink(filepath.Join(checkoutB, ".gira"), filepath.Join(checkoutA, ".gira")); err != nil {
+				t.Fatalf("symlink .gira directory: %v", err)
+			}
+			t.Chdir(checkoutA)
+			if _, err := resolver.fn(""); err == nil || !strings.Contains(err.Error(), "checkout origin is Org/a") {
+				t.Fatalf("%s accepted symlinked .gira config owned by another checkout: %v", resolver.name, err)
+			}
+		})
+	}
+}
+
 func TestExplicitWorkspaceConfigTraversalValidatesActualCheckout(t *testing.T) {
 	for _, resolver := range []struct {
 		name string

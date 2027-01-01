@@ -2376,6 +2376,33 @@ func TestPrepareWorkPRBranchPushUsesRawConfiguredURLAgainstChainedRewrite(t *tes
 	}
 }
 
+func TestPrepareWorkPRBranchPushRejectsPushDestinationNamingConfiguredRemote(t *testing.T) {
+	repo := ParseRepoRefMust("Org/a")
+	for _, dryRun := range []bool{true, false} {
+		t.Run(fmt.Sprintf("dryRun=%t", dryRun), func(t *testing.T) {
+			local, _ := setupLocalTicketBranchForRealPush(t)
+			if err := runGitCommand(local, "config", "url.https://github.com/Org/a.git.insteadOf", "alias24"); err != nil {
+				t.Fatalf("configure origin rewrite: %v", err)
+			}
+			if err := runGitCommand(local, "remote", "add", "origin", "alias24"); err != nil {
+				t.Fatalf("git remote add origin: %v", err)
+			}
+			if err := runGitCommand(local, "remote", "add", "alias24", "https://github.com/Org/b.git"); err != nil {
+				t.Fatalf("git remote add conflicting remote: %v", err)
+			}
+			t.Chdir(local)
+			runner := &forbidPushRunner{CommandRunner: ExecCommandRunner{}}
+			_, err := prepareWorkPRBranchPush(repo, devStartIssue{Number: 126, Title: "Work command"}, 126, "main", dryRun, runner)
+			if err == nil || !strings.Contains(err.Error(), "matches configured remote name") {
+				t.Fatalf("ambiguous push destination was not rejected: %v", err)
+			}
+			if runner.pushed {
+				t.Fatalf("ambiguous push destination reached git push")
+			}
+		})
+	}
+}
+
 func TestPrepareWorkPRBranchPushRejectsPushInsteadOfRedirect(t *testing.T) {
 	repo := ParseRepoRefMust("StatPan/gira")
 	local, _ := setupLocalTicketBranchForRealPush(t)

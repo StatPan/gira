@@ -2661,6 +2661,20 @@ func resolveWorkPRPushTarget(repo RepoRef, runner CommandRunner) (workPRPushTarg
 	if len(rawPushURLs) != len(pushURLs) {
 		return workPRPushTarget{}, fmt.Errorf("verify local repository push URL before pushing ticket branch: configured push URL count does not match resolved push URLs")
 	}
+	remoteNames, err := configuredWorkPRRemoteNames(runner)
+	if err != nil {
+		return workPRPushTarget{}, err
+	}
+	for _, rawPushURL := range rawPushURLs {
+		if strings.HasPrefix(rawPushURL, "-") {
+			return workPRPushTarget{}, fmt.Errorf("verify local repository push URL before pushing ticket branch: push destination must not start with '-'")
+		}
+		for _, remoteName := range remoteNames {
+			if rawPushURL == remoteName {
+				return workPRPushTarget{}, fmt.Errorf("verify local repository push URL before pushing ticket branch: push destination %q matches configured remote name; refusing ambiguous positional push", rawPushURL)
+			}
+		}
+	}
 	pushRules, otherRules, err := loadWorkPRURLRewriteRules(runner)
 	if err != nil {
 		return workPRPushTarget{}, err
@@ -2678,6 +2692,20 @@ func resolveWorkPRPushTarget(repo RepoRef, runner CommandRunner) (workPRPushTarg
 		positionalPushURLs = append(positionalPushURLs, effectiveURL)
 	}
 	return workPRPushTarget{fetchURL: fetchURL, rawPushURLs: rawPushURLs, pushURLs: pushURLs, positionalPushURLs: positionalPushURLs}, nil
+}
+
+func configuredWorkPRRemoteNames(runner CommandRunner) ([]string, error) {
+	output, err := runner.Run("git", "remote")
+	if err != nil {
+		return nil, fmt.Errorf("verify local repository push URL before pushing ticket branch: list configured remotes: %w", err)
+	}
+	names := []string{}
+	for _, line := range strings.Split(strings.ReplaceAll(string(output), "\r\n", "\n"), "\n") {
+		if name := strings.TrimSpace(line); name != "" {
+			names = append(names, name)
+		}
+	}
+	return names, nil
 }
 
 func rawWorkPRPushURLs(runner CommandRunner) ([]string, error) {

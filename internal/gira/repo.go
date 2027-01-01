@@ -134,16 +134,21 @@ func ResolveRepoContextDetails(options RepoContextOptions) (ResolvedRepoContext,
 	} else if ok {
 		return ctx, nil
 	}
-	if repo, ok, err := repoContextFromConfig(DefaultInitConfigPath(workDir)); err != nil {
+	repoConfigBase := workDir
+	if canonical := canonicalWorkspaceIdentityPath(workDir); strings.TrimSpace(canonical) != "" {
+		repoConfigBase = canonical
+	}
+	yamlPath := DefaultInitConfigPath(repoConfigBase)
+	if repo, ok, err := repoContextFromConfig(yamlPath); err != nil {
 		return ResolvedRepoContext{}, err
 	} else if ok {
 		return ResolvedRepoContext{Repo: repo, Source: "repo_config", Detail: DefaultInitConfigPath(workDir)}, nil
 	}
-	tomlPath := filepath.Join(workDir, ".gira", "config.toml")
+	tomlPath := filepath.Join(repoConfigBase, ".gira", "config.toml")
 	if repo, ok, err := repoContextFromConfig(tomlPath); err != nil {
 		return ResolvedRepoContext{}, err
 	} else if ok {
-		return ResolvedRepoContext{Repo: repo, Source: "repo_config", Detail: tomlPath}, nil
+		return ResolvedRepoContext{Repo: repo, Source: "repo_config", Detail: filepath.Join(workDir, ".gira", "config.toml")}, nil
 	}
 	return ResolvedRepoContext{}, fmt.Errorf("repo context unavailable: pass --repo OWNER/REPO, register a global repo alias/path, set repo in .gira/config.yaml, or run from a git checkout with a GitHub origin remote")
 }

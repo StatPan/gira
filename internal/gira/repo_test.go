@@ -331,6 +331,41 @@ func TestRepoRegistryGlobalPathMatchesPhysicalTraversalDirectory(t *testing.T) {
 	}
 }
 
+func TestResolveRepoContextFallbackUsesPhysicalWorkDirTraversal(t *testing.T) {
+	for _, format := range []string{"yaml", "toml"} {
+		t.Run(format, func(t *testing.T) {
+			dir := t.TempDir()
+			root := t.TempDir()
+			actual := filepath.Join(dir, "actual")
+			if err := os.MkdirAll(filepath.Join(actual, "sub"), 0o755); err != nil {
+				t.Fatalf("mkdir actual checkout: %v", err)
+			}
+			if err := os.Symlink(filepath.Join(actual, "sub"), filepath.Join(dir, "link")); err != nil {
+				t.Fatalf("symlink intermediate dir: %v", err)
+			}
+			if format == "yaml" {
+				writeTestFile(t, filepath.Join(actual, ".gira", "config.yaml"), "repo: Org/actual\n")
+				writeTestFile(t, filepath.Join(dir, ".gira", "config.yaml"), "repo: Org/lexical\n")
+			} else {
+				writeTestFile(t, filepath.Join(actual, ".gira", "config.toml"), "repo = \"Org/actual\"\n")
+				writeTestFile(t, filepath.Join(dir, ".gira", "config.toml"), "repo = \"Org/lexical\"\n")
+			}
+			workDir := dir + string(filepath.Separator) + "link" + string(filepath.Separator) + ".."
+			ctx, err := ResolveRepoContextDetails(RepoContextOptions{
+				ConfigRoot: root,
+				WorkDir:    workDir,
+				Runner:     repoContextTestRunner{errs: map[string]error{"git -C " + workDir + " remote get-url origin": fmt.Errorf("fatal: No such remote 'origin'")}},
+			})
+			if err != nil {
+				t.Fatalf("ResolveRepoContextDetails returned error: %v", err)
+			}
+			if ctx.Source != "repo_config" || ctx.Repo.Name != "actual" {
+				t.Fatalf("fallback resolved %+v, want physical repo Org/actual", ctx)
+			}
+		})
+	}
+}
+
 func TestResolveRepoContextMissingOriginReturnsRemediation(t *testing.T) {
 	isolateDefaultGlobalConfig(t)
 	_, err := ResolveRepoContext("", repoContextTestRunner{

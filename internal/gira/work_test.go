@@ -78,6 +78,9 @@ func (r *workRunner) Run(name string, args ...string) ([]byte, error) {
 	if key == "git config --get-all remote.origin.fetch" {
 		return []byte("+refs/heads/*:refs/remotes/origin/*\n"), nil
 	}
+	if key == "git remote" {
+		return []byte("origin\n"), nil
+	}
 	if strings.HasPrefix(key, "git rev-parse --verify --quiet refs/remotes/origin/") {
 		return nil, fmt.Errorf("exit status 1")
 	}

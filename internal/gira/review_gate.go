@@ -364,6 +364,14 @@ func BuildMergeQueue(client ReviewGateClient, now time.Time, apply bool) (MergeQ
 				continue
 			}
 			decision = evaluated
+			if decision.State != nil {
+				liveState := strings.ToUpper(strings.TrimSpace(*decision.State))
+				if liveState != "" && liveState != "OPEN" {
+					appendFinishBlocker(&item, "merge_queue_pr_not_open", "PR is no longer open according to the live provider view; rerun gira merge queue.", nil)
+					blocked = append(blocked, item)
+					continue
+				}
+			}
 			freshHeadMatches := mergeQueueFreshHeadMatches(decision.HeadSHA, item.PR.HeadSHA)
 			if freshHeadMatches {
 				// Re-apply native draft and approval state from the live PR view
@@ -642,6 +650,7 @@ type FinishPolicyDecision struct {
 	ReviewDecision *string   `json:"review_decision,omitempty"`
 	Body           *string   `json:"body,omitempty"`
 	Labels         *[]string `json:"labels,omitempty"`
+	State          *string   `json:"state,omitempty"`
 }
 
 // FinishPolicyClient is optional. A client that can evaluate the committed
@@ -710,12 +719,14 @@ func (c GHReviewGateClient) EvaluateFinishReviewPolicy(number int) (FinishPolicy
 	}
 	isDraft := pr.IsDraft
 	reviewDecision := strings.ToUpper(strings.TrimSpace(pr.ReviewDecision))
+	state := strings.ToUpper(strings.TrimSpace(pr.State))
 	decision := FinishPolicyDecision{
 		HeadSHA:        status.HeadSHA,
 		HeadRefName:    headRefName,
 		CheckStatus:    checkStatusFromRollup(pr.StatusRollup),
 		IsDraft:        &isDraft,
 		ReviewDecision: &reviewDecision,
+		State:          &state,
 	}
 	if len(pr.Body) > 0 {
 		body := ""

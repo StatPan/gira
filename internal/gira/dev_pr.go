@@ -228,12 +228,23 @@ func OpenDevPRWithOptions(repo RepoRef, issueNumber int, draft bool, runner Comm
 }
 
 func OpenDevPRWithCreateOptions(repo RepoRef, issueNumber int, options DevPRCreateOptions, runner CommandRunner) (DevPROpenResult, error) {
+	return openDevPRWithCreateOptions(repo, issueNumber, options, runner, nil)
+}
+
+func openDevPRWithCreateOptions(repo RepoRef, issueNumber int, options DevPRCreateOptions, runner CommandRunner, prepare func(devStartIssue) (DevPRCreateOptions, error)) (DevPROpenResult, error) {
 	if runner == nil {
 		runner = ExecCommandRunner{}
 	}
 	issue, err := fetchDevIssue(repo, issueNumber, runner)
 	if err != nil {
 		return DevPROpenResult{}, err
+	}
+	if prepare != nil {
+		prepared, err := prepare(issue)
+		if err != nil {
+			return DevPROpenResult{}, err
+		}
+		options = prepared
 	}
 	title := options.Title
 	if strings.TrimSpace(title) == "" {

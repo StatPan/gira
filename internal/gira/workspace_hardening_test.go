@@ -1,6 +1,7 @@
 package gira
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -391,5 +392,49 @@ func TestResolveWorkspaceConfigDoesNotOverrideLocalWorkspaceWithOriginMatchedGlo
 	}
 	if resolved.Source != "repo_local_contract" || resolved.Name != "local" || resolved.InboxRepo.FullName() != "Local/backlog" {
 		t.Fatalf("local workspace was overridden by origin match: %+v", resolved)
+	}
+}
+
+func TestResolveWorkspaceConfigRejectsLocalClaimMismatchBeforeGlobalDefault(t *testing.T) {
+	dir := chdirTemp(t)
+	root := defaultGlobalConfigRootForTest(t)
+	writeTestFile(t, filepath.Join(root, "config.yaml"), "default_workspace: other\n")
+	writeTestFile(t, filepath.Join(root, "workspaces", "other.yaml"), "workspace:\n  name: other\n  owner: Origin\n  inbox_repo: Origin/backlog\n  repos:\n    - Origin/repo\n")
+	writeTestFile(t, filepath.Join(dir, ".gira", "config.yaml"), "repo: Claim/repo\nworkspace:\n  name: local\n  owner: Local\n  inbox_repo: Local/backlog\n  repos:\n    - Local/app\n")
+	initCheckoutWithOrigin(t, dir, "https://github.com/Origin/repo.git")
+
+	if _, err := ResolveWorkspaceConfig(""); err == nil || !strings.Contains(err.Error(), "declares repo Claim/repo but checkout origin is Origin/repo") {
+		t.Fatalf("global default path accepted conflicting local claim: %v", err)
+	}
+}
+
+func TestRegisteredPathWorkspaceResolutionRejectsLocalClaimMismatch(t *testing.T) {
+	dir := chdirTemp(t)
+	root := defaultGlobalConfigRootForTest(t)
+	writeTestFile(t, filepath.Join(root, "workspaces", "registered.yaml"), "workspace:\n  name: registered\n  owner: Origin\n  inbox_repo: Origin/backlog\n  repos:\n    - Origin/repo\n")
+	writeTestFile(t, filepath.Join(root, "repos", "Origin", "repo.yaml"), fmt.Sprintf("repo: Origin/repo\npath: %s\nworkspace:\n  name: registered\n", filepath.ToSlash(dir)))
+	writeTestFile(t, filepath.Join(dir, ".gira", "config.yaml"), "repo: Claim/repo\nprofiles:\n  default:\n    labels: []\n")
+	initCheckoutWithOrigin(t, dir, "https://github.com/Origin/repo.git")
+
+	if _, err := ResolveWorkspaceConfig(""); err == nil || !strings.Contains(err.Error(), "declares repo Claim/repo but checkout origin is Origin/repo") {
+		t.Fatalf("registered path workspace resolution accepted conflicting local claim: %v", err)
+	}
+	if _, err := ResolveProjectsSyncWorkspaceConfig(""); err == nil || !strings.Contains(err.Error(), "declares repo Claim/repo but checkout origin is Origin/repo") {
+		t.Fatalf("projects sync registered path resolution accepted conflicting local claim: %v", err)
+	}
+}
+
+func TestRegisteredPathWorkspaceResolutionRejectsStaleCheckoutRegistration(t *testing.T) {
+	dir := chdirTemp(t)
+	root := defaultGlobalConfigRootForTest(t)
+	writeTestFile(t, filepath.Join(root, "workspaces", "stale.yaml"), "workspace:\n  name: stale\n  owner: Stale\n  inbox_repo: Stale/backlog\n  repos:\n    - Stale/repo\n")
+	writeTestFile(t, filepath.Join(root, "repos", "Stale", "repo.yaml"), fmt.Sprintf("repo: Stale/repo\npath: %s\nworkspace:\n  name: stale\n", filepath.ToSlash(dir)))
+	initCheckoutWithOrigin(t, dir, "https://github.com/Origin/repo.git")
+
+	if _, err := ResolveWorkspaceConfig(""); err == nil || !strings.Contains(err.Error(), "declares repo Stale/repo but checkout origin is Origin/repo") {
+		t.Fatalf("registered path workspace resolution accepted stale checkout registration: %v", err)
+	}
+	if _, err := ResolveProjectsSyncWorkspaceConfig(""); err == nil || !strings.Contains(err.Error(), "declares repo Stale/repo but checkout origin is Origin/repo") {
+		t.Fatalf("projects sync registered path resolution accepted stale checkout registration: %v", err)
 	}
 }

@@ -373,6 +373,12 @@ func resolveWorkspaceConfigFromGlobalRegistry(configRoot string) (WorkspaceConfi
 	if ctx, ok, err := repoContextFromGlobalPath(root, "."); err != nil {
 		return WorkspaceConfigResolved{}, false, err
 	} else if ok && ctx.GlobalRepo != nil && strings.TrimSpace(ctx.GlobalRepo.Workspace.Name) != "" {
+		if err := validateRepoLocalConfigRepo(DefaultInitConfigPath(".")); err != nil {
+			return WorkspaceConfigResolved{}, false, err
+		}
+		if err := validateRegisteredPathCheckout(ctx); err != nil {
+			return WorkspaceConfigResolved{}, false, err
+		}
 		resolved, err := resolveGlobalWorkspaceConfig(root, ctx.GlobalRepo.Workspace.Name)
 		return resolved, err == nil, err
 	}
@@ -448,6 +454,12 @@ func resolveProjectsSyncWorkspaceFromRepoRegistry(configRoot string) (WorkspaceC
 	if ctx, ok, err := repoContextFromGlobalPath(configRoot, "."); err != nil {
 		return WorkspaceConfigResolved{}, false, err
 	} else if ok && ctx.GlobalRepo != nil && strings.TrimSpace(ctx.GlobalRepo.Workspace.Name) != "" {
+		if err := validateRepoLocalConfigRepo(DefaultInitConfigPath(".")); err != nil {
+			return WorkspaceConfigResolved{}, false, err
+		}
+		if err := validateRegisteredPathCheckout(ctx); err != nil {
+			return WorkspaceConfigResolved{}, false, err
+		}
 		resolved, err := resolveGlobalWorkspaceConfig(configRoot, ctx.GlobalRepo.Workspace.Name)
 		if err != nil {
 			return WorkspaceConfigResolved{}, false, err
@@ -477,7 +489,21 @@ func resolveProjectsSyncWorkspaceFromRepoRegistry(configRoot string) (WorkspaceC
 	return resolved, true, nil
 }
 
+func validateRegisteredPathCheckout(ctx ResolvedRepoContext) error {
+	origin, hasOrigin, err := repoContextFromGitOrigin(".", ExecCommandRunner{})
+	if err != nil {
+		return err
+	}
+	if hasOrigin && !sameRepoRef(origin, ctx.Repo) {
+		return fmt.Errorf("global repo registry path %s declares repo %s but checkout origin is %s", ctx.GlobalRepoPath, ctx.Repo.FullName(), origin.FullName())
+	}
+	return nil
+}
+
 func verifyGlobalWorkspaceMatchesCheckout(workspace WorkspaceConfigResolved, configRoot string) error {
+	if err := validateRepoLocalConfigRepo(DefaultInitConfigPath(".")); err != nil {
+		return err
+	}
 	repo, ok, err := repoContextFromGitOrigin(".", ExecCommandRunner{})
 	if err != nil {
 		return err

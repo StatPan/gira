@@ -1259,10 +1259,20 @@ func OpenWorkPRWithOptions(repo RepoRef, issueNumber int, options WorkPROptions,
 	if customBody {
 		createBody = prBody
 	}
-	opened, err := OpenDevPRWithCreateOptions(repo, issueNumber, DevPRCreateOptions{Draft: draft, Base: base.BaseBranch, Title: createTitle, Body: createBody}, runner)
+	createdBase := base
+	opened, err := openDevPRWithCreateOptions(repo, issueNumber, DevPRCreateOptions{Draft: draft, Base: base.BaseBranch, Title: createTitle, Body: createBody}, runner, func(freshIssue devStartIssue) (DevPRCreateOptions, error) {
+		freshBase, err := resolveTicketPRBase(repo, freshIssue, runner)
+		if err != nil {
+			return DevPRCreateOptions{}, err
+		}
+		createdBase = freshBase
+		return DevPRCreateOptions{Draft: draft, Base: freshBase.BaseBranch, Title: createTitle, Body: createBody}, nil
+	})
 	if err != nil {
 		return result, err
 	}
+	result.RecordedBase = createdBase.BaseBranch
+	result.RecordedBaseSource = createdBase.BaseSource
 	result.Title = opened.Title
 	result.Body = opened.Body
 	result.ClosingBody = opened.Body

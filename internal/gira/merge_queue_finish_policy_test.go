@@ -1406,3 +1406,56 @@ func TestApplyFreshMergeQueueCheckStatusEmptyRollupKeepsFailClosed(t *testing.T)
 		}
 	}
 }
+
+func TestMergeQueueBlocksFreshClosedOrMergedPR(t *testing.T) {
+	t.Chdir(t.TempDir())
+	const (
+		prNumber = 145
+		headSHA  = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+		baseSHA  = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+	)
+	now := time.Date(2026, 5, 1, 0, 0, 0, 0, time.UTC)
+	for _, state := range []string{"CLOSED", "MERGED"} {
+		t.Run(state, func(t *testing.T) {
+			status := DevPRStatusResult{
+				PRNumber:       prNumber,
+				HeadSHA:        headSHA,
+				BaseSHA:        baseSHA,
+				ReviewDecision: "APPROVED",
+				Binding:        DevPRBinding{Trusted: true, BaseRef: "main"},
+			}
+			receipt := qaIndependentReceipt(status, "qa-recorder")
+			reviews := []finishReview{qaReceiptReview(t, 815, "qa-recorder", receipt)}
+			runner := recordedOnlyMergeQueueRunner(t, prNumber, headSHA, baseSHA, reviews)
+			runner.outputs[fmt.Sprintf("gh pr view %d --repo StatPan/gira --json number,state,isDraft,reviewDecision,headRefOid,headRefName,isCrossRepository,baseRefOid,baseRefName,url,author,statusCheckRollup,body,labels", prNumber)] = mustJSON(t, map[string]any{
+				"number":         prNumber,
+				"state":          state,
+				"isDraft":        false,
+				"reviewDecision": "APPROVED",
+				"headRefOid":     headSHA,
+				"baseRefOid":     baseSHA,
+				"baseRefName":    "main",
+				"url":            fmt.Sprintf("https://github.com/StatPan/gira/pull/%d", prNumber),
+				"author":         map[string]string{"login": "pr-author-fixture"},
+				"body":           fmt.Sprintf("Closes #%d", prNumber),
+				"labels":         []any{},
+				"statusCheckRollup": []map[string]any{
+					{"__typename": "CheckRun", "status": "COMPLETED", "conclusion": "SUCCESS"},
+				},
+			})
+			client := recordedOnlyMergeQueueClient(t, runner, prNumber, headSHA)
+			client.prs[0].CheckStatus = "pending"
+
+			report, err := BuildMergeQueue(client, now, true)
+			if err != nil {
+				t.Fatalf("BuildMergeQueue err=%v", err)
+			}
+			if len(client.merged) != 0 || len(report.Merged) != 0 || len(report.Candidates) != 0 || len(report.Blocked) != 1 {
+				t.Fatalf("non-open PR must not become a merge candidate: report=%+v merged=%v", report, client.merged)
+			}
+			if !contains(report.Blocked[0].Blockers, "merge_queue_pr_not_open") {
+				t.Fatalf("blockers=%v want merge_queue_pr_not_open", report.Blocked[0].Blockers)
+			}
+		})
+	}
+}

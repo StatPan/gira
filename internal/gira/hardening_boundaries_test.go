@@ -376,3 +376,37 @@ func TestOpenWorkPRApplyCreatedPRRevalidatesChangedRecordedBase(t *testing.T) {
 		}
 	}
 }
+
+func TestOpenWorkPRApplyDoesNotCreatePRWhenRecordedBaseChangesBeforeCreate(t *testing.T) {
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	root := t.TempDir()
+	writeTestFile(t, filepath.Join(root, ".gira", "config.yaml"), "repo: StatPan/gira\nbranch_policy:\n  mode: github-flow\n  default_base: main\nprofiles:\n  default:\n    labels: []\n")
+	t.Chdir(root)
+	repo := ParseRepoRefMust("StatPan/gira")
+	allowedBody := RenderTicketLifecycleBlock(TicketLifecycleState{BaseBranch: "main", BaseSource: "branch_policy.default", BranchPolicyMode: BranchPolicyModeGitHubFlow, Target: "default"})
+	disallowedBody := RenderTicketLifecycleBlock(TicketLifecycleState{BaseBranch: "release/2.0", BaseSource: "explicit --base", BranchPolicyMode: BranchPolicyModeReleaseTrain, Target: "override"})
+	issueCall := "gh api repos/StatPan/gira/issues/126"
+	prCall := "gh pr list --repo StatPan/gira --state all --search repo:StatPan/gira is:pr 126 --json number,title,body,state,url,author,reviewDecision,isDraft,mergeStateStatus,statusCheckRollup,headRefName,baseRefName,headRefOid,baseRefOid --limit 20"
+	openIssue := []byte(`{"number":126,"title":"Work command","state":"open","body":` + strconv.Quote(allowedBody) + `,"labels":[{"name":"status:in-progress"}]}`)
+	freshIssue := []byte(`{"number":126,"title":"Work command","state":"open","body":` + strconv.Quote(disallowedBody) + `,"labels":[{"name":"status:in-progress"}]}`)
+	runner := &workRunner{
+		outputs: map[string][]byte{
+			"git branch --show-current":                                                                  []byte("issue-126-work-command\n"),
+			"git rev-parse --abbrev-ref --symbolic-full-name @{u}":                                       []byte("origin/issue-126-work-command\n"),
+			"gh pr create --repo StatPan/gira --title feat: Work command --body Closes #126 --base main": []byte("https://github.com/StatPan/gira/pull/204\n"),
+		},
+		queues: map[string][][]byte{
+			issueCall: {openIssue, freshIssue},
+			prCall:    {[]byte(`[]`)},
+		},
+	}
+	_, err := OpenWorkPR(repo, 126, false, false, runner)
+	if err == nil || !strings.Contains(err.Error(), "not allowed by repository branch policy") {
+		t.Fatalf("expected fresh recorded base policy rejection before create, got %v", err)
+	}
+	for _, call := range runner.calls {
+		if strings.HasPrefix(call, "gh pr create ") || strings.Contains(call, "/labels") {
+			t.Fatalf("recorded base changed before create must not create PR or mutate labels: %v", runner.calls)
+		}
+	}
+}

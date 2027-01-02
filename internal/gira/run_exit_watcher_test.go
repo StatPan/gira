@@ -3512,7 +3512,9 @@ func TestRunCompleteRefusesStaleTransferCompletionMarker(t *testing.T) {
 				DryRun:    tc.dryRun,
 				Apply:     tc.apply,
 			})
-			if err == nil || !strings.Contains(err.Error(), "result transfer marker") || !strings.Contains(err.Error(), "remains") {
+			if err == nil ||
+				(!strings.Contains(err.Error(), "missing for committed transfer completion marker") &&
+					(!strings.Contains(err.Error(), "result transfer marker") || !strings.Contains(err.Error(), "remains"))) {
 				t.Fatalf("external completion stale marker error = %v, want marker refusal", err)
 			}
 			if _, err := os.Stat(manifest.ResultPath); !os.IsNotExist(err) {

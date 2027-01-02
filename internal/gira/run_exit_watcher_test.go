@@ -3274,6 +3274,194 @@ func TestRunCompleteRecoversTransferMarkerCleanupInterruptedBetweenRemovals(t *t
 	}
 }
 
+func TestRunStatusRefreshHandlesMissingResultWithTransferCompletionMarker(t *testing.T) {
+	t.Run("nonempty committed marker rejects missing result", func(t *testing.T) {
+		stateRoot := t.TempDir()
+		start, err := BuildRunStartReport(RunStartInput{
+			Repo:      RepoRef{Owner: "StatPan", Name: "gira"},
+			Ticket:    1082,
+			RunID:     "status-missing-committed-transfer-result",
+			StateRoot: stateRoot,
+			WorkDir:   t.TempDir(),
+			Apply:     true,
+			Exec:      true,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		manifest := start.Manifest
+		manifest.PID = 999999
+		manifest.PIDIdentity = "test-identity"
+		resultData := []byte("committed output\n")
+		writeRunTestFile(t, manifest.ResultPath, string(resultData))
+		resultFile, err := os.Open(manifest.ResultPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resultInfo, err := resultFile.Stat()
+		if err != nil {
+			_ = resultFile.Close()
+			t.Fatal(err)
+		}
+		manifest.ResultIdentity = fileSystemIdentity(resultFile, resultInfo)
+		_ = resultFile.Close()
+		runDirPath := filepath.Dir(manifest.ManifestPath)
+		markerPath := filepath.Join(runDirPath, runResultTransferredMarkerName)
+		markerContent := manifest.ResultIdentity + "\n" + sha256HexBytes(resultData) + "\n"
+		if err := os.WriteFile(markerPath, []byte(markerContent), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		encoded, err := json.MarshalIndent(manifest, "", "  ")
+		if err != nil {
+			t.Fatal(err)
+		}
+		encoded = append(encoded, '\n')
+		if err := os.WriteFile(manifest.ManifestPath, encoded, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Remove(manifest.ResultPath); err != nil {
+			t.Fatal(err)
+		}
+		_, err = BuildRunStatusReport(RunSelectInput{
+			Repo:      RepoRef{Owner: "StatPan", Name: "gira"},
+			Ticket:    1082,
+			RunID:     manifest.RunID,
+			StateRoot: stateRoot,
+		})
+		if err == nil || !strings.Contains(err.Error(), "missing for committed transfer completion marker") {
+			t.Fatalf("missing committed result refresh error = %v, want committed marker refusal", err)
+		}
+		current, readErr := os.ReadFile(markerPath)
+		if readErr != nil || string(current) != markerContent {
+			t.Fatalf("missing committed result refresh changed marker to %q err=%v", current, readErr)
+		}
+	})
+
+	t.Run("empty digest marker allows exited recovery", func(t *testing.T) {
+		stateRoot := t.TempDir()
+		start, err := BuildRunStartReport(RunStartInput{
+			Repo:      RepoRef{Owner: "StatPan", Name: "gira"},
+			Ticket:    1082,
+			RunID:     "status-missing-empty-transfer-result",
+			StateRoot: stateRoot,
+			WorkDir:   t.TempDir(),
+			Apply:     true,
+			Exec:      true,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		manifest := start.Manifest
+		manifest.PID = 999999
+		manifest.PIDIdentity = "test-identity"
+		manifest.ResultIdentity = "test-reserved-empty-identity"
+		runDirPath := filepath.Dir(manifest.ManifestPath)
+		markerPath := filepath.Join(runDirPath, runResultTransferredMarkerName)
+		markerContent := manifest.ResultIdentity + "\n" + sha256HexBytes(nil) + "\n"
+		if err := os.WriteFile(markerPath, []byte(markerContent), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		encoded, err := json.MarshalIndent(manifest, "", "  ")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(manifest.ManifestPath, append(encoded, '\n'), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		status, err := BuildRunStatusReport(RunSelectInput{
+			Repo:      RepoRef{Owner: "StatPan", Name: "gira"},
+			Ticket:    1082,
+			RunID:     manifest.RunID,
+			StateRoot: stateRoot,
+		})
+		if err != nil {
+			t.Fatalf("missing empty result refresh failed: %v", err)
+		}
+		if status.Manifest == nil || status.Manifest.Status != "exited" {
+			t.Fatalf("missing empty result manifest = %+v, want exited", status.Manifest)
+		}
+		if _, statErr := os.Stat(markerPath); !os.IsNotExist(statErr) {
+			t.Fatalf("empty completion marker recovery left marker: %v", statErr)
+		}
+	})
+}
+
+func TestRunStatusRefreshRejectsTruncatedExitedWhitespaceResultWithMarker(t *testing.T) {
+	stateRoot := t.TempDir()
+	start, err := BuildRunStartReport(RunStartInput{
+		Repo:      RepoRef{Owner: "StatPan", Name: "gira"},
+		Ticket:    1082,
+		RunID:     "status-exited-truncated-whitespace-result",
+		StateRoot: stateRoot,
+		WorkDir:   t.TempDir(),
+		Apply:     true,
+		Exec:      true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	manifest := start.Manifest
+	manifest.PID = 999999
+	manifest.PIDIdentity = "test-identity"
+	whitespace := []byte("   \n")
+	writeRunTestFile(t, manifest.ResultPath, string(whitespace))
+	resultFile, err := os.Open(manifest.ResultPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resultInfo, err := resultFile.Stat()
+	if err != nil {
+		_ = resultFile.Close()
+		t.Fatal(err)
+	}
+	manifest.ResultIdentity = fileSystemIdentity(resultFile, resultInfo)
+	_ = resultFile.Close()
+	manifest.Status = "exited"
+	manifest.ResultSHA256 = ""
+	runDirPath := filepath.Dir(manifest.ManifestPath)
+	markerPath := filepath.Join(runDirPath, runResultTransferredMarkerName)
+	markerContent := manifest.ResultIdentity + "\n" + sha256HexBytes(whitespace) + "\n"
+	if err := os.WriteFile(markerPath, []byte(markerContent), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	encoded, err := json.MarshalIndent(manifest, "", "  ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	encoded = append(encoded, '\n')
+	if err := os.WriteFile(manifest.ManifestPath, encoded, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(manifest.ResultPath, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_, err = BuildRunStatusReport(RunSelectInput{
+		Repo:      RepoRef{Owner: "StatPan", Name: "gira"},
+		Ticket:    1082,
+		RunID:     manifest.RunID,
+		StateRoot: stateRoot,
+	})
+	if err == nil || !strings.Contains(err.Error(), "refusing cleanup") {
+		t.Fatalf("truncated exited whitespace result refresh error = %v, want marker incompatibility refusal", err)
+	}
+	if info, statErr := os.Stat(manifest.ResultPath); statErr != nil {
+		t.Fatalf("incompatible marker cleanup removed truncated reservation: %v", statErr)
+	} else if info.Size() != 0 {
+		t.Fatalf("truncated reservation size changed to %d", info.Size())
+	}
+	current, readErr := os.ReadFile(markerPath)
+	if readErr != nil || string(current) != markerContent {
+		t.Fatalf("incompatible marker cleanup changed marker to %q err=%v", current, readErr)
+	}
+	manifestData, err := os.ReadFile(manifest.ManifestPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(manifestData, encoded) {
+		t.Fatalf("incompatible marker cleanup changed exited manifest")
+	}
+}
+
 func TestRunCompleteRefusesStaleTransferCompletionMarker(t *testing.T) {
 	for _, tc := range []struct {
 		name   string

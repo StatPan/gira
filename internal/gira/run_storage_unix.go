@@ -1041,6 +1041,9 @@ func cleanupVerifiedResultDescriptors(resultFile, dirFile *os.File, exitCode int
 				dir := &anchoredDir{file: dirFile}
 				cleanupErr = dir.removeIfMatches("result.md", info)
 				if cleanupErr == nil {
+					cleanupErr = verifyRunEntryAbsent(dir, "result.md")
+				}
+				if cleanupErr == nil {
 					cleanupErr = clearResultTransferMarker(dirFile)
 				}
 				_ = dir.close()
@@ -1066,6 +1069,22 @@ func cleanupVerifiedResultDescriptors(resultFile, dirFile *os.File, exitCode int
 	return cleanupErr
 }
 
+func verifyRunEntryAbsent(dir *anchoredDir, name string) error {
+	file, err := dir.openRead(name)
+	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) || os.IsNotExist(err) {
+			return nil
+		}
+		return fmt.Errorf("verify %s removal: %w", name, err)
+	}
+	info, statErr := file.Stat()
+	_ = file.Close()
+	if statErr != nil {
+		return fmt.Errorf("inspect %s after removal: %w", name, statErr)
+	}
+	return fmt.Errorf("%s remained after cleanup (size %d)", name, info.Size())
+}
+
 func cleanupHeldResultDescriptor(resultFile, dirFile *os.File, expectedDigest string) error {
 	var cleanupErr error
 	if resultFile != nil && dirFile != nil {
@@ -1082,6 +1101,9 @@ func cleanupHeldResultDescriptor(resultFile, dirFile *os.File, expectedDigest st
 					cleanupErr = fmt.Errorf("ordinary run result was truncated to zero bytes after transfer")
 				} else {
 					cleanupErr = dir.removeIfMatches("result.md", info)
+					if cleanupErr == nil {
+						cleanupErr = verifyRunEntryAbsent(dir, "result.md")
+					}
 					if cleanupErr == nil {
 						cleanupErr = clearResultTransferCompleteMarker(dirFile)
 					}

@@ -242,11 +242,17 @@ reject truncation or background changes during transfer, syncs the reserved
 result to surface writeback errors, verifies the destination entry still
 matches the validated source digest, records the reserved result identity and
 validated digest in a hidden completion marker that result inspection checks
-after commit, and removes the pending marker. A reserved entry that
+after commit, and removes the pending marker. A committed completion marker
+must contain both identity and a valid digest; an existing truncated or empty
+marker is rejected rather than treated as digest-free, and a missing result
+with a nonempty committed marker is rejected while a matching empty-digest
+marker still permits genuine no-output recovery. A reserved entry that
 is zero bytes after a nonempty transfer is rejected rather than finalized as a
 genuine empty result: the empty-output cleanup path accepts only the validated
 empty digest. Ordinary held-descriptor cleanup likewise requires the validated
-empty digest before removing an empty reservation, so a committed nonempty
+empty digest before removing an empty reservation, confirms the entry is
+actually absent before clearing its marker, and rejects incompatible marker
+evidence before removing a zero-byte reservation, so a committed nonempty
 result truncated to zero is reported rather than silently discarded. Removing
 the pending
 marker is the transfer commit point: a completion marker left alongside a
@@ -256,6 +262,8 @@ identity-matching partial reservation or truncates the held inode, clears the
 completion marker before the pending marker and stops before the pending marker
 when completion-marker cleanup fails, and exits nonzero; failed cleanup or an
 interrupted transfer after an abrupt supervisor exit leaves the pending marker.
+If pending-marker acquisition itself fails, the supervisor abandons only its
+reserved result and leaves existing transfer markers intact.
 Startup abort
 abandons only the reservation and removes transfer markers separately through
 the descriptor-checked cleanup using the original pinned marker identities. An

@@ -236,15 +236,23 @@ Fixed:
   handle flags where available. It marks pending
   transfer in the run directory, records both the validated result identity and
   digest in the completion marker so later inspection rejects same-inode
-  modification after transfer, treats pending-marker removal as the commit
+  modification after transfer, requires a complete identity and valid digest
+  for a committed completion marker instead of treating a truncated marker as
+  digest-free, and rejects a missing result when a nonempty committed marker
+  remains while still allowing genuine empty-digest no-output recovery; it
+  treats pending-marker removal as the commit
   point so a completion marker alone is not accepted, propagates verified
   finalization failures as a nonzero supervisor exit status, and abandons a
   partially transferred reservation—including a truncate fallback when
   quarantine restoration leaves the partial entry behind—so incomplete
   ordinary output cannot be finalized as completed; ordinary held-descriptor
   cleanup likewise requires the validated empty digest before removing an empty
-  reservation, so a committed nonempty result truncated to zero is reported
-  instead of silently discarded. Startup abort abandons the
+  reservation, confirms the result entry is actually absent before clearing a
+  transfer marker, and rejects incompatible completion-marker evidence before
+  removing a zero-byte reservation, so a committed nonempty result truncated
+  to zero is reported instead of silently discarded. A supervisor that fails
+  to acquire its pending marker abandons only its reserved result and preserves
+  existing transfer markers it did not create. Startup abort abandons the
   reservation without touching transfer markers, then removes markers only
   through the checked path using pinned original marker identities, and an
   interrupted empty-output commit is recovered even when the empty reservation

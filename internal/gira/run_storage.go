@@ -123,6 +123,19 @@ func verifyNoResultTransferMarkers(runDir *anchoredDir) error {
 	return nil
 }
 
+func validateCommittedResultTransferCompleteMarker(identity, digest string) error {
+	if identity == "" || digest == "" {
+		return fmt.Errorf("result transfer completion marker is incomplete")
+	}
+	if len(digest) != 64 {
+		return fmt.Errorf("result transfer completion marker digest is malformed")
+	}
+	if _, err := hex.DecodeString(digest); err != nil {
+		return fmt.Errorf("result transfer completion marker digest is malformed: %w", err)
+	}
+	return nil
+}
+
 func readResultTransferCompleteMarker(runDir *anchoredDir) (string, error) {
 	identity, _, _, err := readResultTransferCompleteMarkerInfo(runDir)
 	return identity, err
@@ -988,13 +1001,23 @@ func RunVerifiedExecutorSupervisor(args []string) int {
 		}
 	} else {
 		copyDigest := ""
+		pendingCreated := false
 		copyErr := markResultTransferPending(dirFile)
 		if copyErr == nil {
+			pendingCreated = true
 			copyDigest, copyErr = alias.copyToResult(resultFile)
 		}
 		if copyErr != nil {
 			_, _ = fmt.Fprintf(os.Stderr, "gira executor output copy: %v\n", copyErr)
-			abandonErr := abandonSupervisorResult(resultFile, dirFile, holdResultOnly)
+			var abandonErr error
+			if pendingCreated {
+				abandonErr = abandonSupervisorResult(resultFile, dirFile, holdResultOnly)
+			} else {
+				// Pending-marker acquisition failed, so any existing transfer
+				// markers belong to another operation; preserve them while
+				// abandoning this supervisor's reserved result.
+				abandonErr = abandonSupervisorResultWithoutMarkerCleanup(resultFile, dirFile, holdResultOnly)
+			}
 			if abandonErr != nil {
 				_, _ = fmt.Fprintf(os.Stderr, "gira executor output abandon: %v\n", abandonErr)
 			}

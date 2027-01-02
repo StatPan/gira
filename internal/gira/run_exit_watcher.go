@@ -525,26 +525,40 @@ func ordinaryEmptyReservationEligible(runDir *anchoredDir, manifest RunManifest)
 	return eligible, err
 }
 
-func openCommittedEmptyOrdinaryTransferMarker(runDir *anchoredDir, manifest RunManifest) (os.FileInfo, *os.File, bool, error) {
-	if manifest.ResultSealRequired || manifest.ResultIdentity == "" {
-		return nil, nil, false, nil
-	}
+type emptyOrdinaryTransferMarkerState struct {
+	info     os.FileInfo
+	file     *os.File
+	present  bool
+	eligible bool
+}
+
+func openEmptyOrdinaryTransferMarkerState(runDir *anchoredDir, manifest RunManifest) (emptyOrdinaryTransferMarkerState, error) {
 	identity, digest, info, file, err := openResultTransferCompleteMarkerInfo(runDir)
 	if err != nil {
-		return nil, nil, false, fmt.Errorf("inspect result transfer completion marker: %w", err)
+		return emptyOrdinaryTransferMarkerState{}, fmt.Errorf("inspect result transfer completion marker: %w", err)
 	}
 	if file == nil {
-		return nil, nil, false, nil
+		return emptyOrdinaryTransferMarkerState{}, nil
+	}
+	state := emptyOrdinaryTransferMarkerState{info: info, file: file, present: true}
+	if err := validateCommittedResultTransferCompleteMarker(identity, digest); err != nil {
+		_ = file.Close()
+		state.file = nil
+		return state, fmt.Errorf("inspect committed result transfer completion marker: %w", err)
+	}
+	if manifest.ResultSealRequired || manifest.ResultIdentity == "" {
+		return state, nil
 	}
 	if !strings.EqualFold(digest, sha256HexBytes(nil)) {
-		_ = file.Close()
-		return nil, nil, false, nil
+		return state, nil
 	}
-	if identity == "" || identity != manifest.ResultIdentity {
+	if identity != manifest.ResultIdentity {
 		_ = file.Close()
-		return nil, nil, false, fmt.Errorf("empty result transfer completion marker does not match reserved result identity")
+		state.file = nil
+		return state, fmt.Errorf("empty result transfer completion marker does not match reserved result identity")
 	}
-	return info, file, true, nil
+	state.eligible = true
+	return state, nil
 }
 
 // verifyDryRunTransferMarkerProjection non-destructively checks whether an
@@ -566,27 +580,17 @@ func verifyDryRunTransferMarkerProjection(runDir *anchoredDir, manifest RunManif
 	if pendingInfo != nil {
 		return fmt.Errorf("result transfer marker %q remains; reconcile it before recording an external result", runResultTransferMarkerName)
 	}
-	_, _, completeInfo, completeFile, err := openResultTransferCompleteMarkerInfo(runDir)
-	if completeFile != nil {
-		_ = completeFile.Close()
-	}
-	if err != nil {
-		return fmt.Errorf("inspect result transfer completion marker: %w", err)
-	}
-	if completeInfo == nil {
-		return nil
-	}
-	if !reconcileEmpty {
-		return fmt.Errorf("result transfer marker %q remains; reconcile it before recording an external result", runResultTransferredMarkerName)
-	}
-	_, markerFile, markerEligible, err := openCommittedEmptyOrdinaryTransferMarker(runDir, manifest)
-	if markerFile != nil {
-		_ = markerFile.Close()
+	markerState, err := openEmptyOrdinaryTransferMarkerState(runDir, manifest)
+	if markerState.file != nil {
+		_ = markerState.file.Close()
 	}
 	if err != nil {
 		return err
 	}
-	if !markerEligible {
+	if !markerState.present {
+		return nil
+	}
+	if !reconcileEmpty || !markerState.eligible {
 		return fmt.Errorf("result transfer marker %q remains; reconcile it before recording an external result", runResultTransferredMarkerName)
 	}
 	_, resultFile, resultEligible, err := openEmptyOrdinaryReservationInfo(runDir, manifest)
@@ -623,15 +627,18 @@ func reconcileEmptyOrdinaryReservationChecked(runDir *anchoredDir, manifest RunM
 	if resultFile != nil {
 		defer resultFile.Close()
 	}
-	markerInfo, markerFile, markerEligible, err := openCommittedEmptyOrdinaryTransferMarker(runDir, manifest)
+	markerState, err := openEmptyOrdinaryTransferMarkerState(runDir, manifest)
 	if err != nil {
 		return err
 	}
-	if markerFile != nil {
-		defer markerFile.Close()
+	if markerState.file != nil {
+		defer markerState.file.Close()
 	}
-	if !eligible && !markerEligible {
+	if !eligible && !markerState.eligible {
 		return nil
+	}
+	if eligible && markerState.present && !markerState.eligible {
+		return fmt.Errorf("run result reservation is empty but the transfer completion marker does not match an empty committed transfer; refusing cleanup")
 	}
 	if beforeDestructive != nil {
 		if err := beforeDestructive(); err != nil {
@@ -655,7 +662,7 @@ func reconcileEmptyOrdinaryReservationChecked(runDir *anchoredDir, manifest RunM
 			return fmt.Errorf("verify empty result reservation cleanup: %w", openErr)
 		}
 	}
-	if markerEligible {
+	if markerState.eligible {
 		exists, _, stateErr := runDir.resultEntryState("result.md")
 		if stateErr != nil {
 			return fmt.Errorf("inspect run result before empty transfer marker cleanup: %w", stateErr)
@@ -668,7 +675,7 @@ func reconcileEmptyOrdinaryReservationChecked(runDir *anchoredDir, manifest RunM
 				return fmt.Errorf("verify run manifest before empty transfer marker cleanup: %w", err)
 			}
 		}
-		if err := runDir.removeIfMatchesChecked(runResultTransferredMarkerName, markerInfo, false); err != nil {
+		if err := runDir.removeIfMatchesChecked(runResultTransferredMarkerName, markerState.info, false); err != nil {
 			return fmt.Errorf("remove empty result transfer completion marker: %w", err)
 		}
 		if exists, _, stateErr := runDir.resultEntryState(runResultTransferredMarkerName); stateErr != nil {

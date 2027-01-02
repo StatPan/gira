@@ -1118,6 +1118,20 @@ func inspectRunResultInDir(manifest RunManifest, runDir *anchoredDir, requireSea
 			if seal != nil {
 				return false, false, "", "", 0, fmt.Errorf("sealed run result is missing")
 			}
+			markerIdentity, markerDigest, markerInfo, markerErr := readResultTransferCompleteMarkerInfo(runDir)
+			if markerErr != nil {
+				return false, false, "", "", 0, fmt.Errorf("inspect missing run result transfer completion marker: %w", markerErr)
+			}
+			if markerInfo != nil {
+				if err := validateCommittedResultTransferCompleteMarker(markerIdentity, markerDigest); err != nil {
+					return false, false, "", "", 0, fmt.Errorf("inspect missing run result transfer completion marker: %w", err)
+				}
+				if manifest.ResultSealRequired || manifest.ResultIdentity == "" ||
+					markerIdentity != manifest.ResultIdentity ||
+					!strings.EqualFold(markerDigest, sha256HexBytes(nil)) {
+					return false, false, "", "", 0, fmt.Errorf("run result is missing for committed transfer completion marker")
+				}
+			}
 			return false, false, "", "", 0, nil
 		}
 		return false, false, "", "", 0, err
@@ -1195,15 +1209,18 @@ func inspectRunResultInDir(manifest RunManifest, runDir *anchoredDir, requireSea
 	if err := verifyRunResultSeal(seal, identity, info.Size(), digest); err != nil {
 		return false, false, "", "", 0, err
 	}
-	markerIdentity, markerDigest, _, markerErr := readResultTransferCompleteMarkerInfo(runDir)
+	markerIdentity, markerDigest, markerInfo, markerErr := readResultTransferCompleteMarkerInfo(runDir)
 	if markerErr != nil {
 		return false, false, "", "", 0, fmt.Errorf("read result transfer completion marker: %w", markerErr)
 	}
-	if markerIdentity != "" || markerDigest != "" {
-		if markerIdentity != "" && markerIdentity != identity {
+	if markerInfo != nil {
+		if err := validateCommittedResultTransferCompleteMarker(markerIdentity, markerDigest); err != nil {
+			return false, false, "", "", 0, fmt.Errorf("read result transfer completion marker: %w", err)
+		}
+		if markerIdentity != identity {
 			return false, false, "", "", 0, fmt.Errorf("run result identity does not match transfer completion marker")
 		}
-		if markerDigest != "" && !strings.EqualFold(markerDigest, digest) {
+		if !strings.EqualFold(markerDigest, digest) {
 			return false, false, "", "", 0, fmt.Errorf("run result content does not match transfer completion marker")
 		}
 	}

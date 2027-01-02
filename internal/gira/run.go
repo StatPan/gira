@@ -1,6 +1,7 @@
 package gira
 
 import (
+	"bytes"
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
@@ -636,16 +637,31 @@ func refreshAndPersistSelectedRunManifest(manifest RunManifest, now time.Time) (
 		current.ResultPath = manifest.ResultPath
 		current.runDir = manifest.runDir
 		current.runDirInfo = manifest.runDirInfo
-		updated, changed, err := RefreshRunManifest(current, now)
+		updated, changed, snapshot, err := refreshRunManifestObserved(current, now, func(m RunManifest, requireSeal, finalized bool) (bool, bool, string, string, int, error) {
+			return inspectRunResultInDir(m, runDir, requireSeal, finalized)
+		})
 		if err != nil {
 			return err
 		}
+		verifyManifestBeforeWrite := func() error {
+			if err := verifySelectedRunPath(manifest); err != nil {
+				return fmt.Errorf("verify selected run directory before write: %w", err)
+			}
+			latest, _, err := readManifestDataFromAnchoredDir(runDir)
+			if err != nil {
+				return fmt.Errorf("reread selected run manifest before write: %w", err)
+			}
+			if !bytes.Equal(latest, data) {
+				return fmt.Errorf("selected run manifest changed during status refresh")
+			}
+			return nil
+		}
 		if strings.EqualFold(strings.TrimSpace(updated.Status), "exited") {
-			if err := reconcileIncompleteResultTransferLocked(runDir, updated); err != nil {
+			if err := reconcileIncompleteResultTransferLockedChecked(runDir, updated, verifyManifestBeforeWrite); err != nil {
 				return err
 			}
 			if !updated.ResultSealRequired {
-				if err := reconcileEmptyOrdinaryReservation(runDir, updated); err != nil {
+				if err := reconcileEmptyOrdinaryReservationChecked(runDir, updated, verifyManifestBeforeWrite); err != nil {
 					return err
 				}
 			}
@@ -659,7 +675,21 @@ func refreshAndPersistSelectedRunManifest(manifest RunManifest, now time.Time) (
 			return fmt.Errorf("encode run manifest: %w", err)
 		}
 		encoded = append(encoded, '\n')
-		if err := runDir.writeFileAtomic("manifest.json", encoded); err != nil {
+		terminal := !strings.EqualFold(strings.TrimSpace(refreshed.Status), "running")
+		if err := runDir.writeFileAtomicChecked("manifest.json", encoded, func() error {
+			if err := verifyManifestBeforeWrite(); err != nil {
+				return err
+			}
+			if terminal {
+				if err := verifyTerminalResultForPublish(runDir, refreshed, snapshot); err != nil {
+					return err
+				}
+				if err := verifyManifestBeforeWrite(); err != nil {
+					return err
+				}
+			}
+			return nil
+		}); err != nil {
 			return fmt.Errorf("write run manifest: %w", err)
 		}
 		return nil

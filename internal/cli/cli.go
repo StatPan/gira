@@ -5332,9 +5332,9 @@ func startRunProcessImpl(manifest gira.RunManifest, publish runProcessPublisher,
 	}
 	launch.CloseParent()
 	if err := launch.WaitStarted(); err != nil {
-		abortErr := launch.Abort()
 		killRunProcessTree(cmd)
 		_ = cmd.Wait()
+		abortErr := launch.Abort()
 		if abortErr != nil {
 			return 0, fmt.Errorf("%v; release verified result: %w", err, abortErr)
 		}

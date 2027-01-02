@@ -1024,13 +1024,17 @@ func cleanupVerifiedResultDescriptors(resultFile, dirFile *os.File, exitCode int
 		if statErr != nil {
 			cleanupErr = fmt.Errorf("inspect supervisor result descriptor: %w", statErr)
 		} else if info.Size() == 0 {
-			dir := &anchoredDir{file: dirFile}
-			cleanupErr = dir.removeIfMatches("result.md", info)
-			if cleanupErr == nil {
-				cleanupErr = clearResultTransferMarker(dirFile)
+			if expectedDigest == "" || !strings.EqualFold(expectedDigest, sha256HexBytes(nil)) {
+				cleanupErr = fmt.Errorf("verified run result was truncated to zero bytes after transfer")
+			} else {
+				dir := &anchoredDir{file: dirFile}
+				cleanupErr = dir.removeIfMatches("result.md", info)
+				if cleanupErr == nil {
+					cleanupErr = clearResultTransferMarker(dirFile)
+				}
+				_ = dir.close()
+				dirFile = nil
 			}
-			_ = dir.close()
-			dirFile = nil
 		} else {
 			dir := &anchoredDir{file: dirFile}
 			cleanupErr = writeVerifiedResultSeal(dir, resultFile, info, exitCode, expectedDigest)

@@ -691,6 +691,111 @@ func TestSupervisorFinalizationRejectsChangedDestinationDigest(t *testing.T) {
 	}
 }
 
+func TestVerifiedFinalizationRejectsTruncatedTransfer(t *testing.T) {
+	t.Run("nonempty truncated to zero", func(t *testing.T) {
+		supervisorAlias, outPath := openSupervisorAliasForTest(t)
+		if err := os.WriteFile(outPath, []byte("original-verdict\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		runPath := physicalTempDir(t)
+		runDir, err := openVerifiedExistingDirPath(runPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer runDir.close()
+		resultFile, err := runDir.createExclusive("result.md")
+		if err != nil {
+			t.Fatal(err)
+		}
+		digest, err := supervisorAlias.copyToResult(resultFile)
+		if err != nil {
+			_ = resultFile.Close()
+			t.Fatalf("copyToResult: %v", err)
+		}
+		dirClone, err := runDir.cloneHandle()
+		if err != nil {
+			_ = resultFile.Close()
+			t.Fatal(err)
+		}
+		if err := markResultTransferPending(dirClone); err != nil {
+			_ = resultFile.Close()
+			_ = dirClone.Close()
+			t.Fatal(err)
+		}
+		if err := resultFile.Truncate(0); err != nil {
+			_ = resultFile.Close()
+			_ = dirClone.Close()
+			t.Fatal(err)
+		}
+		cleanupErr := cleanupVerifiedResultDescriptors(resultFile, dirClone, 0, digest)
+		if cleanupErr == nil || !strings.Contains(cleanupErr.Error(), "truncated") {
+			t.Fatalf("verified finalization of truncated transfer = %v, want truncation refusal", cleanupErr)
+		}
+		if seal, sealErr := readRunResultSeal(runDir); sealErr != nil {
+			t.Fatalf("read result seal: %v", sealErr)
+		} else if seal != nil {
+			t.Fatalf("truncated transfer was sealed: %+v", seal)
+		}
+		if complete, markerErr := readResultTransferCompleteMarker(runDir); markerErr != nil {
+			t.Fatalf("read transfer completion marker: %v", markerErr)
+		} else if complete != "" {
+			t.Fatal("truncated transfer was committed with a completion marker")
+		}
+		if pending, pendingErr := runResultTransferPending(runDir); pendingErr != nil {
+			t.Fatalf("read pending transfer marker: %v", pendingErr)
+		} else if !pending {
+			t.Fatal("truncated transfer cleared its pending recovery marker")
+		}
+	})
+
+	t.Run("genuine empty output", func(t *testing.T) {
+		supervisorAlias, outPath := openSupervisorAliasForTest(t)
+		if err := os.WriteFile(outPath, nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		runPath := physicalTempDir(t)
+		runDir, err := openVerifiedExistingDirPath(runPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer runDir.close()
+		resultFile, err := runDir.createExclusive("result.md")
+		if err != nil {
+			t.Fatal(err)
+		}
+		digest, err := supervisorAlias.copyToResult(resultFile)
+		if err != nil {
+			_ = resultFile.Close()
+			t.Fatalf("copyToResult: %v", err)
+		}
+		if digest != sha256HexBytes(nil) {
+			_ = resultFile.Close()
+			t.Fatalf("empty output digest = %s, want %s", digest, sha256HexBytes(nil))
+		}
+		dirClone, err := runDir.cloneHandle()
+		if err != nil {
+			_ = resultFile.Close()
+			t.Fatal(err)
+		}
+		if err := markResultTransferPending(dirClone); err != nil {
+			_ = resultFile.Close()
+			_ = dirClone.Close()
+			t.Fatal(err)
+		}
+		if cleanupErr := cleanupVerifiedResultDescriptors(resultFile, dirClone, 0, digest); cleanupErr != nil {
+			t.Fatalf("verified finalization of genuine empty output: %v", cleanupErr)
+		}
+		if _, statErr := os.Stat(filepath.Join(runPath, "result.md")); !os.IsNotExist(statErr) {
+			t.Fatalf("genuine empty output reservation still exists: %v", statErr)
+		}
+		if pending, pendingErr := runResultTransferPending(runDir); pendingErr != nil {
+			t.Fatalf("read pending transfer marker: %v", pendingErr)
+		} else if pending {
+			t.Fatal("genuine empty output left pending transfer marker")
+		}
+	})
+}
+
 func TestPrepareRunExecutorRejectsAtomicRenameOutputAndCleansPrivateDir(t *testing.T) {
 	if !VerifiedExecutorSupported() {
 		t.Skip("verified executor requires /proc fd path support")

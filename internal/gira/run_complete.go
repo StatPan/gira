@@ -218,6 +218,7 @@ func BuildRunCompleteReport(input RunCompleteInput) (RunCompleteReport, error) {
 	}
 	manifest = refreshed
 	var statusBefore string
+completionState:
 	for attempt := 0; ; attempt++ {
 		statusBefore = strings.ToLower(strings.TrimSpace(manifest.Status))
 		switch statusBefore {
@@ -228,6 +229,11 @@ func BuildRunCompleteReport(input RunCompleteInput) (RunCompleteReport, error) {
 		case "running":
 			if runManifestProcessAlive(manifest) {
 				return RunCompleteReport{}, fmt.Errorf("run %q is still running (pid %d); wait for it to exit before completing it", runID, manifest.PID)
+			}
+			if manifest.PID <= 0 && manifest.SupervisorPID <= 0 {
+				// An ordinary manifest without a recorded process binding has no
+				// executor to wait for; both process bindings were checked above.
+				break completionState
 			}
 			if attempt > 0 {
 				return RunCompleteReport{}, fmt.Errorf("run %q is still running (pid %d); wait for it to exit before completing it", runID, manifest.PID)
@@ -309,6 +315,13 @@ func BuildRunCompleteReport(input RunCompleteInput) (RunCompleteReport, error) {
 		}
 	}
 	digest := sha256.Sum256(input.Result)
+	resultDigest := hex.EncodeToString(digest[:])
+	if interruptedTransfer {
+		// Do not project the identity of the partial reservation that apply
+		// removes; report the digest proposed for the replacement result.
+		manifest.ResultIdentity = ""
+		manifest.ResultSHA256 = resultDigest
+	}
 	manifest.ResultPath = resultPath
 	notReviewed, err := reviewerRunRecordedWithoutToolsInDir(manifest, runDirHandle)
 	if err != nil {
@@ -329,7 +342,7 @@ func BuildRunCompleteReport(input RunCompleteInput) (RunCompleteReport, error) {
 		StatusAfter:   manifest.Status,
 		ResultPath:    resultPath,
 		ResultBytes:   len(input.Result),
-		ResultSHA256:  hex.EncodeToString(digest[:]),
+		ResultSHA256:  resultDigest,
 		Manifest:      manifest,
 		NextStep:      fmt.Sprintf("gira run status --id %s", runID),
 	}

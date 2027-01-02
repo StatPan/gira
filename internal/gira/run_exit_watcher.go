@@ -517,12 +517,21 @@ func ordinaryEmptyReservationEligible(runDir *anchoredDir, manifest RunManifest)
 }
 
 func reconcileEmptyOrdinaryReservation(runDir *anchoredDir, manifest RunManifest) error {
+	return reconcileEmptyOrdinaryReservationChecked(runDir, manifest, nil)
+}
+
+func reconcileEmptyOrdinaryReservationChecked(runDir *anchoredDir, manifest RunManifest, beforeDestructive func() error) error {
 	info, eligible, err := emptyOrdinaryReservationInfo(runDir, manifest)
 	if err != nil {
 		return err
 	}
 	if !eligible {
 		return nil
+	}
+	if beforeDestructive != nil {
+		if err := beforeDestructive(); err != nil {
+			return fmt.Errorf("verify run manifest before empty reservation cleanup: %w", err)
+		}
 	}
 	if err := runDir.removeIfMatches("result.md", info); err != nil {
 		return fmt.Errorf("remove empty result reservation: %w", err)
@@ -592,12 +601,21 @@ func inspectIncompleteResultTransferLocked(runDir *anchoredDir, manifest RunMani
 // marker but before the full result and its markers were committed. Callers
 // hold the run-directory transition lock.
 func reconcileIncompleteResultTransferLocked(runDir *anchoredDir, manifest RunManifest) error {
+	return reconcileIncompleteResultTransferLockedChecked(runDir, manifest, nil)
+}
+
+func reconcileIncompleteResultTransferLockedChecked(runDir *anchoredDir, manifest RunManifest, beforeDestructive func() error) error {
 	pending, err := inspectIncompleteResultTransferLocked(runDir, manifest)
 	if err != nil {
 		return err
 	}
 	if !pending {
 		return nil
+	}
+	if beforeDestructive != nil {
+		if err := beforeDestructive(); err != nil {
+			return fmt.Errorf("verify run manifest before interrupted transfer cleanup: %w", err)
+		}
 	}
 	resultFile, openErr := runDir.openRead("result.md")
 	if openErr == nil {
@@ -612,6 +630,11 @@ func reconcileIncompleteResultTransferLocked(runDir *anchoredDir, manifest RunMa
 		}
 		if manifest.ResultIdentity == "" || identity != manifest.ResultIdentity {
 			return fmt.Errorf("run result identity changed before interrupted transfer cleanup")
+		}
+		if beforeDestructive != nil {
+			if err := beforeDestructive(); err != nil {
+				return fmt.Errorf("verify run manifest before interrupted result removal: %w", err)
+			}
 		}
 		if err := runDir.removeIfMatchesChecked("result.md", info, false); err != nil {
 			return fmt.Errorf("remove interrupted result: %w", err)
@@ -644,6 +667,11 @@ func reconcileIncompleteResultTransferLocked(runDir *anchoredDir, manifest RunMa
 		if closeSealErr != nil {
 			return fmt.Errorf("close seal for interrupted result cleanup: %w", closeSealErr)
 		}
+		if beforeDestructive != nil {
+			if err := beforeDestructive(); err != nil {
+				return fmt.Errorf("verify run manifest before interrupted seal removal: %w", err)
+			}
+		}
 		if err := runDir.removeIfMatchesChecked(runResultSealName, sealInfo, false); err != nil {
 			return fmt.Errorf("remove seal for interrupted result: %w", err)
 		}
@@ -651,6 +679,11 @@ func reconcileIncompleteResultTransferLocked(runDir *anchoredDir, manifest RunMa
 			return fmt.Errorf("verify interrupted seal cleanup: %w", stateErr)
 		} else if exists {
 			return fmt.Errorf("interrupted result seal remained after cleanup")
+		}
+	}
+	if beforeDestructive != nil {
+		if err := beforeDestructive(); err != nil {
+			return fmt.Errorf("verify run manifest before interrupted transfer marker cleanup: %w", err)
 		}
 	}
 	if err := clearRunResultTransferMarkers(runDir); err != nil {
@@ -754,12 +787,12 @@ func refreshExitedRunAtManifestPath(manifestPath, dirIdentity, runID, repo strin
 			updated.runDir = nil
 			return RunManifest{}, false, fmt.Errorf("verify run manifest before reconciliation: %w", err)
 		}
-		if err := reconcileIncompleteResultTransferLocked(runDir, updated); err != nil {
+		if err := reconcileIncompleteResultTransferLockedChecked(runDir, updated, verifyManifestBeforeWrite); err != nil {
 			updated.runDir = nil
 			return RunManifest{}, false, err
 		}
 		if !updated.ResultSealRequired {
-			if err := reconcileEmptyOrdinaryReservation(runDir, updated); err != nil {
+			if err := reconcileEmptyOrdinaryReservationChecked(runDir, updated, verifyManifestBeforeWrite); err != nil {
 				updated.runDir = nil
 				return RunManifest{}, false, err
 			}

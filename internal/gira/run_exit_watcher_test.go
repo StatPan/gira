@@ -1986,6 +1986,10 @@ func TestRunCompleteDryRunPreservesInterruptedResultTransfer(t *testing.T) {
 	if !preview.DryRun || preview.Applied {
 		t.Fatalf("dry-run completion report = %+v", preview)
 	}
+	wantDigest := sha256HexBytes([]byte("external result\n"))
+	if preview.Manifest.ResultIdentity != "" || preview.Manifest.ResultSHA256 != wantDigest || preview.ResultSHA256 != wantDigest {
+		t.Fatalf("dry-run projected manifest = %+v digest=%q, want cleared identity and proposed digest %s", preview.Manifest, preview.ResultSHA256, wantDigest)
+	}
 	result, err := os.ReadFile(manifest.ResultPath)
 	if err != nil {
 		t.Fatalf("dry-run removed partial reservation: %v", err)
@@ -2385,5 +2389,219 @@ func TestRunExitWatcherCommandRejectsMissingInputs(t *testing.T) {
 		"--poll-interval", "1ms",
 	}); code != 1 {
 		t.Fatalf("RunExitWatcher missing run = %d, want 1", code)
+	}
+}
+
+func TestRunCompleteAllowsOrdinaryRunningManifestWithoutRecordedProcess(t *testing.T) {
+	stateRoot := t.TempDir()
+	start, err := BuildRunStartReport(RunStartInput{
+		Repo:      RepoRef{Owner: "StatPan", Name: "gira"},
+		Ticket:    1082,
+		RunID:     "complete-running-without-process",
+		StateRoot: stateRoot,
+		WorkDir:   t.TempDir(),
+		Apply:     true,
+		Exec:      true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	manifest := start.Manifest
+	if manifest.Status != "running" || manifest.PID != 0 || manifest.SupervisorPID != 0 {
+		t.Fatalf("fixture manifest = %+v, want running without process bindings", manifest)
+	}
+	result := []byte("external result for processless manifest\n")
+	preview, err := BuildRunCompleteReport(RunCompleteInput{
+		Repo:      RepoRef{Owner: "StatPan", Name: "gira"},
+		Ticket:    1082,
+		RunID:     manifest.RunID,
+		StateRoot: stateRoot,
+		Result:    result,
+		DryRun:    true,
+	})
+	if err != nil {
+		t.Fatalf("dry-run completion of running manifest without PID failed: %v", err)
+	}
+	if !preview.DryRun || preview.StatusBefore != "running" || preview.StatusAfter != "completed" {
+		t.Fatalf("dry-run completion preview = %+v", preview)
+	}
+	completed, err := BuildRunCompleteReport(RunCompleteInput{
+		Repo:      RepoRef{Owner: "StatPan", Name: "gira"},
+		Ticket:    1082,
+		RunID:     manifest.RunID,
+		StateRoot: stateRoot,
+		Result:    result,
+		Apply:     true,
+	})
+	if err != nil {
+		t.Fatalf("completion of running manifest without PID failed: %v", err)
+	}
+	if completed.StatusAfter != "completed" {
+		t.Fatalf("completion status = %q, want completed", completed.StatusAfter)
+	}
+	stored, err := os.ReadFile(manifest.ResultPath)
+	if err != nil || !bytes.Equal(stored, result) {
+		t.Fatalf("stored result = %q err=%v", stored, err)
+	}
+	status, err := BuildRunStatusReport(RunSelectInput{
+		Repo:      RepoRef{Owner: "StatPan", Name: "gira"},
+		Ticket:    1082,
+		RunID:     manifest.RunID,
+		StateRoot: stateRoot,
+	})
+	if err != nil {
+		t.Fatalf("refresh after processless completion failed: %v", err)
+	}
+	if status.Manifest == nil || status.Manifest.Status != "completed" {
+		t.Fatalf("refreshed manifest = %+v, want completed", status.Manifest)
+	}
+}
+
+func TestRunExitWatcherRejectsManifestRebindDuringTransferLivenessProbe(t *testing.T) {
+	stateRoot := t.TempDir()
+	start, err := BuildRunStartReport(RunStartInput{
+		Repo:      RepoRef{Owner: "StatPan", Name: "gira"},
+		Ticket:    1082,
+		RunID:     "watch-rebind-during-liveness-probe",
+		StateRoot: stateRoot,
+		WorkDir:   t.TempDir(),
+		Apply:     true,
+		Exec:      true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	manifest := start.Manifest
+	manifest.PID = 999999
+	manifest.PIDIdentity = "test-identity"
+	partial := []byte("partial result\n")
+	writeRunTestFile(t, manifest.ResultPath, string(partial))
+	resultFile, err := os.Open(manifest.ResultPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resultInfo, err := resultFile.Stat()
+	if err != nil {
+		_ = resultFile.Close()
+		t.Fatal(err)
+	}
+	manifest.ResultIdentity = fileSystemIdentity(resultFile, resultInfo)
+	_ = resultFile.Close()
+	runDirPath := filepath.Dir(manifest.ManifestPath)
+	writeRunTestFile(t, filepath.Join(runDirPath, runResultTransferMarkerName), "")
+	encoded, err := json.MarshalIndent(manifest, "", "  ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(manifest.ManifestPath, append(encoded, '\n'), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	rebound := manifest
+	rebound.PID = 555555
+	rebound.PIDIdentity = "rebound-live-process"
+	reboundEncoded, err := json.MarshalIndent(rebound, "", "  ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	reboundEncoded = append(reboundEncoded, '\n')
+	previous := runProcessRunning
+	t.Cleanup(func() { runProcessRunning = previous })
+	calls := 0
+	var rebindErr error
+	runProcessRunning = func(pid int, identity string) bool {
+		calls++
+		if calls == 2 {
+			rebindErr = os.WriteFile(manifest.ManifestPath, reboundEncoded, 0o600)
+		}
+		return false
+	}
+	input := exitWatchInput(t, manifest, manifest.PID, manifest.PIDIdentity, 10*time.Millisecond)
+	err = waitForRunExit(input)
+	if rebindErr != nil {
+		t.Fatalf("rebind manifest during liveness probe: %v", rebindErr)
+	}
+	if calls < 2 {
+		t.Fatalf("liveness probe calls = %d, want at least 2", calls)
+	}
+	if err == nil || !strings.Contains(err.Error(), "before interrupted transfer cleanup") {
+		t.Fatalf("waitForRunExit liveness rebinding error = %v, want transfer cleanup verification refusal", err)
+	}
+	data, err := os.ReadFile(manifest.ResultPath)
+	if err != nil {
+		t.Fatalf("rebound watcher removed partial reservation: %v", err)
+	}
+	if !bytes.Equal(data, partial) {
+		t.Fatalf("rebound watcher changed partial reservation to %q", data)
+	}
+	if _, err := os.Stat(filepath.Join(runDirPath, runResultTransferMarkerName)); err != nil {
+		t.Fatalf("rebound watcher removed pending transfer marker: %v", err)
+	}
+	if manifestData, err := os.ReadFile(manifest.ManifestPath); err != nil {
+		t.Fatal(err)
+	} else if !bytes.Equal(manifestData, reboundEncoded) {
+		t.Fatalf("rebound watcher changed the replacement manifest: got %s want %s", manifestData, reboundEncoded)
+	}
+}
+
+func TestManualRefreshRejectsResultCreatedAfterInspection(t *testing.T) {
+	stateRoot := t.TempDir()
+	start, err := BuildRunStartReport(RunStartInput{
+		Repo:      RepoRef{Owner: "StatPan", Name: "gira"},
+		Ticket:    1082,
+		RunID:     "manual-refresh-result-race",
+		StateRoot: stateRoot,
+		WorkDir:   t.TempDir(),
+		Apply:     true,
+		Exec:      true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	manifest := start.Manifest
+	manifest.PID = 999999
+	manifest.PIDIdentity = "test-identity"
+	encoded, err := json.MarshalIndent(manifest, "", "  ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	encoded = append(encoded, '\n')
+	if err := os.WriteFile(manifest.ManifestPath, encoded, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	lateResult := []byte("late external result\n")
+	oldRunning := runProcessRunning
+	oldInspect := afterRunResultInspect
+	t.Cleanup(func() {
+		runProcessRunning = oldRunning
+		afterRunResultInspect = oldInspect
+	})
+	runProcessRunning = func(int, string) bool { return false }
+	var writeErr error
+	afterRunResultInspect = func() {
+		afterRunResultInspect = func() {}
+		writeErr = os.WriteFile(manifest.ResultPath, lateResult, 0o600)
+	}
+	status, err := BuildRunStatusReport(RunSelectInput{
+		Repo:      RepoRef{Owner: "StatPan", Name: "gira"},
+		Ticket:    1082,
+		RunID:     manifest.RunID,
+		StateRoot: stateRoot,
+	})
+	if writeErr != nil {
+		t.Fatalf("create late result after inspection: %v", writeErr)
+	}
+	if err == nil || !strings.Contains(err.Error(), "before manifest write") {
+		t.Fatalf("manual refresh result race error = %v status=%+v, want pre-write validation refusal", err, status)
+	}
+	persistedData, readErr := os.ReadFile(manifest.ManifestPath)
+	if readErr != nil {
+		t.Fatal(readErr)
+	}
+	if !bytes.Equal(persistedData, encoded) {
+		t.Fatalf("manual refresh published a stale terminal manifest: got %s want %s", persistedData, encoded)
+	}
+	stored, readErr := os.ReadFile(manifest.ResultPath)
+	if readErr != nil || !bytes.Equal(stored, lateResult) {
+		t.Fatalf("late result = %q err=%v", stored, readErr)
 	}
 }

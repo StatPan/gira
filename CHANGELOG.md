@@ -227,7 +227,11 @@ Fixed:
   initial copy and reread to the expected size plus one byte, checks copied
   byte count and rehashes the source after transfer to reject truncation or
   background changes, syncs the reserved result, and requires the destination
-  digest to match the validated source before sealing or committing. The
+  digest to match the validated source before sealing or committing; an empty
+  destination after transfer is accepted only when the validated source digest
+  is the empty digest, so post-copy truncation is reported rather than treated
+  as a successful empty result, and a launch acknowledgement failure stops and
+  waits for the supervisor process tree before aborting the reservation. The
   private output parent is opened with the platform's search-only directory
   handle flags where available. It marks pending
   transfer in the run directory, treats pending-marker removal as the commit
@@ -241,7 +245,14 @@ Fixed:
   process liveness changes between probes so an interrupted reservation is
   recovered before accepting a result, dry-run previews eligibility without
   removing pending-transfer artifacts, and verified-storage runs reject
-  external completion before any reconciliation.
+  external completion before any reconciliation; ordinary running manifests
+  with no recorded process binding remain eligible for external completion
+  after both liveness bindings are checked, and dry-run previews clear an
+  obsolete interrupted-transfer identity while projecting the proposed digest.
+  Manual locked status refresh retains its observation snapshot, validates
+  manifest bytes and the selected run path before every destructive
+  reconciliation step, and revalidates terminal result evidence before
+  publishing so a late result cannot be hidden behind a stale exited manifest.
   The manifest persists the supervisor PID
   and identity so every refresh path keeps the run live while either executor
   or supervisor probe reports live, including a recorded supervisor PID without
@@ -276,8 +287,10 @@ Fixed:
   longer match the reserved identity, checks the directory entry still
   identifies the inspected inode after reading, rechecks the supervisor seal
   after the result read, revalidates manifest bytes and the bound run directory
-  before destructive terminal reconciliation as well as before and after
-  terminal result revalidation, and revalidates terminal result presence,
+  before destructive terminal reconciliation, repeats that validation after
+  the transfer liveness probe immediately before each destructive cleanup
+  step, as well as before and after terminal result revalidation, and
+  revalidates terminal result presence,
   identity, exit state, and digest against the initial inspection evidence
   before publishing; treats indeterminate
   process probes as still running instead of finalizing a live executor (with

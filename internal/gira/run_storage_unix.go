@@ -82,7 +82,7 @@ func prepareExecutorOutputAlias(dir *anchoredDir) (*executorOutputAlias, error) 
 	if err != nil {
 		return nil, err
 	}
-	parentFD, err := unix.Openat(runFD, "..", unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+	parentFD, err := unix.Openat(runFD, "..", dirHandleFlags(), 0)
 	if err != nil {
 		return nil, fmt.Errorf("open executor output parent directory: %w", err)
 	}
@@ -352,68 +352,68 @@ func openSupervisorResultAlias(parentFile *os.File, dirName, expectedDirIdentity
 	}, nil
 }
 
-func (a *supervisorResultAlias) copyToResult(resultFile *os.File) error {
+func (a *supervisorResultAlias) copyToResult(resultFile *os.File) (string, error) {
 	if a == nil || resultFile == nil {
-		return fmt.Errorf("executor output alias or result descriptor is unavailable")
+		return "", fmt.Errorf("executor output alias or result descriptor is unavailable")
 	}
 	if a.dirFile == nil || a.entry == nil {
-		return fmt.Errorf("executor output directory or source descriptor is unavailable")
+		return "", fmt.Errorf("executor output directory or source descriptor is unavailable")
 	}
 	entryFD, err := unix.Openat(int(a.dirFile.Fd()), "result.md", unix.O_RDONLY|unix.O_NONBLOCK|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
 	if err != nil {
-		return fmt.Errorf("open executor output for transfer: %w", err)
+		return "", fmt.Errorf("open executor output for transfer: %w", err)
 	}
 	entry := os.NewFile(uintptr(entryFD), a.filePath)
 	if entry == nil {
 		_ = unix.Close(entryFD)
-		return fmt.Errorf("wrap executor output descriptor for transfer")
+		return "", fmt.Errorf("wrap executor output descriptor for transfer")
 	}
 	defer entry.Close()
 	info, err := entry.Stat()
 	if err != nil {
-		return fmt.Errorf("inspect executor output before transfer: %w", err)
+		return "", fmt.Errorf("inspect executor output before transfer: %w", err)
 	}
 	if !info.Mode().IsRegular() || !os.SameFile(a.info, info) {
-		return fmt.Errorf("executor output changed before transfer")
+		return "", fmt.Errorf("executor output changed before transfer")
 	}
 	var stat unix.Stat_t
 	if err := unix.Fstat(entryFD, &stat); err != nil {
-		return fmt.Errorf("inspect executor output links: %w", err)
+		return "", fmt.Errorf("inspect executor output links: %w", err)
 	}
 	if stat.Nlink != 1 {
-		return fmt.Errorf("executor output has multiple hard links")
+		return "", fmt.Errorf("executor output has multiple hard links")
 	}
 	expectedSize := info.Size()
 	if err := resultFile.Truncate(0); err != nil {
-		return fmt.Errorf("truncate reserved run result: %w", err)
+		return "", fmt.Errorf("truncate reserved run result: %w", err)
 	}
 	if _, err := resultFile.Seek(0, io.SeekStart); err != nil {
-		return fmt.Errorf("seek reserved run result: %w", err)
+		return "", fmt.Errorf("seek reserved run result: %w", err)
 	}
 	h := sha256.New()
-	written, copyErr := io.Copy(io.MultiWriter(resultFile, h), entry)
+	written, copyErr := io.Copy(io.MultiWriter(resultFile, h), io.LimitReader(entry, expectedSize+1))
 	if copyErr != nil {
-		return fmt.Errorf("copy executor output to reserved run result: %w", copyErr)
+		return "", fmt.Errorf("copy executor output to reserved run result: %w", copyErr)
 	}
 	if written != expectedSize {
-		return fmt.Errorf("executor output changed during transfer: copied %d of %d bytes", written, expectedSize)
+		return "", fmt.Errorf("executor output changed during transfer: copied %d of %d bytes", written, expectedSize)
 	}
 	resultInfo, err := resultFile.Stat()
 	if err != nil {
-		return fmt.Errorf("inspect reserved run result after transfer: %w", err)
+		return "", fmt.Errorf("inspect reserved run result after transfer: %w", err)
 	}
 	if resultInfo.Size() != expectedSize {
-		return fmt.Errorf("reserved run result size %d does not match transferred %d bytes", resultInfo.Size(), expectedSize)
+		return "", fmt.Errorf("reserved run result size %d does not match transferred %d bytes", resultInfo.Size(), expectedSize)
 	}
 	beforeResultSourceRecheck()
 	recheckFD, err := unix.Openat(int(a.dirFile.Fd()), "result.md", unix.O_RDONLY|unix.O_NONBLOCK|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
 	if err != nil {
-		return fmt.Errorf("reopen executor output after transfer: %w", err)
+		return "", fmt.Errorf("reopen executor output after transfer: %w", err)
 	}
 	recheck := os.NewFile(uintptr(recheckFD), a.filePath)
 	if recheck == nil {
 		_ = unix.Close(recheckFD)
-		return fmt.Errorf("wrap executor output descriptor after transfer")
+		return "", fmt.Errorf("wrap executor output descriptor after transfer")
 	}
 	recheckInfo, recheckStatErr := recheck.Stat()
 	var recheckStat unix.Stat_t
@@ -421,36 +421,83 @@ func (a *supervisorResultAlias) copyToResult(resultFile *os.File) error {
 	if recheckStatErr != nil || recheckFstatErr != nil {
 		_ = recheck.Close()
 		if recheckStatErr != nil {
-			return fmt.Errorf("inspect executor output after transfer: %w", recheckStatErr)
+			return "", fmt.Errorf("inspect executor output after transfer: %w", recheckStatErr)
 		}
-		return fmt.Errorf("inspect executor output links after transfer: %w", recheckFstatErr)
+		return "", fmt.Errorf("inspect executor output links after transfer: %w", recheckFstatErr)
 	}
 	if !recheckInfo.Mode().IsRegular() || !os.SameFile(a.info, recheckInfo) || recheckStat.Nlink != 1 {
 		_ = recheck.Close()
-		return fmt.Errorf("executor output entry changed during transfer")
+		return "", fmt.Errorf("executor output entry changed during transfer")
 	}
 	if recheckInfo.Size() != expectedSize {
 		_ = recheck.Close()
-		return fmt.Errorf("executor output changed during transfer")
+		return "", fmt.Errorf("executor output changed during transfer")
 	}
 	h2 := sha256.New()
 	recheckWritten, recheckCopyErr := io.Copy(h2, io.LimitReader(recheck, expectedSize+1))
 	recheckCloseErr := recheck.Close()
 	if recheckCopyErr != nil {
-		return fmt.Errorf("reread executor output after transfer: %w", recheckCopyErr)
+		return "", fmt.Errorf("reread executor output after transfer: %w", recheckCopyErr)
 	}
 	if recheckCloseErr != nil {
-		return fmt.Errorf("close executor output after transfer: %w", recheckCloseErr)
+		return "", fmt.Errorf("close executor output after transfer: %w", recheckCloseErr)
 	}
 	if recheckWritten != expectedSize || !bytes.Equal(h.Sum(nil), h2.Sum(nil)) {
-		return fmt.Errorf("executor output changed during transfer")
+		return "", fmt.Errorf("executor output changed during transfer")
 	}
 	if err := resultFile.Sync(); err != nil {
-		return fmt.Errorf("sync reserved run result after transfer: %w", err)
+		return "", fmt.Errorf("sync reserved run result after transfer: %w", err)
+	}
+	return hex.EncodeToString(h.Sum(nil)), nil
+}
+
+func verifyReservedResultDigest(resultFile, dirFile *os.File, expectedDigest string) error {
+	if resultFile == nil || dirFile == nil {
+		return fmt.Errorf("reserved result or run directory descriptor is unavailable")
+	}
+	expectedDigest = strings.TrimSpace(expectedDigest)
+	if expectedDigest == "" {
+		return fmt.Errorf("transferred result digest is unavailable")
+	}
+	resultInfo, err := resultFile.Stat()
+	if err != nil {
+		return fmt.Errorf("inspect reserved run result descriptor: %w", err)
+	}
+	dir := &anchoredDir{file: dirFile}
+	entry, err := dir.openRead("result.md")
+	if err != nil {
+		return fmt.Errorf("open reserved run result for digest verification: %w", err)
+	}
+	entryInfo, statErr := entry.Stat()
+	if statErr != nil {
+		_ = entry.Close()
+		return fmt.Errorf("inspect reserved run result for digest verification: %w", statErr)
+	}
+	if !os.SameFile(resultInfo, entryInfo) || entryInfo.Size() != resultInfo.Size() {
+		_ = entry.Close()
+		return fmt.Errorf("reserved run result path changed before digest verification")
+	}
+	h := sha256.New()
+	written, copyErr := io.Copy(h, io.LimitReader(entry, resultInfo.Size()+1))
+	closeErr := entry.Close()
+	if copyErr != nil {
+		return fmt.Errorf("hash reserved run result: %w", copyErr)
+	}
+	if closeErr != nil {
+		return fmt.Errorf("close reserved run result for digest verification: %w", closeErr)
+	}
+	if written != resultInfo.Size() || hex.EncodeToString(h.Sum(nil)) != expectedDigest {
+		return fmt.Errorf("reserved run result bytes do not match transferred executor output")
+	}
+	afterInfo, afterErr := resultFile.Stat()
+	if afterErr != nil {
+		return fmt.Errorf("recheck reserved run result descriptor: %w", afterErr)
+	}
+	if afterInfo.Size() != resultInfo.Size() {
+		return fmt.Errorf("reserved run result changed during digest verification")
 	}
 	return nil
 }
-
 func (a *supervisorResultAlias) cleanup() error {
 	if a == nil {
 		return nil
@@ -970,7 +1017,7 @@ func (d *anchoredDir) resultHasContent(name string) (bool, error) {
 	return info.Size() > 0, nil
 }
 
-func cleanupVerifiedResultDescriptors(resultFile, dirFile *os.File, exitCode int) error {
+func cleanupVerifiedResultDescriptors(resultFile, dirFile *os.File, exitCode int, expectedDigest string) error {
 	var cleanupErr error
 	if resultFile != nil && dirFile != nil {
 		info, statErr := resultFile.Stat()
@@ -986,7 +1033,7 @@ func cleanupVerifiedResultDescriptors(resultFile, dirFile *os.File, exitCode int
 			dirFile = nil
 		} else {
 			dir := &anchoredDir{file: dirFile}
-			cleanupErr = writeVerifiedResultSeal(dir, resultFile, info, exitCode)
+			cleanupErr = writeVerifiedResultSeal(dir, resultFile, info, exitCode, expectedDigest)
 			if cleanupErr == nil {
 				cleanupErr = writeResultTransferCompleteMarker(dirFile, fileSystemIdentity(resultFile, info))
 			}
@@ -1035,7 +1082,7 @@ func cleanupHeldResultDescriptor(resultFile, dirFile *os.File) error {
 	return cleanupErr
 }
 
-func writeVerifiedResultSeal(dir *anchoredDir, resultFile *os.File, resultInfo os.FileInfo, exitCode int) error {
+func writeVerifiedResultSeal(dir *anchoredDir, resultFile *os.File, resultInfo os.FileInfo, exitCode int, expectedDigest string) error {
 	entry, err := dir.openRead("result.md")
 	if err != nil {
 		return fmt.Errorf("open result for supervisor seal: %w", err)
@@ -1051,7 +1098,7 @@ func writeVerifiedResultSeal(dir *anchoredDir, resultFile *os.File, resultInfo o
 	}
 	identity := fileSystemIdentity(entry, entryInfo)
 	h := sha256.New()
-	written, copyErr := io.Copy(h, entry)
+	written, copyErr := io.Copy(h, io.LimitReader(entry, resultInfo.Size()+1))
 	closeErr := entry.Close()
 	if copyErr != nil {
 		return fmt.Errorf("hash result for supervisor seal: %w", copyErr)
@@ -1065,6 +1112,9 @@ func writeVerifiedResultSeal(dir *anchoredDir, resultFile *os.File, resultInfo o
 	}
 	if written != resultInfo.Size() || afterInfo.Size() != resultInfo.Size() {
 		return fmt.Errorf("result changed while supervisor seal was computed")
+	}
+	if expectedDigest == "" || !strings.EqualFold(hex.EncodeToString(h.Sum(nil)), expectedDigest) {
+		return fmt.Errorf("reserved run result bytes do not match transferred executor output")
 	}
 	if err := resultFile.Sync(); err != nil {
 		return fmt.Errorf("sync sealed result: %w", err)

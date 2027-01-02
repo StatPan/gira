@@ -73,8 +73,12 @@ func clearResultTransferCompleteMarker(*os.File) error {
 	return fmt.Errorf("result transfer markers are not supported on this platform")
 }
 
-func (a *supervisorResultAlias) copyToResult(*os.File) error {
-	return fmt.Errorf("executor result aliases are not supported on this platform")
+func (a *supervisorResultAlias) copyToResult(*os.File) (string, error) {
+	return "", fmt.Errorf("executor result aliases are not supported on this platform")
+}
+
+func verifyReservedResultDigest(*os.File, *os.File, string) error {
+	return fmt.Errorf("reserved result digest verification is not supported on this platform")
 }
 
 func (a *supervisorResultAlias) cleanup() error { return nil }
@@ -461,7 +465,7 @@ func (d *anchoredDir) openAppend(name string) (*os.File, error) {
 	return file, nil
 }
 
-func cleanupVerifiedResultDescriptors(resultFile, dirFile *os.File, _ int) error {
+func cleanupVerifiedResultDescriptors(resultFile, dirFile *os.File, _ int, _ string) error {
 	if dirFile != nil {
 		_ = dirFile.Close()
 	}

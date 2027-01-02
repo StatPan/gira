@@ -143,6 +143,42 @@ func TestPrepareRunExecutorPassesRegularResultAlias(t *testing.T) {
 	}
 }
 
+func TestPrepareRunExecutorWorksWithSearchOnlyRunsDirectory(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("search-only directory handles require Linux O_PATH")
+	}
+	if os.Geteuid() == 0 {
+		t.Skip("root can read a search-only directory")
+	}
+	if !VerifiedExecutorSupported() {
+		t.Skip("verified executor requires /proc fd path support")
+	}
+	if _, err := exec.LookPath("sh"); err != nil {
+		t.Skipf("sh unavailable: %v", err)
+	}
+	_, _, _, _, movedRuns, runID, anchorPath, runDir := newAnchoredTestRun(t)
+	defer runDir.close()
+	if err := os.Chmod(movedRuns, 0o300); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = os.Chmod(movedRuns, 0o700) }()
+	anchor := &runStorageAnchor{dir: runDir, path: anchorPath}
+	resultPath := filepath.Join(anchorPath, "result.md")
+	manifest := RunManifest{ResultPath: resultPath, storage: anchor}
+	command := []string{"sh", "-c", `printf 'search-only\n' > "$1"`, "sh", resultPath}
+	cmd, _ := startPrepared(t, manifest, command)
+	if err := cmd.Wait(); err != nil {
+		t.Fatalf("supervisor command failed with search-only runs directory: %v", err)
+	}
+	written, err := os.ReadFile(filepath.Join(movedRuns, runID, "result.md"))
+	if err != nil {
+		t.Fatalf("executor result not written with search-only runs directory: %v", err)
+	}
+	if string(written) != "search-only\n" {
+		t.Fatalf("executor result = %q", written)
+	}
+}
+
 func TestPrepareRunExecutorAbortRemovesPrivateOutputDirectory(t *testing.T) {
 	if !VerifiedExecutorSupported() {
 		t.Skip("verified executor requires /proc fd path support")
@@ -363,7 +399,10 @@ func TestSupervisorResultAliasRejectsFifoOutputWithoutBlocking(t *testing.T) {
 	}
 	defer resultFile.Close()
 	done := make(chan error, 1)
-	go func() { done <- alias.copyToResult(resultFile) }()
+	go func() {
+		_, err := alias.copyToResult(resultFile)
+		done <- err
+	}()
 	select {
 	case err := <-done:
 		if err == nil {
@@ -422,7 +461,7 @@ func TestSupervisorResultAliasPinsSourceAfterLauncherRelease(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer resultFile.Close()
-	if err := supervisorAlias.copyToResult(resultFile); err == nil {
+	if _, err := supervisorAlias.copyToResult(resultFile); err == nil {
 		t.Fatal("recreated private output file was accepted after launcher handles were released")
 	}
 	info, err := resultFile.Stat()
@@ -478,7 +517,10 @@ func TestSupervisorResultAliasRejectsSourceChangeBeforeRecheck(t *testing.T) {
 			}
 			defer func() { beforeResultSourceRecheck = previous }()
 			done := make(chan error, 1)
-			go func() { done <- supervisorAlias.copyToResult(resultFile) }()
+			go func() {
+				_, err := supervisorAlias.copyToResult(resultFile)
+				done <- err
+			}()
 			select {
 			case err := <-done:
 				if mutateErr != nil {
@@ -505,25 +547,25 @@ func TestFinalizeTransferredSupervisorResultPropagatesFailures(t *testing.T) {
 	})
 	injected := fmt.Errorf("injected finalization failure")
 
-	commitOrdinaryResultTransferFn = func(*os.File, *os.File) error { return injected }
-	if code := finalizeTransferredSupervisorResult(nil, nil, 0, true); code != 1 {
+	commitOrdinaryResultTransferFn = func(*os.File, *os.File, string) error { return injected }
+	if code := finalizeTransferredSupervisorResult(nil, nil, 0, true, "digest"); code != 1 {
 		t.Fatalf("ordinary commit failure exit code = %d, want 1", code)
 	}
-	if code := finalizeTransferredSupervisorResult(nil, nil, 9, true); code != 9 {
+	if code := finalizeTransferredSupervisorResult(nil, nil, 9, true, "digest"); code != 9 {
 		t.Fatalf("ordinary commit failure replaced executor exit code with %d", code)
 	}
 
-	commitOrdinaryResultTransferFn = func(*os.File, *os.File) error { return nil }
+	commitOrdinaryResultTransferFn = func(*os.File, *os.File, string) error { return nil }
 	cleanupHeldResultDescriptorFn = func(*os.File, *os.File) error { return injected }
-	if code := finalizeTransferredSupervisorResult(nil, nil, 0, true); code != 1 {
+	if code := finalizeTransferredSupervisorResult(nil, nil, 0, true, "digest"); code != 1 {
 		t.Fatalf("held cleanup failure exit code = %d, want 1", code)
 	}
 
-	cleanupVerifiedResultDescriptorsFn = func(*os.File, *os.File, int) error { return injected }
-	if code := finalizeTransferredSupervisorResult(nil, nil, 0, false); code != 1 {
+	cleanupVerifiedResultDescriptorsFn = func(*os.File, *os.File, int, string) error { return injected }
+	if code := finalizeTransferredSupervisorResult(nil, nil, 0, false, "digest"); code != 1 {
 		t.Fatalf("verified cleanup failure exit code = %d, want 1", code)
 	}
-	if code := finalizeTransferredSupervisorResult(nil, nil, 9, false); code != 9 {
+	if code := finalizeTransferredSupervisorResult(nil, nil, 9, false, "digest"); code != 9 {
 		t.Fatalf("verified cleanup failure replaced executor exit code with %d", code)
 	}
 }
@@ -532,15 +574,16 @@ func TestSupervisorFinalizationReportsMarkerWriteFailure(t *testing.T) {
 	if os.Geteuid() == 0 {
 		t.Skip("root can write in a read-only directory")
 	}
+	expectedDigest := sha256HexBytes([]byte("result-data\n"))
 	for _, tc := range []struct {
 		name string
 		run  func(resultFile, dirFile *os.File) error
 	}{
 		{name: "ordinary completion marker", run: func(resultFile, dirFile *os.File) error {
-			return commitOrdinaryResultTransfer(resultFile, dirFile)
+			return commitOrdinaryResultTransfer(resultFile, dirFile, expectedDigest)
 		}},
 		{name: "verified seal", run: func(resultFile, dirFile *os.File) error {
-			return cleanupVerifiedResultDescriptors(resultFile, dirFile, 0)
+			return cleanupVerifiedResultDescriptors(resultFile, dirFile, 0, expectedDigest)
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -578,6 +621,71 @@ func TestSupervisorFinalizationReportsMarkerWriteFailure(t *testing.T) {
 			_ = runDir.close()
 			if err == nil {
 				t.Fatalf("%s write failure was not reported", tc.name)
+			}
+		})
+	}
+}
+
+func TestSupervisorFinalizationRejectsChangedDestinationDigest(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		run  func(resultFile, dirFile *os.File, expectedDigest string) error
+	}{
+		{name: "ordinary commit", run: func(resultFile, dirFile *os.File, expectedDigest string) error {
+			return commitOrdinaryResultTransfer(resultFile, dirFile, expectedDigest)
+		}},
+		{name: "verified seal", run: func(resultFile, dirFile *os.File, expectedDigest string) error {
+			return cleanupVerifiedResultDescriptors(resultFile, dirFile, 0, expectedDigest)
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			supervisorAlias, outPath := openSupervisorAliasForTest(t)
+			if err := os.WriteFile(outPath, []byte("original-verdict\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			runPath := physicalTempDir(t)
+			runDir, err := openVerifiedExistingDirPath(runPath)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer runDir.close()
+			resultFile, err := runDir.createExclusive("result.md")
+			if err != nil {
+				t.Fatal(err)
+			}
+			digest, err := supervisorAlias.copyToResult(resultFile)
+			if err != nil {
+				_ = resultFile.Close()
+				t.Fatalf("copyToResult: %v", err)
+			}
+			if err := os.WriteFile(filepath.Join(runPath, "result.md"), []byte("modified-verdict\n"), 0o600); err != nil {
+				_ = resultFile.Close()
+				t.Fatal(err)
+			}
+			dirClone, err := runDir.cloneHandle()
+			if err != nil {
+				_ = resultFile.Close()
+				t.Fatal(err)
+			}
+			err = tc.run(resultFile, dirClone, digest)
+			_ = resultFile.Close()
+			_ = dirClone.Close()
+			if err == nil {
+				t.Fatal("changed destination bytes were accepted for finalization")
+			}
+			seal, sealErr := readRunResultSeal(runDir)
+			if sealErr != nil {
+				t.Fatalf("read result seal: %v", sealErr)
+			}
+			if seal != nil {
+				t.Fatalf("changed destination bytes were sealed: %+v", seal)
+			}
+			complete, markerErr := readResultTransferCompleteMarker(runDir)
+			if markerErr != nil {
+				t.Fatalf("read transfer completion marker: %v", markerErr)
+			}
+			if complete != "" {
+				t.Fatal("changed destination bytes were committed with a completion marker")
 			}
 		})
 	}

@@ -223,10 +223,13 @@ Fixed:
   blocking on FIFO or other nonregular replacements, rejects atomic rename
   publication over the supplied path, retains its source-file descriptor
   through transfer and cleanup so unlink/recreate cannot reuse the original
-  inode, verifies a reopened source entry before reading it and bounds the
-  reread to the expected size plus one byte, checks copied byte count and
-  rehashes the source after transfer to reject truncation or background
-  changes, and syncs the reserved result before committing. It marks pending
+  inode, verifies a reopened source entry before reading it, bounds both the
+  initial copy and reread to the expected size plus one byte, checks copied
+  byte count and rehashes the source after transfer to reject truncation or
+  background changes, syncs the reserved result, and requires the destination
+  digest to match the validated source before sealing or committing. The
+  private output parent is opened with the platform's search-only directory
+  handle flags where available. It marks pending
   transfer in the run directory, treats pending-marker removal as the commit
   point so a completion marker alone is not accepted, propagates verified
   finalization failures as a nonzero supervisor exit status, and abandons a
@@ -234,9 +237,11 @@ Fixed:
   quarantine restoration leaves the partial entry behind—so incomplete
   ordinary output cannot be finalized as completed. Interrupted transfers are
   reconciled as exited with the partial reservation, seal, and markers removed
-  rather than accepted as completed, while external completion dry-run
-  previews eligibility without removing pending-transfer artifacts and
-  verified-storage runs reject external completion before any reconciliation.
+  rather than accepted as completed; external completion re-refreshes when
+  process liveness changes between probes so an interrupted reservation is
+  recovered before accepting a result, dry-run previews eligibility without
+  removing pending-transfer artifacts, and verified-storage runs reject
+  external completion before any reconciliation.
   The manifest persists the supervisor PID
   and identity so every refresh path keeps the run live while either executor
   or supervisor probe reports live, including a recorded supervisor PID without
@@ -270,7 +275,8 @@ Fixed:
   supervisor binding was dropped or changed, rejects result entries that no
   longer match the reserved identity, checks the directory entry still
   identifies the inspected inode after reading, rechecks the supervisor seal
-  after the result read, checks unchanged manifest bytes both before and after
+  after the result read, revalidates manifest bytes and the bound run directory
+  before destructive terminal reconciliation as well as before and after
   terminal result revalidation, and revalidates terminal result presence,
   identity, exit state, and digest against the initial inspection evidence
   before publishing; treats indeterminate

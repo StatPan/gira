@@ -624,6 +624,158 @@ func TestRunExitWatcherDiscardsTransferWithCompleteAndPendingMarkers(t *testing.
 	}
 }
 
+func TestRunExitWatcherDoesNotReconcileAfterManifestRebinding(t *testing.T) {
+	stateRoot := t.TempDir()
+	start, err := BuildRunStartReport(RunStartInput{
+		Repo:      RepoRef{Owner: "StatPan", Name: "gira"},
+		Ticket:    1082,
+		RunID:     "watch-rebind-before-reconcile",
+		StateRoot: stateRoot,
+		WorkDir:   t.TempDir(),
+		Apply:     true,
+		Exec:      true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	manifest := start.Manifest
+	manifest.PID = 999999
+	manifest.PIDIdentity = "test-identity"
+	partial := []byte("partial result\n")
+	writeRunTestFile(t, manifest.ResultPath, string(partial))
+	resultFile, err := os.Open(manifest.ResultPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resultInfo, err := resultFile.Stat()
+	if err != nil {
+		_ = resultFile.Close()
+		t.Fatal(err)
+	}
+	manifest.ResultIdentity = fileSystemIdentity(resultFile, resultInfo)
+	_ = resultFile.Close()
+	runDirPath := filepath.Dir(manifest.ManifestPath)
+	writeRunTestFile(t, filepath.Join(runDirPath, runResultTransferMarkerName), "")
+	encoded, err := json.MarshalIndent(manifest, "", "  ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(manifest.ManifestPath, append(encoded, '\n'), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	rebound := manifest
+	rebound.PID = 555555
+	rebound.PIDIdentity = "rebound-live-process"
+	reboundEncoded, err := json.MarshalIndent(rebound, "", "  ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	reboundEncoded = append(reboundEncoded, '\n')
+	previous := afterRunResultInspect
+	afterRunResultInspect = func() {
+		_ = os.WriteFile(manifest.ManifestPath, reboundEncoded, 0o600)
+	}
+	t.Cleanup(func() { afterRunResultInspect = previous })
+	input := exitWatchInput(t, manifest, manifest.PID, manifest.PIDIdentity, 10*time.Millisecond)
+	err = waitForRunExit(input)
+	if err == nil || !strings.Contains(err.Error(), "verify run manifest before reconciliation") {
+		t.Fatalf("waitForRunExit rebinding error = %v, want pre-reconciliation verification refusal", err)
+	}
+	data, err := os.ReadFile(manifest.ResultPath)
+	if err != nil {
+		t.Fatalf("rebound watcher removed partial reservation: %v", err)
+	}
+	if !bytes.Equal(data, partial) {
+		t.Fatalf("rebound watcher changed partial reservation to %q", data)
+	}
+	if _, err := os.Stat(filepath.Join(runDirPath, runResultTransferMarkerName)); err != nil {
+		t.Fatalf("rebound watcher removed pending transfer marker: %v", err)
+	}
+	if manifestData, err := os.ReadFile(manifest.ManifestPath); err != nil {
+		t.Fatal(err)
+	} else if !bytes.Equal(manifestData, reboundEncoded) {
+		t.Fatalf("rebound watcher changed the replacement manifest: got %s want %s", manifestData, reboundEncoded)
+	}
+}
+
+func TestRunCompleteRecoversInterruptedTransferAfterLivenessTransition(t *testing.T) {
+	stateRoot := t.TempDir()
+	start, err := BuildRunStartReport(RunStartInput{
+		Repo:      RepoRef{Owner: "StatPan", Name: "gira"},
+		Ticket:    1082,
+		RunID:     "complete-transfer-liveness-transition",
+		StateRoot: stateRoot,
+		WorkDir:   t.TempDir(),
+		Apply:     true,
+		Exec:      true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	manifest := start.Manifest
+	manifest.PID = 424242
+	manifest.PIDIdentity = "executor-identity"
+	if err := os.WriteFile(manifest.ResultPath, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	resultFile, err := os.Open(manifest.ResultPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resultInfo, err := resultFile.Stat()
+	if err != nil {
+		_ = resultFile.Close()
+		t.Fatal(err)
+	}
+	manifest.ResultIdentity = fileSystemIdentity(resultFile, resultInfo)
+	_ = resultFile.Close()
+	runDirPath := filepath.Dir(manifest.ManifestPath)
+	writeRunTestFile(t, filepath.Join(runDirPath, runResultTransferMarkerName), "")
+	encoded, err := json.MarshalIndent(manifest, "", "  ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(manifest.ManifestPath, append(encoded, '\n'), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	previous := runProcessRunning
+	t.Cleanup(func() { runProcessRunning = previous })
+	calls := 0
+	runProcessRunning = func(pid int, identity string) bool {
+		calls++
+		return calls == 1
+	}
+	completed, err := BuildRunCompleteReport(RunCompleteInput{
+		Repo:      RepoRef{Owner: "StatPan", Name: "gira"},
+		Ticket:    1082,
+		RunID:     manifest.RunID,
+		StateRoot: stateRoot,
+		Result:    []byte("external result after liveness transition\n"),
+		Apply:     true,
+	})
+	if err != nil {
+		t.Fatalf("external completion across liveness transition failed: %v", err)
+	}
+	if completed.StatusAfter != "completed" {
+		t.Fatalf("external completion status = %q, want completed", completed.StatusAfter)
+	}
+	if _, err := os.Stat(filepath.Join(runDirPath, runResultTransferMarkerName)); !os.IsNotExist(err) {
+		t.Fatalf("external completion left pending transfer marker: %v", err)
+	}
+	status, err := BuildRunStatusReport(RunSelectInput{
+		Repo:      RepoRef{Owner: "StatPan", Name: "gira"},
+		Ticket:    1082,
+		RunID:     manifest.RunID,
+		StateRoot: stateRoot,
+	})
+	if err != nil {
+		t.Fatalf("refresh after external completion failed: %v", err)
+	}
+	if status.Manifest == nil || status.Manifest.Status != "completed" {
+		t.Fatalf("refreshed manifest = %+v, want completed", status.Manifest)
+	}
+}
+
 func TestRunExitWatcherRejectsChangedTaskBinding(t *testing.T) {
 	for _, tc := range []struct {
 		name   string

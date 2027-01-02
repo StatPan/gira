@@ -733,7 +733,27 @@ func refreshExitedRunAtManifestPath(manifestPath, dirIdentity, runID, repo strin
 		updated.runDir = nil
 		return updated, true, nil
 	}
+	verifyManifestBeforeWrite := func() error {
+		if err := verifyAnchoredDirPath(runDir, runDirPath); err != nil {
+			return fmt.Errorf("verify run directory before write: %w", err)
+		}
+		if currentIdentity := runDir.identityString(); currentIdentity == "" || currentIdentity != dirIdentity {
+			return fmt.Errorf("run directory identity changed before write")
+		}
+		latestData, _, err := readManifestDataFromAnchoredDir(runDir)
+		if err != nil {
+			return fmt.Errorf("reread run manifest before write: %w", err)
+		}
+		if !bytes.Equal(latestData, manifestData) {
+			return fmt.Errorf("run manifest changed during watcher refresh")
+		}
+		return nil
+	}
 	if strings.EqualFold(strings.TrimSpace(updated.Status), "exited") {
+		if err := verifyManifestBeforeWrite(); err != nil {
+			updated.runDir = nil
+			return RunManifest{}, false, fmt.Errorf("verify run manifest before reconciliation: %w", err)
+		}
 		if err := reconcileIncompleteResultTransferLocked(runDir, updated); err != nil {
 			updated.runDir = nil
 			return RunManifest{}, false, err
@@ -752,22 +772,6 @@ func refreshExitedRunAtManifestPath(manifestPath, dirIdentity, runID, repo strin
 		return RunManifest{}, false, fmt.Errorf("encode run manifest: %w", err)
 	}
 	encoded = append(encoded, '\n')
-	verifyManifestBeforeWrite := func() error {
-		if err := verifyAnchoredDirPath(runDir, runDirPath); err != nil {
-			return fmt.Errorf("verify run directory before write: %w", err)
-		}
-		if currentIdentity := runDir.identityString(); currentIdentity == "" || currentIdentity != dirIdentity {
-			return fmt.Errorf("run directory identity changed before write")
-		}
-		latestData, _, err := readManifestDataFromAnchoredDir(runDir)
-		if err != nil {
-			return fmt.Errorf("reread run manifest before write: %w", err)
-		}
-		if !bytes.Equal(latestData, manifestData) {
-			return fmt.Errorf("run manifest changed during watcher refresh")
-		}
-		return nil
-	}
 	if err := runDir.writeFileAtomicChecked("manifest.json", encoded, func() error {
 		if err := verifyManifestBeforeWrite(); err != nil {
 			return err

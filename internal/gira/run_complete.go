@@ -209,25 +209,42 @@ func BuildRunCompleteReport(input RunCompleteInput) (RunCompleteReport, error) {
 	// Reconcile launcher state before accepting a new result. A run whose
 	// launcher already wrote result.md is complete even if its manifest still
 	// says running; run status uses the same rule.
-	refreshed, _, err := refreshRunManifest(manifest, now, func(m RunManifest, requireSeal, finalized bool) (bool, bool, string, string, int, error) {
+	inspect := func(m RunManifest, requireSeal, finalized bool) (bool, bool, string, string, int, error) {
 		return inspectRunResultInDir(m, runDirHandle, requireSeal, finalized)
-	})
+	}
+	refreshed, _, err := refreshRunManifest(manifest, now, inspect)
 	if err != nil {
 		return RunCompleteReport{}, err
 	}
 	manifest = refreshed
-	statusBefore := strings.ToLower(strings.TrimSpace(manifest.Status))
-	switch statusBefore {
-	case "completed":
-		return RunCompleteReport{}, fmt.Errorf("run %q is already completed; start a new run instead of overwriting its result", runID)
-	case RunStatusNotReviewed:
-		return RunCompleteReport{}, fmt.Errorf("run %q is not reviewed because no tool execution was recorded; start a new run instead of overwriting its result", runID)
-	case "running":
-		if runManifestProcessAlive(manifest) {
-			return RunCompleteReport{}, fmt.Errorf("run %q is still running (pid %d); wait for it to exit before completing it", runID, manifest.PID)
+	var statusBefore string
+	for attempt := 0; ; attempt++ {
+		statusBefore = strings.ToLower(strings.TrimSpace(manifest.Status))
+		switch statusBefore {
+		case "completed":
+			return RunCompleteReport{}, fmt.Errorf("run %q is already completed; start a new run instead of overwriting its result", runID)
+		case RunStatusNotReviewed:
+			return RunCompleteReport{}, fmt.Errorf("run %q is not reviewed because no tool execution was recorded; start a new run instead of overwriting its result", runID)
+		case "running":
+			if runManifestProcessAlive(manifest) {
+				return RunCompleteReport{}, fmt.Errorf("run %q is still running (pid %d); wait for it to exit before completing it", runID, manifest.PID)
+			}
+			if attempt > 0 {
+				return RunCompleteReport{}, fmt.Errorf("run %q is still running (pid %d); wait for it to exit before completing it", runID, manifest.PID)
+			}
+			// The process exited between the initial refresh and this check.
+			// Refresh again under the lock so terminal transfer reconciliation
+			// sees an exited manifest instead of the stale running observation.
+			refreshed, _, err = refreshRunManifest(manifest, now, inspect)
+			if err != nil {
+				return RunCompleteReport{}, err
+			}
+			manifest = refreshed
+			continue
+		case "dry-run":
+			return RunCompleteReport{}, fmt.Errorf("run %q was never applied; start it with --apply", runID)
 		}
-	case "dry-run":
-		return RunCompleteReport{}, fmt.Errorf("run %q was never applied; start it with --apply", runID)
+		break
 	}
 	if manifest.ResultSealRequired {
 		return RunCompleteReport{}, fmt.Errorf("run %q was launched with verified result storage; run complete cannot record an external result for it", runID)

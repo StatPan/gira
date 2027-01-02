@@ -230,34 +230,43 @@ preserved; the supervisor retains its own source-file descriptor through
 transfer and cleanup so unlinking and recreating the output pathname cannot
 reuse the original inode, and verifies the reopened entry is a regular
 single-link matching file of the expected size before rereading at most one
-byte beyond the expected length. Startup, publication, or post-start
+byte beyond the expected length. The initial copy is likewise bounded to one
+byte beyond the expected size so a growing or continuously appended source
+cannot extend the transfer indefinitely. Startup, publication, or post-start
 verification abort removes a matching launcher-owned private output directory
 and any supervisor-transferred result even if the supervisor was killed before
 its own cleanup. Before copying into the reserved result, the supervisor
 creates a hidden pending-transfer marker in the run directory; a successful
-transfer verifies the byte count, syncs the reserved result to surface
-writeback errors, re-reads and rehashes the source entry to reject truncation
-or background changes during transfer, records the reserved result identity in
-a hidden completion marker, and removes the pending marker. Removing the
-pending marker is the transfer commit point: a completion marker left alongside
-a pending marker after supervisor termination is still treated as incomplete.
-Failed or interrupted transfers leave the pending marker, so result inspection
-treats the run as non-completed, terminal refresh or manual locked completion
-removes only an identity-matching partial reservation, its seal, and transfer
-markers, and the run is recorded as exited without promoting partial bytes to
-completed; a fallback truncates the held inode when quarantine removal restores
-a partial reservation and it cannot be inspected. External completion dry-run
-previews eligibility without removing a pending marker, partial result, seal,
-or markers, and verified-storage runs reject external completion before any
-reconciliation; only an eligible apply performs the cleanup. Verified seal or
-completion-marker finalization errors are logged with a nonzero supervisor exit
-status instead of reporting success. Two residual filesystem limitations
-remain: the executor receives an absolute private output pathname, so renaming
-the physical runs parent directory before the executor opens that pathname
-makes the write fail although the retained handles still clean up safely; and
-an external supervisor kill after the launcher has released its private output
-handles and before supervisor cleanup can leave the hidden private output
-directory behind.
+transfer verifies the byte count, re-reads and rehashes the source entry to
+reject truncation or background changes during transfer, syncs the reserved
+result to surface writeback errors, verifies the destination entry still
+matches the validated source digest, records the reserved result identity in a
+hidden completion marker, and removes the pending marker. Removing the pending
+marker is the transfer commit point: a completion marker left alongside a
+pending marker after supervisor termination is still treated as incomplete.
+A supervisor that successfully abandons a failed transfer removes the
+identity-matching partial reservation or truncates the held inode, clears both
+transfer markers, and exits nonzero; failed cleanup or an interrupted transfer
+after an abrupt supervisor exit leaves the pending marker. While the pending
+marker remains, result inspection treats the run as non-completed, terminal
+refresh or manual locked completion removes only an identity-matching partial
+reservation, its seal, and transfer markers, and the run is recorded as exited
+without promoting partial bytes to completed; a fallback truncates the held
+inode when quarantine removal restores a partial reservation and it cannot be
+inspected. If process liveness changes between external completion's initial
+refresh and its completion check, completion re-refreshes under the run lock
+so terminal transfer reconciliation sees an exited state before accepting an
+external result. External completion dry-run previews eligibility without
+removing a pending marker, partial result, seal, or markers, and
+verified-storage runs reject external completion before any reconciliation;
+only an eligible apply performs the cleanup. Verified seal or completion-marker finalization errors
+are logged with a nonzero supervisor exit status instead of reporting success.
+Two residual filesystem limitations remain: the executor receives an absolute
+private output pathname, so renaming the physical runs parent directory before
+the executor opens that pathname makes the write fail although the retained
+handles still clean up safely; and an external supervisor kill after the
+launcher has released its private output handles and before supervisor cleanup
+can leave the hidden private output directory behind.
 A launcher that does not forward extra descriptors still writes output, and
 replacing the run directory or result pathname with a symlink cannot redirect
 or replace the result write. The verified workdir is similarly opened through a
@@ -427,6 +436,10 @@ only while the directory identity and freshly reloaded run binding still match
 the launch binding, including the launch-time reserved result identity, seal
 requirement, and supervisor binding, and the run remains running, so it leaves
 already completed, externally completed, replaced, or rebound runs untouched.
+Before terminal reconciliation removes a partial reservation, seal, or transfer
+markers, the watcher revalidates the bound directory path and identity and
+requires the persisted manifest bytes to match the originally inspected
+manifest, so reconciliation cannot delete a rebound run's reservation.
 Immediately before the manifest rename it revalidates the bound path and
 identity, rejects a manifest whose recorded manifest or result destination no
 longer resolves to the bound run directory, rejects a manifest whose result

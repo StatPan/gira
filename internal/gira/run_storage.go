@@ -858,9 +858,10 @@ func RunVerifiedExecutorSupervisor(args []string) int {
 			exitCode = 1
 		}
 	} else {
+		copyDigest := ""
 		copyErr := markResultTransferPending(dirFile)
 		if copyErr == nil {
-			copyErr = alias.copyToResult(resultFile)
+			copyDigest, copyErr = alias.copyToResult(resultFile)
 		}
 		if copyErr != nil {
 			_, _ = fmt.Fprintf(os.Stderr, "gira executor output copy: %v\n", copyErr)
@@ -872,7 +873,7 @@ func RunVerifiedExecutorSupervisor(args []string) int {
 				exitCode = 1
 			}
 		} else {
-			exitCode = finalizeTransferredSupervisorResult(resultFile, dirFile, exitCode, holdResultOnly)
+			exitCode = finalizeTransferredSupervisorResult(resultFile, dirFile, exitCode, holdResultOnly, copyDigest)
 		}
 	}
 	if exitCode == 0 {
@@ -902,13 +903,17 @@ var (
 	cleanupVerifiedResultDescriptorsFn = cleanupVerifiedResultDescriptors
 )
 
-// commitOrdinaryResultTransfer publishes the completion marker and clears the
-// pending marker that is the result-transfer commit point. Until the pending
-// marker is removed, terminal recovery treats the transfer as incomplete even
-// if the completion marker exists.
-func commitOrdinaryResultTransfer(resultFile, dirFile *os.File) error {
+// commitOrdinaryResultTransfer verifies the reserved destination still matches
+// the validated executor output, then publishes the completion marker and
+// clears the pending marker that is the result-transfer commit point. Until the
+// pending marker is removed, terminal recovery treats the transfer as
+// incomplete even if the completion marker exists.
+func commitOrdinaryResultTransfer(resultFile, dirFile *os.File, expectedDigest string) error {
 	if resultFile == nil {
 		return fmt.Errorf("transferred ordinary result descriptor is unavailable")
+	}
+	if err := verifyReservedResultDigest(resultFile, dirFile, expectedDigest); err != nil {
+		return err
 	}
 	info, err := resultFile.Stat()
 	if err != nil {
@@ -923,9 +928,9 @@ func commitOrdinaryResultTransfer(resultFile, dirFile *os.File) error {
 	return nil
 }
 
-func finalizeTransferredSupervisorResult(resultFile, dirFile *os.File, exitCode int, holdResultOnly bool) int {
+func finalizeTransferredSupervisorResult(resultFile, dirFile *os.File, exitCode int, holdResultOnly bool, expectedDigest string) int {
 	if holdResultOnly {
-		if err := commitOrdinaryResultTransferFn(resultFile, dirFile); err != nil {
+		if err := commitOrdinaryResultTransferFn(resultFile, dirFile, expectedDigest); err != nil {
 			_, _ = fmt.Fprintf(os.Stderr, "gira executor output commit: %v\n", err)
 			abandonErr := abandonSupervisorResult(resultFile, dirFile, true)
 			if abandonErr != nil {
@@ -944,7 +949,7 @@ func finalizeTransferredSupervisorResult(resultFile, dirFile *os.File, exitCode 
 		}
 		return exitCode
 	}
-	if err := cleanupVerifiedResultDescriptorsFn(resultFile, dirFile, exitCode); err != nil {
+	if err := cleanupVerifiedResultDescriptorsFn(resultFile, dirFile, exitCode, expectedDigest); err != nil {
 		_, _ = fmt.Fprintf(os.Stderr, "gira verified result cleanup: %v\n", err)
 		if exitCode == 0 {
 			exitCode = 1

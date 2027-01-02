@@ -554,9 +554,28 @@ func reconcileEmptyOrdinaryReservationChecked(runDir *anchoredDir, manifest RunM
 type incompleteResultTransferInspection struct {
 	pending      bool
 	pendingInfo  os.FileInfo
+	pendingFile  *os.File
 	completeInfo os.FileInfo
+	completeFile *os.File
 	resultInfo   os.FileInfo
+	resultFile   *os.File
 	sealInfo     os.FileInfo
+	sealFile     *os.File
+}
+
+func closeIncompleteResultTransferInspection(state incompleteResultTransferInspection) {
+	if state.pendingFile != nil {
+		_ = state.pendingFile.Close()
+	}
+	if state.completeFile != nil {
+		_ = state.completeFile.Close()
+	}
+	if state.resultFile != nil {
+		_ = state.resultFile.Close()
+	}
+	if state.sealFile != nil {
+		_ = state.sealFile.Close()
+	}
 }
 
 // inspectIncompleteResultTransferLocked reports whether a pending-transfer
@@ -565,55 +584,68 @@ type incompleteResultTransferInspection struct {
 // Callers hold the run-directory transition lock.
 func inspectIncompleteResultTransferLocked(runDir *anchoredDir, manifest RunManifest) (bool, error) {
 	state, err := inspectIncompleteResultTransferStateLocked(runDir, manifest)
+	closeIncompleteResultTransferInspection(state)
 	return state.pending, err
 }
 
 func inspectIncompleteResultTransferStateLocked(runDir *anchoredDir, manifest RunManifest) (incompleteResultTransferInspection, error) {
-	pendingInfo, err := readResultTransferPendingMarker(runDir)
+	pendingInfo, pendingFile, err := openResultTransferPendingMarker(runDir)
 	if err != nil {
 		return incompleteResultTransferInspection{}, fmt.Errorf("inspect result transfer marker: %w", err)
 	}
 	if pendingInfo == nil {
 		return incompleteResultTransferInspection{}, nil
 	}
+	state := incompleteResultTransferInspection{pending: true, pendingInfo: pendingInfo, pendingFile: pendingFile}
 	if runManifestProcessAlive(manifest) {
+		closeIncompleteResultTransferInspection(state)
 		return incompleteResultTransferInspection{}, fmt.Errorf("run result transfer is still in progress while supervisor is live")
 	}
-	state := incompleteResultTransferInspection{pending: true, pendingInfo: pendingInfo}
 	resultFile, openErr := runDir.openRead("result.md")
 	if openErr == nil {
+		state.resultFile = resultFile
 		info, statErr := resultFile.Stat()
 		identity := ""
 		if statErr == nil {
 			identity = fileSystemIdentity(resultFile, info)
 		}
-		closeErr := resultFile.Close()
 		if statErr != nil {
+			closeIncompleteResultTransferInspection(state)
 			return incompleteResultTransferInspection{}, fmt.Errorf("inspect interrupted result: %w", statErr)
 		}
-		if closeErr != nil {
-			return incompleteResultTransferInspection{}, fmt.Errorf("close interrupted result: %w", closeErr)
-		}
 		if manifest.ResultIdentity == "" || identity != manifest.ResultIdentity {
+			closeIncompleteResultTransferInspection(state)
 			return incompleteResultTransferInspection{}, fmt.Errorf("run result identity changed before interrupted transfer cleanup")
 		}
 		state.resultInfo = info
 	} else if !errors.Is(openErr, fs.ErrNotExist) && !os.IsNotExist(openErr) {
+		closeIncompleteResultTransferInspection(state)
 		return incompleteResultTransferInspection{}, fmt.Errorf("inspect interrupted result: %w", openErr)
 	}
-	seal, sealInfo, sealErr := readRunResultSealWithInfo(runDir)
+	seal, sealInfo, sealFile, sealErr := openRunResultSealWithInfo(runDir)
 	if sealErr != nil {
+		closeIncompleteResultTransferInspection(state)
 		return incompleteResultTransferInspection{}, fmt.Errorf("inspect seal for interrupted result: %w", sealErr)
 	}
 	if seal != nil && (manifest.ResultIdentity == "" || seal.Identity != manifest.ResultIdentity) {
+		if sealFile != nil {
+			_ = sealFile.Close()
+		}
+		closeIncompleteResultTransferInspection(state)
 		return incompleteResultTransferInspection{}, fmt.Errorf("run result seal does not match interrupted transfer")
 	}
 	state.sealInfo = sealInfo
-	_, _, completeInfo, completeErr := readResultTransferCompleteMarkerInfo(runDir)
+	state.sealFile = sealFile
+	_, _, completeInfo, completeFile, completeErr := openResultTransferCompleteMarkerInfo(runDir)
 	if completeErr != nil {
+		if completeFile != nil {
+			_ = completeFile.Close()
+		}
+		closeIncompleteResultTransferInspection(state)
 		return incompleteResultTransferInspection{}, fmt.Errorf("inspect result transfer completion marker: %w", completeErr)
 	}
 	state.completeInfo = completeInfo
+	state.completeFile = completeFile
 	return state, nil
 }
 
@@ -630,6 +662,7 @@ func reconcileIncompleteResultTransferLockedChecked(runDir *anchoredDir, manifes
 	if err != nil {
 		return err
 	}
+	defer closeIncompleteResultTransferInspection(state)
 	if !state.pending {
 		return nil
 	}

@@ -23,29 +23,35 @@ const (
 	runResultTransferredMarkerName = ".gira-result-transferred"
 )
 
-func readResultTransferPendingMarker(runDir *anchoredDir) (os.FileInfo, error) {
+func openResultTransferPendingMarker(runDir *anchoredDir) (os.FileInfo, *os.File, error) {
 	if runDir == nil {
-		return nil, fmt.Errorf("run directory handle is missing")
+		return nil, nil, fmt.Errorf("run directory handle is missing")
 	}
 	file, err := runDir.openRead(runResultTransferMarkerName)
 	if err != nil {
 		if errors.Is(err, fs.ErrNotExist) || os.IsNotExist(err) {
-			return nil, nil
+			return nil, nil, nil
 		}
-		return nil, err
+		return nil, nil, err
 	}
 	info, statErr := file.Stat()
-	closeErr := file.Close()
 	if statErr != nil {
-		return nil, statErr
-	}
-	if closeErr != nil {
-		return nil, closeErr
+		_ = file.Close()
+		return nil, nil, statErr
 	}
 	if !info.Mode().IsRegular() {
-		return nil, fmt.Errorf("run result transfer marker is not a regular file")
+		_ = file.Close()
+		return nil, nil, fmt.Errorf("run result transfer marker is not a regular file")
 	}
-	return info, nil
+	return info, file, nil
+}
+
+func readResultTransferPendingMarker(runDir *anchoredDir) (os.FileInfo, error) {
+	info, file, err := openResultTransferPendingMarker(runDir)
+	if file != nil {
+		_ = file.Close()
+	}
+	return info, err
 }
 
 func runResultTransferPending(runDir *anchoredDir) (bool, error) {
@@ -56,36 +62,35 @@ func runResultTransferPending(runDir *anchoredDir) (bool, error) {
 	return info != nil, nil
 }
 
-func readResultTransferCompleteMarkerInfo(runDir *anchoredDir) (string, string, os.FileInfo, error) {
+func openResultTransferCompleteMarkerInfo(runDir *anchoredDir) (string, string, os.FileInfo, *os.File, error) {
 	if runDir == nil {
-		return "", "", nil, fmt.Errorf("run directory handle is missing")
+		return "", "", nil, nil, fmt.Errorf("run directory handle is missing")
 	}
 	file, err := runDir.openRead(runResultTransferredMarkerName)
 	if err != nil {
 		if errors.Is(err, fs.ErrNotExist) || os.IsNotExist(err) {
-			return "", "", nil, nil
+			return "", "", nil, nil, nil
 		}
-		return "", "", nil, err
+		return "", "", nil, nil, err
 	}
 	info, statErr := file.Stat()
 	if statErr != nil {
 		_ = file.Close()
-		return "", "", nil, statErr
+		return "", "", nil, nil, statErr
 	}
 	data, readErr := io.ReadAll(file)
 	afterInfo, afterStatErr := file.Stat()
-	closeErr := file.Close()
 	if readErr != nil {
-		return "", "", nil, readErr
+		_ = file.Close()
+		return "", "", nil, nil, readErr
 	}
 	if afterStatErr != nil {
-		return "", "", nil, afterStatErr
-	}
-	if closeErr != nil {
-		return "", "", nil, closeErr
+		_ = file.Close()
+		return "", "", nil, nil, afterStatErr
 	}
 	if afterInfo.Size() != info.Size() || int64(len(data)) != info.Size() {
-		return "", "", nil, fmt.Errorf("result transfer completion marker changed while reading")
+		_ = file.Close()
+		return "", "", nil, nil, fmt.Errorf("result transfer completion marker changed while reading")
 	}
 	content := strings.TrimSpace(string(data))
 	identity := content
@@ -94,7 +99,15 @@ func readResultTransferCompleteMarkerInfo(runDir *anchoredDir) (string, string, 
 		identity = strings.TrimSpace(line)
 		digest = strings.TrimSpace(rest)
 	}
-	return identity, digest, info, nil
+	return identity, digest, info, file, nil
+}
+
+func readResultTransferCompleteMarkerInfo(runDir *anchoredDir) (string, string, os.FileInfo, error) {
+	identity, digest, info, file, err := openResultTransferCompleteMarkerInfo(runDir)
+	if file != nil {
+		_ = file.Close()
+	}
+	return identity, digest, info, err
 }
 
 func readResultTransferCompleteMarker(runDir *anchoredDir) (string, error) {
@@ -178,50 +191,54 @@ type runResultSeal struct {
 	ExitCode      int    `json:"exit_code"`
 }
 
-func readRunResultSealWithInfo(dir *anchoredDir) (*runResultSeal, os.FileInfo, error) {
+func openRunResultSealWithInfo(dir *anchoredDir) (*runResultSeal, os.FileInfo, *os.File, error) {
 	if dir == nil {
-		return nil, nil, fmt.Errorf("verified run directory handle is missing")
+		return nil, nil, nil, fmt.Errorf("verified run directory handle is missing")
 	}
 	file, err := dir.openRead(runResultSealName)
 	if err != nil {
 		if errors.Is(err, fs.ErrNotExist) || os.IsNotExist(err) {
-			return nil, nil, nil
+			return nil, nil, nil, nil
 		}
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	info, statErr := file.Stat()
 	if statErr != nil {
 		_ = file.Close()
-		return nil, nil, statErr
+		return nil, nil, nil, statErr
 	}
 	data, readErr := io.ReadAll(file)
 	afterInfo, afterStatErr := file.Stat()
-	closeErr := file.Close()
 	if readErr != nil {
-		return nil, nil, readErr
+		_ = file.Close()
+		return nil, nil, nil, readErr
 	}
 	if afterStatErr != nil {
-		return nil, nil, afterStatErr
-	}
-	if closeErr != nil {
-		return nil, nil, closeErr
+		_ = file.Close()
+		return nil, nil, nil, afterStatErr
 	}
 	if afterInfo.Size() != info.Size() || int64(len(data)) != info.Size() {
-		return nil, nil, fmt.Errorf("supervisor result seal changed while reading")
+		_ = file.Close()
+		return nil, nil, nil, fmt.Errorf("supervisor result seal changed while reading")
 	}
 	var seal runResultSeal
 	if err := json.Unmarshal(data, &seal); err != nil {
-		return nil, nil, fmt.Errorf("decode supervisor result seal: %w", err)
+		_ = file.Close()
+		return nil, nil, nil, fmt.Errorf("decode supervisor result seal: %w", err)
 	}
 	if seal.SchemaVersion != runResultSealSchemaVersion || seal.Identity == "" || seal.Size < 0 || len(seal.SHA256) != 64 || seal.ExitCode < 0 {
-		return nil, nil, fmt.Errorf("supervisor result seal is invalid")
+		_ = file.Close()
+		return nil, nil, nil, fmt.Errorf("supervisor result seal is invalid")
 	}
 	afterRunResultSealRead()
-	return &seal, info, nil
+	return &seal, info, file, nil
 }
 
 func readRunResultSeal(dir *anchoredDir) (*runResultSeal, error) {
-	seal, _, err := readRunResultSealWithInfo(dir)
+	seal, _, file, err := openRunResultSealWithInfo(dir)
+	if file != nil {
+		_ = file.Close()
+	}
 	return seal, err
 }
 
@@ -716,8 +733,14 @@ func (p *PreparedExecutor) Abort() error {
 	var removeErr error
 	var markerErr error
 	if p.dir != nil && p.resultInfo != nil {
-		pendingInfo, pendingErr := readResultTransferPendingMarker(p.dir)
-		completeIdentity, _, completeInfo, completeErr := readResultTransferCompleteMarkerInfo(p.dir)
+		pendingInfo, pendingFile, pendingErr := openResultTransferPendingMarker(p.dir)
+		if pendingFile != nil {
+			defer pendingFile.Close()
+		}
+		completeIdentity, _, completeInfo, completeFile, completeErr := openResultTransferCompleteMarkerInfo(p.dir)
+		if completeFile != nil {
+			defer completeFile.Close()
+		}
 		pending := pendingInfo != nil
 		transferred := completeIdentity != "" && completeIdentity == p.resultIdentity
 		if pendingErr != nil || completeErr != nil {
@@ -732,7 +755,10 @@ func (p *PreparedExecutor) Abort() error {
 				p.keepResult = nil
 			}
 			if removeErr == nil {
-				seal, sealInfo, sealErr := readRunResultSealWithInfo(p.dir)
+				seal, sealInfo, sealFile, sealErr := openRunResultSealWithInfo(p.dir)
+				if sealFile != nil {
+					defer sealFile.Close()
+				}
 				if sealErr != nil {
 					removeErr = fmt.Errorf("read run result seal during abort: %w", sealErr)
 				} else if seal != nil {

@@ -1,6 +1,7 @@
 package gira
 
 import (
+	"bytes"
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
@@ -23,42 +24,45 @@ const (
 )
 
 type RunManifest struct {
-	SchemaVersion      string   `json:"schema_version"`
-	RunID              string   `json:"run_id"`
-	Name               string   `json:"name,omitempty"`
-	Repo               string   `json:"repo"`
-	Ticket             int      `json:"ticket,omitempty"`
-	Role               string   `json:"role,omitempty"`
-	Profile            string   `json:"profile,omitempty"`
-	Executor           string   `json:"executor"`
-	Status             string   `json:"status"`
-	StartedAt          string   `json:"started_at"`
-	FinishedAt         string   `json:"finished_at,omitempty"`
-	WorkDir            string   `json:"work_dir,omitempty"`
-	ManifestPath       string   `json:"manifest_path,omitempty"`
-	PromptPath         string   `json:"prompt_path,omitempty"`
-	EventLogPath       string   `json:"event_log_path,omitempty"`
-	StderrLogPath      string   `json:"stderr_log_path,omitempty"`
-	ResultPath         string   `json:"result_path,omitempty"`
-	PullRequest        int      `json:"pull_request,omitempty"`
-	HeadSHA            string   `json:"head_sha,omitempty"`
-	BaseRef            string   `json:"base_ref,omitempty"`
-	BaseSHA            string   `json:"base_sha,omitempty"`
-	Command            []string `json:"command,omitempty"`
-	CommandSummary     string   `json:"command_summary,omitempty"`
-	PID                int      `json:"pid,omitempty"`
-	PIDIdentity        string   `json:"pid_identity,omitempty"`
-	LastObservedAt     string   `json:"last_observed_at,omitempty"`
-	PublicSafe         bool     `json:"public_safe"`
-	PrivateStorage     bool     `json:"private_storage"`
-	SafeSummary        string   `json:"safe_summary,omitempty"`
-	ResultIdentity     string   `json:"result_identity,omitempty"`
-	ResultSHA256       string   `json:"result_sha256,omitempty"`
-	ResultSealRequired bool     `json:"result_seal_required,omitempty"`
-	ExitCode           int      `json:"exit_code,omitempty"`
-	storage            *runStorageAnchor
-	runDirInfo         os.FileInfo
-	runDir             *anchoredDir
+	SchemaVersion         string   `json:"schema_version"`
+	RunID                 string   `json:"run_id"`
+	Name                  string   `json:"name,omitempty"`
+	Repo                  string   `json:"repo"`
+	Ticket                int      `json:"ticket,omitempty"`
+	Role                  string   `json:"role,omitempty"`
+	Profile               string   `json:"profile,omitempty"`
+	Executor              string   `json:"executor"`
+	Status                string   `json:"status"`
+	StartedAt             string   `json:"started_at"`
+	FinishedAt            string   `json:"finished_at,omitempty"`
+	WorkDir               string   `json:"work_dir,omitempty"`
+	ManifestPath          string   `json:"manifest_path,omitempty"`
+	PromptPath            string   `json:"prompt_path,omitempty"`
+	EventLogPath          string   `json:"event_log_path,omitempty"`
+	StderrLogPath         string   `json:"stderr_log_path,omitempty"`
+	ResultPath            string   `json:"result_path,omitempty"`
+	PullRequest           int      `json:"pull_request,omitempty"`
+	HeadSHA               string   `json:"head_sha,omitempty"`
+	BaseRef               string   `json:"base_ref,omitempty"`
+	BaseSHA               string   `json:"base_sha,omitempty"`
+	Command               []string `json:"command,omitempty"`
+	CommandSummary        string   `json:"command_summary,omitempty"`
+	PID                   int      `json:"pid,omitempty"`
+	PIDIdentity           string   `json:"pid_identity,omitempty"`
+	SupervisorPID         int      `json:"supervisor_pid,omitempty"`
+	SupervisorPIDIdentity string   `json:"supervisor_pid_identity,omitempty"`
+	LastObservedAt        string   `json:"last_observed_at,omitempty"`
+	PublicSafe            bool     `json:"public_safe"`
+	PrivateStorage        bool     `json:"private_storage"`
+	SafeSummary           string   `json:"safe_summary,omitempty"`
+	ResultIdentity        string   `json:"result_identity,omitempty"`
+	ResultSHA256          string   `json:"result_sha256,omitempty"`
+	ResultSealRequired    bool     `json:"result_seal_required,omitempty"`
+	ExitCode              int      `json:"exit_code,omitempty"`
+	storage               *runStorageAnchor
+	runDirInfo            os.FileInfo
+	runDir                *anchoredDir
+	launchAnchor          *runLaunchAnchor
 }
 
 type RunStartInput struct {
@@ -399,6 +403,9 @@ func WriteRunManifest(manifest RunManifest) error {
 		return fmt.Errorf("encode run manifest: %w", err)
 	}
 	data = append(data, '\n')
+	if manifest.launchAnchor != nil {
+		return manifest.launchAnchor.writeManifest(data)
+	}
 	if manifest.storage != nil {
 		return manifest.storage.writeManifest(manifest.ManifestPath, data)
 	}
@@ -438,11 +445,18 @@ func writeRunManifestFileAtomic(path string, data []byte) error {
 }
 
 // LockRunManifest locks the run directory for a manifest state transition.
-// Verified manifests use the anchored handle; ordinary manifests lock the
-// directory path so launchers serialize with completion and status updates.
+// Verified manifests and pinned launch bindings use their anchored handle;
+// other ordinary manifests lock the directory path so launchers serialize with
+// completion and status updates.
 func LockRunManifest(manifest RunManifest) (func(), error) {
 	if manifest.storage != nil && manifest.storage.dir != nil {
 		return manifest.storage.dir.lock()
+	}
+	if manifest.launchAnchor != nil {
+		if err := manifest.launchAnchor.verify(); err != nil {
+			return nil, err
+		}
+		return manifest.launchAnchor.dir.lock()
 	}
 	if strings.TrimSpace(manifest.ManifestPath) == "" {
 		return nil, fmt.Errorf("run manifest path is required for locking")
@@ -459,6 +473,23 @@ func ReloadLockedRunManifest(manifest RunManifest) (RunManifest, error) {
 			return RunManifest{}, err
 		}
 		file, err := manifest.storage.dir.openRead("manifest.json")
+		if err != nil {
+			return RunManifest{}, fmt.Errorf("open persisted run manifest: %w", err)
+		}
+		readData, readErr := io.ReadAll(file)
+		closeErr := file.Close()
+		if readErr != nil {
+			return RunManifest{}, fmt.Errorf("read persisted run manifest: %w", readErr)
+		}
+		if closeErr != nil {
+			return RunManifest{}, fmt.Errorf("close persisted run manifest: %w", closeErr)
+		}
+		data = readData
+	} else if manifest.launchAnchor != nil {
+		if err := manifest.launchAnchor.verify(); err != nil {
+			return RunManifest{}, err
+		}
+		file, err := manifest.launchAnchor.dir.openRead("manifest.json")
 		if err != nil {
 			return RunManifest{}, fmt.Errorf("open persisted run manifest: %w", err)
 		}
@@ -497,14 +528,22 @@ func ReloadLockedRunManifest(manifest RunManifest) (RunManifest, error) {
 	current.storage = manifest.storage
 	current.runDir = manifest.runDir
 	current.runDirInfo = manifest.runDirInfo
+	current.launchAnchor = manifest.launchAnchor
 	return current, nil
 }
 
 // FillStoredResultIdentity copies the verified result identity recorded by
 // the launcher into the manifest before it is written or reported.
 func (m *RunManifest) FillStoredResultIdentity() {
-	if m != nil && m.storage != nil && m.ResultIdentity == "" {
+	if m == nil || m.ResultIdentity != "" {
+		return
+	}
+	if m.storage != nil && m.storage.resultIdentity != "" {
 		m.ResultIdentity = m.storage.resultIdentity
+		return
+	}
+	if m.launchAnchor != nil && m.launchAnchor.resultIdentity != "" {
+		m.ResultIdentity = m.launchAnchor.resultIdentity
 	}
 }
 
@@ -598,9 +637,34 @@ func refreshAndPersistSelectedRunManifest(manifest RunManifest, now time.Time) (
 		current.ResultPath = manifest.ResultPath
 		current.runDir = manifest.runDir
 		current.runDirInfo = manifest.runDirInfo
-		updated, changed, err := RefreshRunManifest(current, now)
+		updated, changed, snapshot, err := refreshRunManifestObserved(current, now, func(m RunManifest, requireSeal, finalized bool) (bool, bool, string, string, int, error) {
+			return inspectRunResultInDir(m, runDir, requireSeal, finalized)
+		})
 		if err != nil {
 			return err
+		}
+		verifyManifestBeforeWrite := func() error {
+			if err := verifySelectedRunPath(manifest); err != nil {
+				return fmt.Errorf("verify selected run directory before write: %w", err)
+			}
+			latest, _, err := readManifestDataFromAnchoredDir(runDir)
+			if err != nil {
+				return fmt.Errorf("reread selected run manifest before write: %w", err)
+			}
+			if !bytes.Equal(latest, data) {
+				return fmt.Errorf("selected run manifest changed during status refresh")
+			}
+			return nil
+		}
+		if strings.EqualFold(strings.TrimSpace(updated.Status), "exited") {
+			if err := reconcileIncompleteResultTransferLockedChecked(runDir, updated, verifyManifestBeforeWrite); err != nil {
+				return err
+			}
+			if !updated.ResultSealRequired {
+				if err := reconcileEmptyOrdinaryReservationChecked(runDir, updated, verifyManifestBeforeWrite); err != nil {
+					return err
+				}
+			}
 		}
 		refreshed = updated
 		if !changed {
@@ -611,7 +675,21 @@ func refreshAndPersistSelectedRunManifest(manifest RunManifest, now time.Time) (
 			return fmt.Errorf("encode run manifest: %w", err)
 		}
 		encoded = append(encoded, '\n')
-		if err := runDir.writeFileAtomic("manifest.json", encoded); err != nil {
+		terminal := !strings.EqualFold(strings.TrimSpace(refreshed.Status), "running")
+		if err := runDir.writeFileAtomicChecked("manifest.json", encoded, func() error {
+			if err := verifyManifestBeforeWrite(); err != nil {
+				return err
+			}
+			if terminal {
+				if err := verifyTerminalResultForPublish(runDir, refreshed, snapshot); err != nil {
+					return err
+				}
+				if err := verifyManifestBeforeWrite(); err != nil {
+					return err
+				}
+			}
+			return nil
+		}); err != nil {
 			return fmt.Errorf("write run manifest: %w", err)
 		}
 		return nil
@@ -635,7 +713,31 @@ func RefreshRunManifest(manifest RunManifest, now time.Time) (RunManifest, bool,
 	return refreshRunManifest(manifest, now, inspectRunResult)
 }
 
+type runResultSnapshot struct {
+	exists     bool
+	hasContent bool
+	digest     string
+	identity   string
+	exitCode   int
+}
+
+func runManifestProcessAlive(manifest RunManifest) bool {
+	if manifest.PID > 0 && runProcessRunning(manifest.PID, manifest.PIDIdentity) {
+		return true
+	}
+	if manifest.SupervisorPID > 0 && manifest.SupervisorPID != manifest.PID &&
+		runProcessRunning(manifest.SupervisorPID, manifest.SupervisorPIDIdentity) {
+		return true
+	}
+	return false
+}
+
 func refreshRunManifest(manifest RunManifest, now time.Time, inspect func(RunManifest, bool, bool) (bool, bool, string, string, int, error)) (RunManifest, bool, error) {
+	refreshed, changed, _, err := refreshRunManifestObserved(manifest, now, inspect)
+	return refreshed, changed, err
+}
+
+func refreshRunManifestObserved(manifest RunManifest, now time.Time, inspect func(RunManifest, bool, bool) (bool, bool, string, string, int, error)) (RunManifest, bool, runResultSnapshot, error) {
 	if now.IsZero() {
 		now = time.Now().UTC()
 	}
@@ -643,17 +745,18 @@ func refreshRunManifest(manifest RunManifest, now time.Time, inspect func(RunMan
 	if normalizedStatus != "running" {
 		if normalizedStatus == "completed" || normalizedStatus == RunStatusNotReviewed {
 			exists, hasContent, digest, identity, exitCode, err := inspect(manifest, manifest.ResultSealRequired, true)
+			snapshot := runResultSnapshot{exists: exists, hasContent: hasContent, digest: digest, identity: identity, exitCode: exitCode}
 			if err != nil {
-				return manifest, false, fmt.Errorf("verify completed run result: %w", err)
+				return manifest, false, snapshot, fmt.Errorf("verify completed run result: %w", err)
 			}
 			if !exists || !hasContent {
-				return manifest, false, fmt.Errorf("completed run result is missing or empty")
+				return manifest, false, snapshot, fmt.Errorf("completed run result is missing or empty")
 			}
 			if exitCode != 0 {
-				return manifest, false, fmt.Errorf("completed run result came from an unsuccessful executor (exit code %d)", exitCode)
+				return manifest, false, snapshot, fmt.Errorf("completed run result came from an unsuccessful executor (exit code %d)", exitCode)
 			}
 			if manifest.ResultSHA256 != "" && digest != manifest.ResultSHA256 {
-				return manifest, false, fmt.Errorf("completed run result changed after completion")
+				return manifest, false, snapshot, fmt.Errorf("completed run result changed after completion")
 			}
 			changed := false
 			if manifest.ResultIdentity == "" && identity != "" {
@@ -668,7 +771,7 @@ func refreshRunManifest(manifest RunManifest, now time.Time, inspect func(RunMan
 			if normalizedStatus == "completed" {
 				notReviewed, err := reviewerRunRecordedWithoutTools(manifest)
 				if err != nil {
-					return manifest, false, err
+					return manifest, false, snapshot, err
 				}
 				if notReviewed {
 					canonicalStatus = RunStatusNotReviewed
@@ -678,27 +781,28 @@ func refreshRunManifest(manifest RunManifest, now time.Time, inspect func(RunMan
 				manifest.Status = canonicalStatus
 				changed = true
 			}
-			return manifest, changed, nil
+			return manifest, changed, snapshot, nil
 		}
-		return manifest, false, nil
+		return manifest, false, runResultSnapshot{}, nil
 	}
 	refreshed := manifest
 	if refreshed.Status != "running" {
 		refreshed.Status = "running"
 	}
 	refreshed.LastObservedAt = now.Format(time.RFC3339)
-	processAlive := manifest.PID > 0 && runProcessRunning(manifest.PID, manifest.PIDIdentity)
+	processAlive := runManifestProcessAlive(manifest)
 	finalized := !processAlive
 	exists, hasContent, digest, identity, exitCode, err := inspect(manifest, manifest.ResultSealRequired && finalized, finalized)
 	afterRunResultInspect()
+	snapshot := runResultSnapshot{exists: exists, hasContent: hasContent, digest: digest, identity: identity, exitCode: exitCode}
 	if err != nil {
-		return manifest, false, fmt.Errorf("verify running run result: %w", err)
+		return manifest, false, snapshot, fmt.Errorf("verify running run result: %w", err)
 	}
 	if exists && hasContent && finalized && exitCode == 0 {
 		status := "completed"
 		notReviewed, err := reviewerRunRecordedWithoutTools(manifest)
 		if err != nil {
-			return manifest, false, err
+			return manifest, false, snapshot, err
 		}
 		if notReviewed {
 			status = RunStatusNotReviewed
@@ -709,16 +813,16 @@ func refreshRunManifest(manifest RunManifest, now time.Time, inspect func(RunMan
 			refreshed.ResultIdentity = identity
 		}
 		refreshed.FinishedAt = refreshed.LastObservedAt
-		return refreshed, true, nil
+		return refreshed, true, snapshot, nil
 	}
 	if manifest.PID > 0 && !processAlive {
 		refreshed.Status = "exited"
 		refreshed.ExitCode = exitCode
 		refreshed.ResultSHA256 = ""
 		refreshed.FinishedAt = refreshed.LastObservedAt
-		return refreshed, true, nil
+		return refreshed, true, snapshot, nil
 	}
-	return refreshed, refreshed.LastObservedAt != manifest.LastObservedAt, nil
+	return refreshed, refreshed.LastObservedAt != manifest.LastObservedAt, snapshot, nil
 }
 
 func FormatRunStart(report RunStartReport) string {
@@ -974,7 +1078,36 @@ func readRunResultBytes(manifest RunManifest) ([]byte, error) {
 	return data, nil
 }
 
+func verifyResultEntryMatches(runDir *anchoredDir, expected os.FileInfo, checkSize bool) error {
+	entry, err := runDir.openRead("result.md")
+	if err != nil {
+		return fmt.Errorf("verify run result directory entry: %w", err)
+	}
+	entryInfo, statErr := entry.Stat()
+	closeErr := entry.Close()
+	if statErr != nil {
+		return fmt.Errorf("inspect run result directory entry: %w", statErr)
+	}
+	if closeErr != nil {
+		return fmt.Errorf("close run result directory entry: %w", closeErr)
+	}
+	if !os.SameFile(expected, entryInfo) {
+		return fmt.Errorf("run result directory entry changed during inspection")
+	}
+	if checkSize && entryInfo.Size() != expected.Size() {
+		return fmt.Errorf("run result directory entry size changed during inspection")
+	}
+	return nil
+}
+
 func inspectRunResultInDir(manifest RunManifest, runDir *anchoredDir, requireSeal bool, finalized bool) (bool, bool, string, string, int, error) {
+	pending, pendingErr := runResultTransferPending(runDir)
+	if pendingErr != nil {
+		return false, false, "", "", 0, fmt.Errorf("inspect run result transfer marker: %w", pendingErr)
+	}
+	if pending {
+		return false, false, "", "", 0, nil
+	}
 	seal, sealErr := readRunResultSeal(runDir)
 	if sealErr != nil {
 		return false, false, "", "", 0, fmt.Errorf("read run result seal: %w", sealErr)
@@ -984,6 +1117,20 @@ func inspectRunResultInDir(manifest RunManifest, runDir *anchoredDir, requireSea
 		if os.IsNotExist(err) {
 			if seal != nil {
 				return false, false, "", "", 0, fmt.Errorf("sealed run result is missing")
+			}
+			markerIdentity, markerDigest, markerInfo, markerErr := readResultTransferCompleteMarkerInfo(runDir)
+			if markerErr != nil {
+				return false, false, "", "", 0, fmt.Errorf("inspect missing run result transfer completion marker: %w", markerErr)
+			}
+			if markerInfo != nil {
+				if err := validateCommittedResultTransferCompleteMarker(markerIdentity, markerDigest); err != nil {
+					return false, false, "", "", 0, fmt.Errorf("inspect missing run result transfer completion marker: %w", err)
+				}
+				if manifest.ResultSealRequired || manifest.ResultIdentity == "" ||
+					markerIdentity != manifest.ResultIdentity ||
+					!strings.EqualFold(markerDigest, sha256HexBytes(nil)) {
+					return false, false, "", "", 0, fmt.Errorf("run result is missing for committed transfer completion marker")
+				}
 			}
 			return false, false, "", "", 0, nil
 		}
@@ -1018,8 +1165,40 @@ func inspectRunResultInDir(manifest RunManifest, runDir *anchoredDir, requireSea
 	if seal != nil {
 		exitCode = seal.ExitCode
 	}
+	pendingAfter, pendingAfterErr := runResultTransferPending(runDir)
+	if pendingAfterErr != nil {
+		return false, false, "", "", 0, fmt.Errorf("inspect run result transfer marker after read: %w", pendingAfterErr)
+	}
+	if pendingAfter {
+		return false, false, "", "", 0, nil
+	}
+	if entryErr := verifyResultEntryMatches(runDir, info, finalized); entryErr != nil {
+		if !finalized {
+			// A live supervisor may remove or finalize the transient reservation
+			// while an unfinalized result is being inspected. Keep the run live
+			// and enforce strict identity checks after process exit.
+			return false, false, "", "", 0, nil
+		}
+		return false, false, "", "", 0, entryErr
+	}
+	sealAfter, sealAfterErr := readRunResultSeal(runDir)
+	if sealAfterErr != nil {
+		return false, false, "", "", 0, fmt.Errorf("read run result seal after inspection: %w", sealAfterErr)
+	}
 	if !finalized {
+		// A live supervisor may publish its seal while an unfinalized result is
+		// being inspected. Keep reporting the running state; the finalized
+		// refresh after supervisor exit enforces the strict seal checks.
+		if sealAfter != nil {
+			exitCode = sealAfter.ExitCode
+		}
 		return true, hasContent, digest, identity, exitCode, nil
+	}
+	if (seal == nil) != (sealAfter == nil) {
+		return false, false, "", "", 0, fmt.Errorf("run result seal changed during inspection")
+	}
+	if seal != nil && *seal != *sealAfter {
+		return false, false, "", "", 0, fmt.Errorf("run result seal changed during inspection")
 	}
 	if afterInfo.Size() != info.Size() || int64(len(data)) != info.Size() {
 		return false, false, "", "", 0, fmt.Errorf("run result changed during inspection")
@@ -1029,6 +1208,21 @@ func inspectRunResultInDir(manifest RunManifest, runDir *anchoredDir, requireSea
 	}
 	if err := verifyRunResultSeal(seal, identity, info.Size(), digest); err != nil {
 		return false, false, "", "", 0, err
+	}
+	markerIdentity, markerDigest, markerInfo, markerErr := readResultTransferCompleteMarkerInfo(runDir)
+	if markerErr != nil {
+		return false, false, "", "", 0, fmt.Errorf("read result transfer completion marker: %w", markerErr)
+	}
+	if markerInfo != nil {
+		if err := validateCommittedResultTransferCompleteMarker(markerIdentity, markerDigest); err != nil {
+			return false, false, "", "", 0, fmt.Errorf("read result transfer completion marker: %w", err)
+		}
+		if markerIdentity != identity {
+			return false, false, "", "", 0, fmt.Errorf("run result identity does not match transfer completion marker")
+		}
+		if !strings.EqualFold(markerDigest, digest) {
+			return false, false, "", "", 0, fmt.Errorf("run result content does not match transfer completion marker")
+		}
 	}
 	return true, hasContent, digest, identity, exitCode, nil
 }

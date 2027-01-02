@@ -3,6 +3,7 @@
 package gira
 
 import (
+	"bytes"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
@@ -41,7 +42,7 @@ func openVerifiedExistingDirPath(path string) (*anchoredDir, error) {
 }
 
 func markSupervisorFDsCloseOnExec() {
-	for _, fd := range []int{3, 4, 5, 6} {
+	for _, fd := range []int{3, 4, 5, 6, 7} {
 		unix.CloseOnExec(fd)
 	}
 }
@@ -53,11 +54,669 @@ func procInitialDirPath(dir *anchoredDir) string {
 	return fmt.Sprintf("/proc/%d/fd/%d", os.Getpid(), int(dir.file.Fd()))
 }
 
+type executorOutputAlias struct {
+	parent       *os.File
+	dirFile      *os.File
+	file         *os.File
+	dirName      string
+	dirInfo      os.FileInfo
+	dirIdentity  string
+	fileInfo     os.FileInfo
+	fileIdentity string
+}
+
+// prepareExecutorOutputAlias creates a private single-link output file in a
+// hidden sibling directory of the anchored run directory. Executors such as
+// codex reject both proc fd symlinks and multi-link files, so the supervisor
+// lets the executor write this regular file and then copies the bytes into the
+// pinned result inode itself. The parent keeps the parent-directory handle so
+// abort paths can remove the private directory even if the supervisor is
+// killed before its own cleanup runs, and passes the directory and file
+// identities to the supervisor so it never trusts a replacement created before
+// supervisor startup.
+func prepareExecutorOutputAlias(dir *anchoredDir) (*executorOutputAlias, error) {
+	if dir == nil {
+		return nil, fmt.Errorf("run directory handle is unavailable")
+	}
+	runFD, err := dir.dirFD()
+	if err != nil {
+		return nil, err
+	}
+	parentFD, err := unix.Openat(runFD, "..", dirHandleFlags(), 0)
+	if err != nil {
+		return nil, fmt.Errorf("open executor output parent directory: %w", err)
+	}
+	parent := os.NewFile(uintptr(parentFD), "gira-result-alias-parent")
+	if parent == nil {
+		_ = unix.Close(parentFD)
+		return nil, fmt.Errorf("wrap executor output parent directory descriptor")
+	}
+	for attempt := 0; attempt < 5; attempt++ {
+		var random [16]byte
+		if _, err := rand.Read(random[:]); err != nil {
+			_ = parent.Close()
+			return nil, fmt.Errorf("generate executor output directory name: %w", err)
+		}
+		dirName := ".gira-executor-" + hex.EncodeToString(random[:])
+		if err := unix.Mkdirat(parentFD, dirName, 0o700); err != nil {
+			if err == unix.EEXIST {
+				continue
+			}
+			_ = parent.Close()
+			return nil, fmt.Errorf("create executor output directory: %w", err)
+		}
+		aliasDirFD, err := unix.Openat(parentFD, dirName, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+		if err != nil {
+			_ = unix.Unlinkat(parentFD, dirName, unix.AT_REMOVEDIR)
+			_ = parent.Close()
+			return nil, fmt.Errorf("open executor output directory: %w", err)
+		}
+		aliasDir := os.NewFile(uintptr(aliasDirFD), dirName)
+		dirInfo, dirStatErr := aliasDir.Stat()
+		if dirStatErr != nil {
+			_ = aliasDir.Close()
+			_ = unix.Unlinkat(parentFD, dirName, unix.AT_REMOVEDIR)
+			_ = parent.Close()
+			return nil, fmt.Errorf("inspect executor output directory: %w", dirStatErr)
+		}
+		dirIdentity := fileSystemIdentity(aliasDir, dirInfo)
+		fileFD, err := unix.Openat(aliasDirFD, "result.md", unix.O_WRONLY|unix.O_CREAT|unix.O_EXCL|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0o600)
+		if err != nil {
+			_ = aliasDir.Close()
+			_ = unix.Unlinkat(parentFD, dirName, unix.AT_REMOVEDIR)
+			_ = parent.Close()
+			return nil, fmt.Errorf("create executor output file: %w", err)
+		}
+		file := os.NewFile(uintptr(fileFD), "executor-output")
+		fileInfo, fileStatErr := file.Stat()
+		fileIdentity := ""
+		if fileStatErr == nil {
+			fileIdentity = fileSystemIdentity(file, fileInfo)
+		}
+		if fileStatErr != nil || dirIdentity == "" || fileIdentity == "" {
+			_ = file.Close()
+			_ = aliasDir.Close()
+			_ = removeExecutorOutputDir(parentFD, dirName, dirInfo, dirIdentity, fileIdentity, false)
+			_ = parent.Close()
+			switch {
+			case fileStatErr != nil:
+				return nil, fmt.Errorf("inspect executor output file: %w", fileStatErr)
+			case dirIdentity == "":
+				return nil, fmt.Errorf("executor output directory identity is unavailable")
+			default:
+				return nil, fmt.Errorf("executor output file identity is unavailable")
+			}
+		}
+		return &executorOutputAlias{
+			parent:       parent,
+			dirFile:      aliasDir,
+			file:         file,
+			dirName:      dirName,
+			dirInfo:      dirInfo,
+			dirIdentity:  dirIdentity,
+			fileInfo:     fileInfo,
+			fileIdentity: fileIdentity,
+		}, nil
+	}
+	_ = parent.Close()
+	return nil, fmt.Errorf("could not allocate a unique executor output directory")
+}
+
+func (a *executorOutputAlias) parentDescriptor() *os.File {
+	if a == nil {
+		return nil
+	}
+	return a.parent
+}
+
+func (a *executorOutputAlias) closeParent() {
+	if a == nil {
+		return
+	}
+	if a.parent != nil {
+		_ = a.parent.Close()
+		a.parent = nil
+	}
+	if a.dirFile != nil {
+		_ = a.dirFile.Close()
+		a.dirFile = nil
+	}
+	if a.file != nil {
+		_ = a.file.Close()
+		a.file = nil
+	}
+}
+
+func (a *executorOutputAlias) cleanup() error {
+	if a == nil || a.parent == nil {
+		return nil
+	}
+	return removeExecutorOutputDir(int(a.parent.Fd()), a.dirName, a.dirInfo, a.dirIdentity, a.fileIdentity, true)
+}
+
+func removeExecutorOutputDir(parentFD int, dirName string, expectedDirInfo os.FileInfo, expectedDirIdentity, expectedFileIdentity string, strictFile bool) error {
+	dirFD, err := unix.Openat(parentFD, dirName, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+	if err != nil {
+		if errors.Is(err, unix.ENOENT) {
+			return nil
+		}
+		return fmt.Errorf("open executor output directory for cleanup: %w", err)
+	}
+	dirFile := os.NewFile(uintptr(dirFD), dirName)
+	dirInfo, statErr := dirFile.Stat()
+	if statErr != nil {
+		_ = dirFile.Close()
+		return fmt.Errorf("inspect executor output directory for cleanup: %w", statErr)
+	}
+	if (expectedDirInfo != nil && !os.SameFile(expectedDirInfo, dirInfo)) ||
+		(expectedDirIdentity != "" && fileSystemIdentity(dirFile, dirInfo) != expectedDirIdentity) {
+		_ = dirFile.Close()
+		return fmt.Errorf("executor output directory changed before cleanup")
+	}
+	var cleanupErr error
+	entryFD, openErr := unix.Openat(dirFD, "result.md", unix.O_RDONLY|unix.O_NONBLOCK|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+	switch {
+	case openErr == nil:
+		entry := os.NewFile(uintptr(entryFD), filepath.Join(dirName, "result.md"))
+		entryInfo, entryStatErr := entry.Stat()
+		entryIdentity := ""
+		if entryStatErr == nil {
+			entryIdentity = fileSystemIdentity(entry, entryInfo)
+		}
+		_ = entry.Close()
+		if entryStatErr != nil {
+			cleanupErr = fmt.Errorf("inspect executor output entry for cleanup: %w", entryStatErr)
+		} else if strictFile && (expectedFileIdentity == "" || entryIdentity != expectedFileIdentity) {
+			cleanupErr = fmt.Errorf("executor output file changed before cleanup")
+		} else if unlinkErr := unix.Unlinkat(dirFD, "result.md", 0); unlinkErr != nil && !errors.Is(unlinkErr, unix.ENOENT) {
+			cleanupErr = fmt.Errorf("remove executor output entry: %w", unlinkErr)
+		}
+	case errors.Is(openErr, unix.ENOENT):
+	default:
+		cleanupErr = fmt.Errorf("open executor output entry for cleanup: %w", openErr)
+	}
+	if closeErr := dirFile.Close(); closeErr != nil && cleanupErr == nil {
+		cleanupErr = fmt.Errorf("close executor output directory during cleanup: %w", closeErr)
+	}
+	if cleanupErr == nil {
+		if err := unix.Unlinkat(parentFD, dirName, unix.AT_REMOVEDIR); err != nil && !errors.Is(err, unix.ENOENT) {
+			cleanupErr = fmt.Errorf("remove executor output directory: %w", err)
+		}
+	}
+	return cleanupErr
+}
+
+type supervisorResultAlias struct {
+	parentFile   *os.File
+	dirName      string
+	dirInfo      os.FileInfo
+	dirIdentity  string
+	dirFile      *os.File
+	entry        *os.File
+	fileIdentity string
+	filePath     string
+	info         os.FileInfo
+}
+
+var beforeResultSourceRecheck = func() {}
+
+func openSupervisorResultAlias(parentFile *os.File, dirName, expectedDirIdentity, expectedFileIdentity string) (*supervisorResultAlias, error) {
+	if parentFile == nil {
+		return nil, fmt.Errorf("executor output parent directory descriptor is unavailable")
+	}
+	if dirName == "" || filepath.Base(dirName) != dirName {
+		return nil, fmt.Errorf("invalid executor output directory name %q", dirName)
+	}
+	if expectedDirIdentity == "" || expectedFileIdentity == "" {
+		return nil, fmt.Errorf("executor output identities are unavailable")
+	}
+	parentFD := int(parentFile.Fd())
+	parentPath, err := os.Readlink(fmt.Sprintf("/proc/self/fd/%d", parentFD))
+	if err != nil || !filepath.IsAbs(parentPath) {
+		_ = parentFile.Close()
+		if err != nil {
+			return nil, fmt.Errorf("resolve executor output parent directory path: %w", err)
+		}
+		return nil, fmt.Errorf("executor output parent directory path %q is not absolute", parentPath)
+	}
+	dirFD, err := unix.Openat(parentFD, dirName, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+	if err != nil {
+		_ = parentFile.Close()
+		return nil, fmt.Errorf("open executor output directory: %w", err)
+	}
+	dirFile := os.NewFile(uintptr(dirFD), dirName)
+	if dirFile == nil {
+		_ = unix.Close(dirFD)
+		_ = parentFile.Close()
+		return nil, fmt.Errorf("wrap executor output directory descriptor")
+	}
+	dirInfo, statErr := dirFile.Stat()
+	if statErr != nil {
+		_ = dirFile.Close()
+		_ = parentFile.Close()
+		return nil, fmt.Errorf("inspect executor output directory: %w", statErr)
+	}
+	dirIdentity := fileSystemIdentity(dirFile, dirInfo)
+	if dirIdentity == "" || dirIdentity != expectedDirIdentity {
+		_ = dirFile.Close()
+		_ = parentFile.Close()
+		return nil, fmt.Errorf("executor output directory changed before supervisor startup")
+	}
+	entryFD, err := unix.Openat(dirFD, "result.md", unix.O_RDONLY|unix.O_NONBLOCK|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+	if err != nil {
+		_ = dirFile.Close()
+		_ = parentFile.Close()
+		return nil, fmt.Errorf("open executor output file: %w", err)
+	}
+	entry := os.NewFile(uintptr(entryFD), filepath.Join(parentPath, dirName, "result.md"))
+	if entry == nil {
+		_ = unix.Close(entryFD)
+		_ = dirFile.Close()
+		_ = parentFile.Close()
+		return nil, fmt.Errorf("wrap executor output file descriptor")
+	}
+	info, infoErr := entry.Stat()
+	var stat unix.Stat_t
+	statErr = unix.Fstat(entryFD, &stat)
+	fileIdentity := ""
+	if infoErr == nil {
+		fileIdentity = fileSystemIdentity(entry, info)
+	}
+	if infoErr != nil || statErr != nil || !info.Mode().IsRegular() || stat.Nlink != 1 || fileIdentity == "" || fileIdentity != expectedFileIdentity {
+		_ = entry.Close()
+		_ = dirFile.Close()
+		_ = parentFile.Close()
+		switch {
+		case infoErr != nil:
+			return nil, fmt.Errorf("inspect executor output file: %w", infoErr)
+		case statErr != nil:
+			return nil, fmt.Errorf("inspect executor output file links: %w", statErr)
+		case !info.Mode().IsRegular():
+			return nil, fmt.Errorf("executor output is not a regular file")
+		case stat.Nlink != 1:
+			return nil, fmt.Errorf("executor output has multiple hard links")
+		default:
+			return nil, fmt.Errorf("executor output file changed before supervisor startup")
+		}
+	}
+	return &supervisorResultAlias{
+		parentFile:   parentFile,
+		dirName:      dirName,
+		dirInfo:      dirInfo,
+		dirIdentity:  dirIdentity,
+		dirFile:      dirFile,
+		entry:        entry,
+		fileIdentity: fileIdentity,
+		filePath:     filepath.Join(parentPath, dirName, "result.md"),
+		info:         info,
+	}, nil
+}
+
+func (a *supervisorResultAlias) copyToResult(resultFile *os.File) (string, error) {
+	if a == nil || resultFile == nil {
+		return "", fmt.Errorf("executor output alias or result descriptor is unavailable")
+	}
+	if a.dirFile == nil || a.entry == nil {
+		return "", fmt.Errorf("executor output directory or source descriptor is unavailable")
+	}
+	entryFD, err := unix.Openat(int(a.dirFile.Fd()), "result.md", unix.O_RDONLY|unix.O_NONBLOCK|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+	if err != nil {
+		return "", fmt.Errorf("open executor output for transfer: %w", err)
+	}
+	entry := os.NewFile(uintptr(entryFD), a.filePath)
+	if entry == nil {
+		_ = unix.Close(entryFD)
+		return "", fmt.Errorf("wrap executor output descriptor for transfer")
+	}
+	defer entry.Close()
+	info, err := entry.Stat()
+	if err != nil {
+		return "", fmt.Errorf("inspect executor output before transfer: %w", err)
+	}
+	if !info.Mode().IsRegular() || !os.SameFile(a.info, info) {
+		return "", fmt.Errorf("executor output changed before transfer")
+	}
+	var stat unix.Stat_t
+	if err := unix.Fstat(entryFD, &stat); err != nil {
+		return "", fmt.Errorf("inspect executor output links: %w", err)
+	}
+	if stat.Nlink != 1 {
+		return "", fmt.Errorf("executor output has multiple hard links")
+	}
+	expectedSize := info.Size()
+	if err := resultFile.Truncate(0); err != nil {
+		return "", fmt.Errorf("truncate reserved run result: %w", err)
+	}
+	if _, err := resultFile.Seek(0, io.SeekStart); err != nil {
+		return "", fmt.Errorf("seek reserved run result: %w", err)
+	}
+	h := sha256.New()
+	written, copyErr := io.Copy(io.MultiWriter(resultFile, h), io.LimitReader(entry, expectedSize+1))
+	if copyErr != nil {
+		return "", fmt.Errorf("copy executor output to reserved run result: %w", copyErr)
+	}
+	if written != expectedSize {
+		return "", fmt.Errorf("executor output changed during transfer: copied %d of %d bytes", written, expectedSize)
+	}
+	resultInfo, err := resultFile.Stat()
+	if err != nil {
+		return "", fmt.Errorf("inspect reserved run result after transfer: %w", err)
+	}
+	if resultInfo.Size() != expectedSize {
+		return "", fmt.Errorf("reserved run result size %d does not match transferred %d bytes", resultInfo.Size(), expectedSize)
+	}
+	beforeResultSourceRecheck()
+	recheckFD, err := unix.Openat(int(a.dirFile.Fd()), "result.md", unix.O_RDONLY|unix.O_NONBLOCK|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+	if err != nil {
+		return "", fmt.Errorf("reopen executor output after transfer: %w", err)
+	}
+	recheck := os.NewFile(uintptr(recheckFD), a.filePath)
+	if recheck == nil {
+		_ = unix.Close(recheckFD)
+		return "", fmt.Errorf("wrap executor output descriptor after transfer")
+	}
+	recheckInfo, recheckStatErr := recheck.Stat()
+	var recheckStat unix.Stat_t
+	recheckFstatErr := unix.Fstat(recheckFD, &recheckStat)
+	if recheckStatErr != nil || recheckFstatErr != nil {
+		_ = recheck.Close()
+		if recheckStatErr != nil {
+			return "", fmt.Errorf("inspect executor output after transfer: %w", recheckStatErr)
+		}
+		return "", fmt.Errorf("inspect executor output links after transfer: %w", recheckFstatErr)
+	}
+	if !recheckInfo.Mode().IsRegular() || !os.SameFile(a.info, recheckInfo) || recheckStat.Nlink != 1 {
+		_ = recheck.Close()
+		return "", fmt.Errorf("executor output entry changed during transfer")
+	}
+	if recheckInfo.Size() != expectedSize {
+		_ = recheck.Close()
+		return "", fmt.Errorf("executor output changed during transfer")
+	}
+	h2 := sha256.New()
+	recheckWritten, recheckCopyErr := io.Copy(h2, io.LimitReader(recheck, expectedSize+1))
+	recheckCloseErr := recheck.Close()
+	if recheckCopyErr != nil {
+		return "", fmt.Errorf("reread executor output after transfer: %w", recheckCopyErr)
+	}
+	if recheckCloseErr != nil {
+		return "", fmt.Errorf("close executor output after transfer: %w", recheckCloseErr)
+	}
+	if recheckWritten != expectedSize || !bytes.Equal(h.Sum(nil), h2.Sum(nil)) {
+		return "", fmt.Errorf("executor output changed during transfer")
+	}
+	if err := resultFile.Sync(); err != nil {
+		return "", fmt.Errorf("sync reserved run result after transfer: %w", err)
+	}
+	return hex.EncodeToString(h.Sum(nil)), nil
+}
+
+func verifyReservedResultDigest(resultFile, dirFile *os.File, expectedDigest string) error {
+	if resultFile == nil || dirFile == nil {
+		return fmt.Errorf("reserved result or run directory descriptor is unavailable")
+	}
+	expectedDigest = strings.TrimSpace(expectedDigest)
+	if expectedDigest == "" {
+		return fmt.Errorf("transferred result digest is unavailable")
+	}
+	resultInfo, err := resultFile.Stat()
+	if err != nil {
+		return fmt.Errorf("inspect reserved run result descriptor: %w", err)
+	}
+	dir := &anchoredDir{file: dirFile}
+	entry, err := dir.openRead("result.md")
+	if err != nil {
+		return fmt.Errorf("open reserved run result for digest verification: %w", err)
+	}
+	entryInfo, statErr := entry.Stat()
+	if statErr != nil {
+		_ = entry.Close()
+		return fmt.Errorf("inspect reserved run result for digest verification: %w", statErr)
+	}
+	if !os.SameFile(resultInfo, entryInfo) || entryInfo.Size() != resultInfo.Size() {
+		_ = entry.Close()
+		return fmt.Errorf("reserved run result path changed before digest verification")
+	}
+	h := sha256.New()
+	written, copyErr := io.Copy(h, io.LimitReader(entry, resultInfo.Size()+1))
+	closeErr := entry.Close()
+	if copyErr != nil {
+		return fmt.Errorf("hash reserved run result: %w", copyErr)
+	}
+	if closeErr != nil {
+		return fmt.Errorf("close reserved run result for digest verification: %w", closeErr)
+	}
+	if written != resultInfo.Size() || hex.EncodeToString(h.Sum(nil)) != expectedDigest {
+		return fmt.Errorf("reserved run result bytes do not match transferred executor output")
+	}
+	afterInfo, afterErr := resultFile.Stat()
+	if afterErr != nil {
+		return fmt.Errorf("recheck reserved run result descriptor: %w", afterErr)
+	}
+	if afterInfo.Size() != resultInfo.Size() {
+		return fmt.Errorf("reserved run result changed during digest verification")
+	}
+	return nil
+}
+func (a *supervisorResultAlias) cleanup() error {
+	if a == nil {
+		return nil
+	}
+	var cleanupErr error
+	if a.dirFile != nil {
+		dirFD := int(a.dirFile.Fd())
+		if err := unix.Unlinkat(dirFD, "result.md", 0); err != nil && !errors.Is(err, unix.ENOENT) {
+			if errors.Is(err, unix.EISDIR) || errors.Is(err, unix.EPERM) {
+				if retryErr := unix.Unlinkat(dirFD, "result.md", unix.AT_REMOVEDIR); retryErr != nil && !errors.Is(retryErr, unix.ENOENT) {
+					cleanupErr = fmt.Errorf("remove executor output entry: %w", retryErr)
+				}
+			} else {
+				cleanupErr = fmt.Errorf("remove executor output entry: %w", err)
+			}
+		}
+		if closeErr := a.dirFile.Close(); closeErr != nil && cleanupErr == nil {
+			cleanupErr = fmt.Errorf("close executor output directory: %w", closeErr)
+		}
+		a.dirFile = nil
+	}
+	if a.entry != nil {
+		if closeErr := a.entry.Close(); closeErr != nil && cleanupErr == nil {
+			cleanupErr = fmt.Errorf("close executor output source: %w", closeErr)
+		}
+		a.entry = nil
+	}
+	if a.parentFile != nil {
+		if cleanupErr == nil {
+			if err := removeExecutorOutputDir(int(a.parentFile.Fd()), a.dirName, a.dirInfo, a.dirIdentity, a.fileIdentity, false); err != nil {
+				cleanupErr = err
+			}
+		}
+		if closeErr := a.parentFile.Close(); closeErr != nil && cleanupErr == nil {
+			cleanupErr = fmt.Errorf("close executor output parent directory: %w", closeErr)
+		}
+		a.parentFile = nil
+	}
+	return cleanupErr
+}
+
+func markResultTransferPending(dirFile *os.File) error {
+	if dirFile == nil {
+		return fmt.Errorf("run directory descriptor is unavailable")
+	}
+	fd, err := unix.Openat(int(dirFile.Fd()), runResultTransferMarkerName, unix.O_WRONLY|unix.O_CREAT|unix.O_EXCL|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0o600)
+	if err != nil {
+		return fmt.Errorf("create result transfer marker: %w", err)
+	}
+	return unix.Close(fd)
+}
+
+func clearResultTransferMarker(dirFile *os.File) error {
+	if dirFile == nil {
+		return fmt.Errorf("run directory descriptor is unavailable")
+	}
+	if err := unix.Unlinkat(int(dirFile.Fd()), runResultTransferMarkerName, 0); err != nil && !errors.Is(err, unix.ENOENT) {
+		return fmt.Errorf("remove result transfer marker: %w", err)
+	}
+	return nil
+}
+
+func writeResultTransferCompleteMarker(dirFile *os.File, identity, digest string) error {
+	if dirFile == nil {
+		return fmt.Errorf("run directory descriptor is unavailable")
+	}
+	if identity == "" {
+		return fmt.Errorf("result identity is unavailable")
+	}
+	content := identity + "\n"
+	if digest != "" {
+		content += digest + "\n"
+	}
+	dir := &anchoredDir{file: dirFile}
+	if err := dir.writeFileAtomic(runResultTransferredMarkerName, []byte(content)); err != nil {
+		return fmt.Errorf("write result transfer completion marker: %w", err)
+	}
+	return nil
+}
+
+func clearResultTransferCompleteMarker(dirFile *os.File) error {
+	if dirFile == nil {
+		return fmt.Errorf("run directory descriptor is unavailable")
+	}
+	if err := unix.Unlinkat(int(dirFile.Fd()), runResultTransferredMarkerName, 0); err != nil && !errors.Is(err, unix.ENOENT) {
+		return fmt.Errorf("remove result transfer completion marker: %w", err)
+	}
+	return nil
+}
+
+// abandonSupervisorResult removes the pinned result reservation after a failed
+// output transfer so partial bytes cannot be published as a completed ordinary
+// result. It verifies that removal actually left the reserved pathname absent
+// or empty, and truncates the held inode as a fallback when quarantine
+// restoration or another cleanup failure leaves the partial entry behind.
+func abandonSupervisorResult(resultFile, dirFile *os.File, lock bool) error {
+	return abandonSupervisorResultMarkers(resultFile, dirFile, lock, true)
+}
+
+func abandonSupervisorResultWithoutMarkerCleanup(resultFile, dirFile *os.File, lock bool) error {
+	return abandonSupervisorResultMarkers(resultFile, dirFile, lock, false)
+}
+
+func abandonSupervisorResultMarkers(resultFile, dirFile *os.File, lock bool, clearMarkers bool) error {
+	var errs []error
+	var info os.FileInfo
+	if resultFile != nil {
+		if current, err := resultFile.Stat(); err != nil {
+			errs = append(errs, fmt.Errorf("inspect incomplete run result: %w", err))
+		} else {
+			info = current
+		}
+	}
+	safe := false
+	if dirFile != nil && info != nil {
+		dir := &anchoredDir{file: dirFile}
+		unlock := func() {}
+		lockOK := !lock
+		if lock {
+			if u, err := dir.lock(); err != nil {
+				errs = append(errs, fmt.Errorf("lock run directory for incomplete result cleanup: %w", err))
+			} else {
+				unlock = u
+				lockOK = true
+			}
+		}
+		if lockOK {
+			if err := dir.removeIfMatchesChecked("result.md", info, false); err != nil {
+				errs = append(errs, fmt.Errorf("remove incomplete run result: %w", err))
+			}
+			file, openErr := dir.openRead("result.md")
+			if openErr != nil {
+				if errors.Is(openErr, fs.ErrNotExist) || os.IsNotExist(openErr) {
+					safe = true
+				} else if resultFile != nil {
+					// A restored entry may be unreadable for inspection (for example a
+					// transient open failure or restrictive mode). Truncate the pinned
+					// reservation through its held descriptor as the fallback.
+					if truncErr := resultFile.Truncate(0); truncErr != nil {
+						errs = append(errs, fmt.Errorf("truncate incomplete run result: %w", truncErr))
+					} else if heldInfo, heldStatErr := resultFile.Stat(); heldStatErr != nil {
+						errs = append(errs, fmt.Errorf("inspect truncated incomplete run result: %w", heldStatErr))
+					} else if heldInfo.Size() == 0 {
+						safe = true
+					} else {
+						errs = append(errs, fmt.Errorf("incomplete run result remained nonempty after truncation"))
+					}
+				} else {
+					errs = append(errs, fmt.Errorf("verify incomplete result removal: %w", openErr))
+				}
+			} else {
+				entryInfo, entryStatErr := file.Stat()
+				if entryStatErr != nil {
+					_ = file.Close()
+					errs = append(errs, fmt.Errorf("inspect incomplete result after removal: %w", entryStatErr))
+				} else if !os.SameFile(info, entryInfo) {
+					// A different inode occupies result.md; the held partial reservation
+					// is no longer exposed at the result pathname.
+					_ = file.Close()
+					safe = true
+				} else if resultFile != nil {
+					if truncErr := resultFile.Truncate(0); truncErr != nil {
+						_ = file.Close()
+						errs = append(errs, fmt.Errorf("truncate incomplete run result: %w", truncErr))
+					} else if verifyInfo, verifyStatErr := file.Stat(); verifyStatErr != nil {
+						_ = file.Close()
+						errs = append(errs, fmt.Errorf("inspect truncated incomplete result: %w", verifyStatErr))
+					} else {
+						_ = file.Close()
+						if verifyInfo.Size() == 0 {
+							safe = true
+						} else {
+							errs = append(errs, fmt.Errorf("incomplete run result remained nonempty after truncation"))
+						}
+					}
+				} else {
+					_ = file.Close()
+				}
+			}
+		}
+		if safe && clearMarkers {
+			if err := clearResultTransferCompleteMarker(dirFile); err != nil {
+				errs = append(errs, err)
+			} else if err := clearResultTransferMarker(dirFile); err != nil {
+				errs = append(errs, err)
+			}
+		}
+		unlock()
+		_ = dir.close()
+		dirFile = nil
+	}
+	if resultFile != nil {
+		_ = resultFile.Close()
+	}
+	if dirFile != nil {
+		_ = dirFile.Close()
+	}
+	if !safe && len(errs) == 0 {
+		errs = append(errs, fmt.Errorf("incomplete run result could not be cleared"))
+	}
+	return errors.Join(errs...)
+}
+
 func (d *anchoredDir) identityInfo() (os.FileInfo, error) {
 	if d == nil || d.file == nil {
 		return nil, fmt.Errorf("verified directory handle is closed")
 	}
 	return d.file.Stat()
+}
+
+func (d *anchoredDir) identityString() string {
+	if d == nil || d.file == nil {
+		return ""
+	}
+	info, err := d.file.Stat()
+	if err != nil {
+		return ""
+	}
+	return fileSystemIdentity(d.file, info)
 }
 
 var verifiedExecutorBindingSupported = platformVerifiedExecutorSupported
@@ -369,20 +1028,36 @@ func (d *anchoredDir) resultHasContent(name string) (bool, error) {
 	return info.Size() > 0, nil
 }
 
-func cleanupVerifiedResultDescriptors(resultFile, dirFile *os.File, exitCode int) error {
+func cleanupVerifiedResultDescriptors(resultFile, dirFile *os.File, exitCode int, expectedDigest string) error {
 	var cleanupErr error
 	if resultFile != nil && dirFile != nil {
 		info, statErr := resultFile.Stat()
 		if statErr != nil {
 			cleanupErr = fmt.Errorf("inspect supervisor result descriptor: %w", statErr)
 		} else if info.Size() == 0 {
-			dir := &anchoredDir{file: dirFile}
-			cleanupErr = dir.removeIfMatches("result.md", info)
-			_ = dir.close()
-			dirFile = nil
+			if expectedDigest == "" || !strings.EqualFold(expectedDigest, sha256HexBytes(nil)) {
+				cleanupErr = fmt.Errorf("verified run result was truncated to zero bytes after transfer")
+			} else {
+				dir := &anchoredDir{file: dirFile}
+				cleanupErr = dir.removeIfMatches("result.md", info)
+				if cleanupErr == nil {
+					cleanupErr = verifyRunEntryAbsent(dir, "result.md")
+				}
+				if cleanupErr == nil {
+					cleanupErr = clearResultTransferMarker(dirFile)
+				}
+				_ = dir.close()
+				dirFile = nil
+			}
 		} else {
 			dir := &anchoredDir{file: dirFile}
-			cleanupErr = writeVerifiedResultSeal(dir, resultFile, info, exitCode)
+			cleanupErr = writeVerifiedResultSeal(dir, resultFile, info, exitCode, expectedDigest)
+			if cleanupErr == nil {
+				cleanupErr = writeResultTransferCompleteMarker(dirFile, fileSystemIdentity(resultFile, info), expectedDigest)
+			}
+			if cleanupErr == nil {
+				cleanupErr = clearResultTransferMarker(dirFile)
+			}
 		}
 	}
 	if dirFile != nil {
@@ -394,7 +1069,61 @@ func cleanupVerifiedResultDescriptors(resultFile, dirFile *os.File, exitCode int
 	return cleanupErr
 }
 
-func writeVerifiedResultSeal(dir *anchoredDir, resultFile *os.File, resultInfo os.FileInfo, exitCode int) error {
+func verifyRunEntryAbsent(dir *anchoredDir, name string) error {
+	file, err := dir.openRead(name)
+	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) || os.IsNotExist(err) {
+			return nil
+		}
+		return fmt.Errorf("verify %s removal: %w", name, err)
+	}
+	info, statErr := file.Stat()
+	_ = file.Close()
+	if statErr != nil {
+		return fmt.Errorf("inspect %s after removal: %w", name, statErr)
+	}
+	return fmt.Errorf("%s remained after cleanup (size %d)", name, info.Size())
+}
+
+func cleanupHeldResultDescriptor(resultFile, dirFile *os.File, expectedDigest string) error {
+	var cleanupErr error
+	if resultFile != nil && dirFile != nil {
+		dir := &anchoredDir{file: dirFile}
+		unlock, lockErr := dir.lock()
+		if lockErr != nil {
+			cleanupErr = fmt.Errorf("lock held result directory: %w", lockErr)
+		} else {
+			info, statErr := resultFile.Stat()
+			if statErr != nil {
+				cleanupErr = fmt.Errorf("inspect held result descriptor: %w", statErr)
+			} else if info.Size() == 0 {
+				if expectedDigest == "" || !strings.EqualFold(expectedDigest, sha256HexBytes(nil)) {
+					cleanupErr = fmt.Errorf("ordinary run result was truncated to zero bytes after transfer")
+				} else {
+					cleanupErr = dir.removeIfMatches("result.md", info)
+					if cleanupErr == nil {
+						cleanupErr = verifyRunEntryAbsent(dir, "result.md")
+					}
+					if cleanupErr == nil {
+						cleanupErr = clearResultTransferCompleteMarker(dirFile)
+					}
+				}
+			}
+			unlock()
+		}
+		_ = dir.close()
+		dirFile = nil
+	}
+	if dirFile != nil {
+		_ = dirFile.Close()
+	}
+	if resultFile != nil {
+		_ = resultFile.Close()
+	}
+	return cleanupErr
+}
+
+func writeVerifiedResultSeal(dir *anchoredDir, resultFile *os.File, resultInfo os.FileInfo, exitCode int, expectedDigest string) error {
 	entry, err := dir.openRead("result.md")
 	if err != nil {
 		return fmt.Errorf("open result for supervisor seal: %w", err)
@@ -410,7 +1139,7 @@ func writeVerifiedResultSeal(dir *anchoredDir, resultFile *os.File, resultInfo o
 	}
 	identity := fileSystemIdentity(entry, entryInfo)
 	h := sha256.New()
-	written, copyErr := io.Copy(h, entry)
+	written, copyErr := io.Copy(h, io.LimitReader(entry, resultInfo.Size()+1))
 	closeErr := entry.Close()
 	if copyErr != nil {
 		return fmt.Errorf("hash result for supervisor seal: %w", copyErr)
@@ -424,6 +1153,9 @@ func writeVerifiedResultSeal(dir *anchoredDir, resultFile *os.File, resultInfo o
 	}
 	if written != resultInfo.Size() || afterInfo.Size() != resultInfo.Size() {
 		return fmt.Errorf("result changed while supervisor seal was computed")
+	}
+	if expectedDigest == "" || !strings.EqualFold(hex.EncodeToString(h.Sum(nil)), expectedDigest) {
+		return fmt.Errorf("reserved run result bytes do not match transferred executor output")
 	}
 	if err := resultFile.Sync(); err != nil {
 		return fmt.Errorf("sync sealed result: %w", err)

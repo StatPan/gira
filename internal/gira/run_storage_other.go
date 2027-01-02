@@ -35,11 +35,87 @@ func markSupervisorFDsCloseOnExec() {}
 
 func procInitialDirPath(dir *anchoredDir) string { return "" }
 
+type executorOutputAlias struct {
+	dirName      string
+	dirIdentity  string
+	fileIdentity string
+}
+
+func prepareExecutorOutputAlias(*anchoredDir) (*executorOutputAlias, error) {
+	return nil, fmt.Errorf("executor result aliases are not supported on this platform")
+}
+
+func (a *executorOutputAlias) parentDescriptor() *os.File { return nil }
+
+func (a *executorOutputAlias) cleanup() error { return nil }
+
+func (a *executorOutputAlias) closeParent() {}
+
+type supervisorResultAlias struct{ filePath string }
+
+func openSupervisorResultAlias(*os.File, string, string, string) (*supervisorResultAlias, error) {
+	return nil, fmt.Errorf("executor result aliases are not supported on this platform")
+}
+
+func markResultTransferPending(*os.File) error {
+	return fmt.Errorf("result transfer markers are not supported on this platform")
+}
+
+func clearResultTransferMarker(*os.File) error {
+	return fmt.Errorf("result transfer markers are not supported on this platform")
+}
+
+func writeResultTransferCompleteMarker(*os.File, string, string) error {
+	return fmt.Errorf("result transfer markers are not supported on this platform")
+}
+
+func clearResultTransferCompleteMarker(*os.File) error {
+	return fmt.Errorf("result transfer markers are not supported on this platform")
+}
+
+func (a *supervisorResultAlias) copyToResult(*os.File) (string, error) {
+	return "", fmt.Errorf("executor result aliases are not supported on this platform")
+}
+
+func verifyReservedResultDigest(*os.File, *os.File, string) error {
+	return fmt.Errorf("reserved result digest verification is not supported on this platform")
+}
+
+func (a *supervisorResultAlias) cleanup() error { return nil }
+
+func abandonSupervisorResult(*os.File, *os.File, bool) error {
+	return fmt.Errorf("executor result transfer abandonment is not supported on this platform")
+}
+
+func abandonSupervisorResultWithoutMarkerCleanup(*os.File, *os.File, bool) error {
+	return fmt.Errorf("executor result transfer abandonment is not supported on this platform")
+}
+
 func (d *anchoredDir) identityInfo() (os.FileInfo, error) {
 	if d == nil || d.root == nil {
 		return nil, fmt.Errorf("verified directory handle is closed")
 	}
 	return d.root.Stat(".")
+}
+
+func (d *anchoredDir) identityString() string {
+	if d == nil || d.root == nil {
+		return ""
+	}
+	info, err := d.root.Stat(".")
+	if err != nil {
+		return ""
+	}
+	file, err := os.Open(d.path)
+	if err != nil {
+		return ""
+	}
+	defer file.Close()
+	openedInfo, err := file.Stat()
+	if err != nil || !os.SameFile(info, openedInfo) {
+		return ""
+	}
+	return fileSystemIdentity(file, openedInfo)
 }
 
 var verifiedExecutorBindingSupported = platformVerifiedExecutorSupported
@@ -393,7 +469,17 @@ func (d *anchoredDir) openAppend(name string) (*os.File, error) {
 	return file, nil
 }
 
-func cleanupVerifiedResultDescriptors(resultFile, dirFile *os.File, _ int) error {
+func cleanupVerifiedResultDescriptors(resultFile, dirFile *os.File, _ int, _ string) error {
+	if dirFile != nil {
+		_ = dirFile.Close()
+	}
+	if resultFile != nil {
+		_ = resultFile.Close()
+	}
+	return nil
+}
+
+func cleanupHeldResultDescriptor(resultFile, dirFile *os.File, _ string) error {
 	if dirFile != nil {
 		_ = dirFile.Close()
 	}

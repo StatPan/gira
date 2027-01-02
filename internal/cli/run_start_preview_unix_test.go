@@ -5,6 +5,7 @@ package cli
 import (
 	"bytes"
 	"encoding/json"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -33,7 +34,7 @@ func TestRunStartFromPreviewReadsPreviewBeforeLiveLookup(t *testing.T) {
 	})
 	binding := previewBinding()
 	var execCalls []gira.RunManifest
-	startRunProcess = func(manifest gira.RunManifest, publish runProcessPublisher) (int, error) {
+	startRunProcess = func(manifest gira.RunManifest, publish runProcessPublisher, stderr io.Writer) (int, error) {
 		execCalls = append(execCalls, manifest)
 		if err := publish(4242, manifest); err != nil {
 			return 0, err

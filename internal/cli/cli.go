@@ -4879,6 +4879,13 @@ func runRunStart(args []string, stdout io.Writer, stderr io.Writer) int {
 	}
 	defer func() { _ = report.Manifest.CloseRunStorage() }()
 	if *execRun {
+		launchBinding, err := gira.BindRunExitWatcher(report.Manifest)
+		if err != nil {
+			fmt.Fprintf(stderr, "bind run launch directory: %v\n", err)
+			return 1
+		}
+		defer func() { _ = launchBinding.Close() }()
+		report.Manifest = launchBinding.BindManifest(report.Manifest)
 		beforeRunStartTransitionLock()
 		unlockRun, err := gira.LockRunManifest(report.Manifest)
 		if err != nil {
@@ -4915,10 +4922,10 @@ func runRunStart(args []string, stdout io.Writer, stderr io.Writer) int {
 				return err
 			}
 			report.Exec = true
-			report.Manifest = started
+			report.Manifest = gira.DetachRunLaunchAnchor(started)
 			return nil
 		}
-		pid, err := startRunProcess(report.Manifest, publishStarted)
+		pid, err := startRunProcess(report.Manifest, publishStarted, stderr)
 		if err != nil {
 			fmt.Fprintf(stderr, "start run process: %v\n", err)
 			return 1
@@ -5228,7 +5235,9 @@ func selectRunFromFlags(commandName string, args []string, stdout io.Writer, std
 
 type runProcessPublisher func(pid int, manifest gira.RunManifest) error
 
-var startRunProcess func(gira.RunManifest, runProcessPublisher) (int, error) = startRunProcessImpl
+var startRunProcess func(gira.RunManifest, runProcessPublisher, io.Writer) (int, error) = startRunProcessImpl
+
+var startRunExitWatcher = startRunExitWatcherImpl
 
 var beforeRunStartTransitionLock = func() {}
 
@@ -5238,13 +5247,22 @@ var writeRunningRunManifest = func(manifest gira.RunManifest) error {
 	return gira.WriteRunManifest(manifest)
 }
 
-func startRunProcessImpl(manifest gira.RunManifest, publish runProcessPublisher) (int, error) {
+func startRunProcessImpl(manifest gira.RunManifest, publish runProcessPublisher, stderr io.Writer) (int, error) {
+	if stderr == nil {
+		stderr = io.Discard
+	}
 	if len(manifest.Command) == 0 {
 		return 0, fmt.Errorf("run command is missing")
 	}
 	if err := gira.VerifyRunStoragePath(manifest); err != nil {
 		return 0, err
 	}
+	binding, err := gira.BindRunExitWatcher(manifest)
+	if err != nil {
+		return 0, fmt.Errorf("bind run launch directory: %w", err)
+	}
+	defer func() { _ = binding.Close() }()
+	manifest = binding.BindManifest(manifest)
 	prompt, err := gira.OpenRunPromptFile(manifest)
 	if err != nil {
 		return 0, fmt.Errorf("open run prompt: %w", err)
@@ -5264,6 +5282,8 @@ func startRunProcessImpl(manifest gira.RunManifest, publish runProcessPublisher)
 	if err != nil {
 		return 0, fmt.Errorf("prepare run executor: %w", err)
 	}
+	manifest.FillStoredResultIdentity()
+	manifest.ResultSealRequired = gira.HasVerifiedRunStorage(manifest)
 	cmd := osexec.Command(launch.Executable, launch.Args...)
 	if len(launch.ExtraFiles) > 0 {
 		cmd.ExtraFiles = launch.ExtraFiles
@@ -5285,6 +5305,13 @@ func startRunProcessImpl(manifest gira.RunManifest, publish runProcessPublisher)
 		}
 		return 0, err
 	}
+	if err := manifest.VerifyRunLaunchBinding(); err != nil {
+		releaseRunProcessTree(cmd)
+		if abortErr := launch.Abort(); abortErr != nil {
+			return 0, fmt.Errorf("%v; release verified result: %w", err, abortErr)
+		}
+		return 0, fmt.Errorf("verify run launch directory: %w", err)
+	}
 	if err := cmd.Start(); err != nil {
 		releaseRunProcessTree(cmd)
 		if abortErr := launch.Abort(); abortErr != nil {
@@ -5293,6 +5320,7 @@ func startRunProcessImpl(manifest gira.RunManifest, publish runProcessPublisher)
 		return 0, err
 	}
 	manifest.PIDIdentity = gira.RunProcessIdentity(cmd.Process.Pid)
+	launchPIDIdentity := manifest.PIDIdentity
 	if err := trackRunProcessTree(cmd); err != nil {
 		killRunProcessTree(cmd)
 		_ = cmd.Wait()
@@ -5304,9 +5332,9 @@ func startRunProcessImpl(manifest gira.RunManifest, publish runProcessPublisher)
 	}
 	launch.CloseParent()
 	if err := launch.WaitStarted(); err != nil {
-		abortErr := launch.Abort()
 		killRunProcessTree(cmd)
 		_ = cmd.Wait()
+		abortErr := launch.Abort()
 		if abortErr != nil {
 			return 0, fmt.Errorf("%v; release verified result: %w", err, abortErr)
 		}
@@ -5322,6 +5350,20 @@ func startRunProcessImpl(manifest gira.RunManifest, publish runProcessPublisher)
 		return 0, err
 	}
 	pid := cmd.Process.Pid
+	supervisorPID := 0
+	supervisorIdentity := ""
+	if executorPID := launch.ExecutorPID(); executorPID > 0 {
+		supervisorPID = cmd.Process.Pid
+		supervisorIdentity = launchPIDIdentity
+		manifest.SupervisorPID = supervisorPID
+		manifest.SupervisorPIDIdentity = supervisorIdentity
+		pid = executorPID
+		if identity := launch.ExecutorIdentity(); identity != "" {
+			manifest.PIDIdentity = identity
+		} else {
+			manifest.PIDIdentity = gira.RunProcessIdentity(pid)
+		}
+	}
 	if err := publish(pid, manifest); err != nil {
 		killRunProcessTree(cmd)
 		_ = cmd.Wait()
@@ -5331,12 +5373,61 @@ func startRunProcessImpl(manifest gira.RunManifest, publish runProcessPublisher)
 		}
 		return 0, fmt.Errorf("publish running run manifest: %w", err)
 	}
+	if err := binding.VerifyPublished(manifest, pid); err != nil {
+		fmt.Fprintf(stderr, "run start: start exit watcher: %v\n", err)
+	} else if err := startRunExitWatcher(binding, manifest, pid, supervisorPID, supervisorIdentity, stderrLog); err != nil {
+		fmt.Fprintf(stderr, "run start: start exit watcher: %v\n", err)
+	}
 	launch.ReleaseResult()
 	releaseRunProcessTree(cmd)
 	if err := cmd.Process.Release(); err != nil {
 		return 0, fmt.Errorf("release run process: %w", err)
 	}
 	return pid, nil
+}
+
+func startRunExitWatcherImpl(binding gira.RunExitWatcherBinding, manifest gira.RunManifest, pid, supervisorPID int, supervisorIdentity string, stderrLog *os.File) error {
+	if pid <= 0 || strings.TrimSpace(binding.RunID) == "" || strings.TrimSpace(binding.ManifestPath) == "" || strings.TrimSpace(binding.DirectoryID) == "" || strings.TrimSpace(binding.Repo) == "" || binding.Ticket <= 0 {
+		return fmt.Errorf("run exit watcher requires a bound run, directory identity, and process id")
+	}
+	if strings.TrimSpace(manifest.PIDIdentity) == "" {
+		return fmt.Errorf("run exit watcher requires the launched process identity")
+	}
+	if gira.VerifiedExecutorSupported() && strings.TrimSpace(manifest.ResultIdentity) == "" {
+		return fmt.Errorf("run exit watcher requires the launched result identity")
+	}
+	if supervisorPID > 0 && strings.TrimSpace(supervisorIdentity) == "" {
+		return fmt.Errorf("run exit watcher requires the launch supervisor process identity")
+	}
+	executable, err := os.Executable()
+	if err != nil {
+		return fmt.Errorf("resolve Gira executable: %w", err)
+	}
+	watcher := osexec.Command(
+		executable,
+		"__run-exit-watcher",
+		"--manifest-path", binding.ManifestPath,
+		"--dir-identity", binding.DirectoryID,
+		"--id", binding.RunID,
+		"--repo", binding.Repo,
+		"--ticket", strconv.Itoa(binding.Ticket),
+		"--pid", strconv.Itoa(pid),
+		"--pid-identity", manifest.PIDIdentity,
+		"--result-identity", manifest.ResultIdentity,
+		"--result-seal-required="+strconv.FormatBool(manifest.ResultSealRequired),
+		"--supervisor-pid", strconv.Itoa(supervisorPID),
+		"--supervisor-pid-identity", supervisorIdentity,
+		"--poll-interval", time.Second.String(),
+	)
+	if err := detachRunExitWatcher(watcher); err != nil {
+		return err
+	}
+	watcher.Stderr = stderrLog
+	watcher.Dir = os.TempDir()
+	if err := watcher.Start(); err != nil {
+		return err
+	}
+	return watcher.Process.Release()
 }
 
 func runFeature(args []string, stdout io.Writer, stderr io.Writer) int {

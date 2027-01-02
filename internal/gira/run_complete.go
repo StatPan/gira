@@ -1,6 +1,7 @@
 package gira
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -209,25 +210,48 @@ func BuildRunCompleteReport(input RunCompleteInput) (RunCompleteReport, error) {
 	// Reconcile launcher state before accepting a new result. A run whose
 	// launcher already wrote result.md is complete even if its manifest still
 	// says running; run status uses the same rule.
-	refreshed, _, err := refreshRunManifest(manifest, now, func(m RunManifest, requireSeal, finalized bool) (bool, bool, string, string, int, error) {
+	inspect := func(m RunManifest, requireSeal, finalized bool) (bool, bool, string, string, int, error) {
 		return inspectRunResultInDir(m, runDirHandle, requireSeal, finalized)
-	})
+	}
+	refreshed, _, err := refreshRunManifest(manifest, now, inspect)
 	if err != nil {
 		return RunCompleteReport{}, err
 	}
 	manifest = refreshed
-	statusBefore := strings.ToLower(strings.TrimSpace(manifest.Status))
-	switch statusBefore {
-	case "completed":
-		return RunCompleteReport{}, fmt.Errorf("run %q is already completed; start a new run instead of overwriting its result", runID)
-	case RunStatusNotReviewed:
-		return RunCompleteReport{}, fmt.Errorf("run %q is not reviewed because no tool execution was recorded; start a new run instead of overwriting its result", runID)
-	case "running":
-		if manifest.PID > 0 && runProcessRunning(manifest.PID, manifest.PIDIdentity) {
-			return RunCompleteReport{}, fmt.Errorf("run %q is still running (pid %d); wait for it to exit before completing it", runID, manifest.PID)
+	var statusBefore string
+completionState:
+	for attempt := 0; ; attempt++ {
+		statusBefore = strings.ToLower(strings.TrimSpace(manifest.Status))
+		switch statusBefore {
+		case "completed":
+			return RunCompleteReport{}, fmt.Errorf("run %q is already completed; start a new run instead of overwriting its result", runID)
+		case RunStatusNotReviewed:
+			return RunCompleteReport{}, fmt.Errorf("run %q is not reviewed because no tool execution was recorded; start a new run instead of overwriting its result", runID)
+		case "running":
+			if runManifestProcessAlive(manifest) {
+				return RunCompleteReport{}, fmt.Errorf("run %q is still running (pid %d); wait for it to exit before completing it", runID, manifest.PID)
+			}
+			if manifest.PID <= 0 && manifest.SupervisorPID <= 0 {
+				// An ordinary manifest without a recorded process binding has no
+				// executor to wait for; both process bindings were checked above.
+				break completionState
+			}
+			if attempt > 0 {
+				return RunCompleteReport{}, fmt.Errorf("run %q is still running (pid %d); wait for it to exit before completing it", runID, manifest.PID)
+			}
+			// The process exited between the initial refresh and this check.
+			// Refresh again under the lock so terminal transfer reconciliation
+			// sees an exited manifest instead of the stale running observation.
+			refreshed, _, err = refreshRunManifest(manifest, now, inspect)
+			if err != nil {
+				return RunCompleteReport{}, err
+			}
+			manifest = refreshed
+			continue
+		case "dry-run":
+			return RunCompleteReport{}, fmt.Errorf("run %q was never applied; start it with --apply", runID)
 		}
-	case "dry-run":
-		return RunCompleteReport{}, fmt.Errorf("run %q was never applied; start it with --apply", runID)
+		break
 	}
 	if manifest.ResultSealRequired {
 		return RunCompleteReport{}, fmt.Errorf("run %q was launched with verified result storage; run complete cannot record an external result for it", runID)
@@ -245,14 +269,83 @@ func BuildRunCompleteReport(input RunCompleteInput) (RunCompleteReport, error) {
 	if err := verifyNoSupervisorSeal(); err != nil {
 		return RunCompleteReport{}, err
 	}
+	verifyManifestBeforeWrite := func() error {
+		if err := verifyAnchoredDirPath(runDirHandle, expectedRunDirPath); err != nil {
+			return fmt.Errorf("verify run directory before completion cleanup: %w", err)
+		}
+		latest, _, err := readManifestDataFromAnchoredDir(runDirHandle)
+		if err != nil {
+			return fmt.Errorf("reread run manifest before completion cleanup: %w", err)
+		}
+		if !bytes.Equal(latest, manifestData) {
+			return fmt.Errorf("run manifest changed during completion cleanup")
+		}
+		return nil
+	}
+	interruptedTransfer := false
+	if statusBefore == "exited" {
+		pending, inspectErr := inspectIncompleteResultTransferLocked(runDirHandle, manifest)
+		if inspectErr != nil {
+			return RunCompleteReport{}, fmt.Errorf("inspect interrupted result transfer: %w", inspectErr)
+		}
+		if pending {
+			if input.DryRun {
+				// A dry run previews the eligible cleanup without removing the
+				// identity-matching partial result, seal, or transfer markers.
+				interruptedTransfer = true
+			} else if err := reconcileIncompleteResultTransferLockedChecked(runDirHandle, manifest, verifyManifestBeforeWrite); err != nil {
+				return RunCompleteReport{}, fmt.Errorf("reconcile interrupted result transfer: %w", err)
+			}
+		}
+	}
 	resultExists, _, err := runDirHandle.resultEntryState("result.md")
 	if err != nil {
 		return RunCompleteReport{}, fmt.Errorf("inspect run result: %w", err)
 	}
+	if interruptedTransfer {
+		// The pending marker identifies a partial or uncommitted transfer that
+		// apply would remove before recording an external result.
+		resultExists = false
+	}
+	emptyOrdinaryReservation := false
 	if resultExists {
-		return RunCompleteReport{}, fmt.Errorf("run %q already has a recorded result at %s; start a new run instead of overwriting it", runID, resultPath)
+		eligible, eligErr := ordinaryEmptyReservationEligible(runDirHandle, manifest)
+		if eligErr != nil {
+			return RunCompleteReport{}, fmt.Errorf("reconcile empty run result reservation: %w", eligErr)
+		}
+		if !eligible {
+			return RunCompleteReport{}, fmt.Errorf("run %q already has a recorded result at %s; start a new run instead of overwriting it", runID, resultPath)
+		}
+		emptyOrdinaryReservation = true
+	}
+	reconcileEmpty := resultExists || strings.EqualFold(statusBefore, "exited")
+	if !input.DryRun && reconcileEmpty {
+		if err := reconcileEmptyOrdinaryReservationChecked(runDirHandle, manifest, verifyManifestBeforeWrite); err != nil {
+			return RunCompleteReport{}, fmt.Errorf("reconcile empty run result reservation: %w", err)
+		}
+		resultExists, _, err = runDirHandle.resultEntryState("result.md")
+		if err != nil {
+			return RunCompleteReport{}, fmt.Errorf("inspect run result after reservation cleanup: %w", err)
+		}
+		if resultExists {
+			return RunCompleteReport{}, fmt.Errorf("run %q result reservation changed during cleanup; start a new run instead of overwriting it", runID)
+		}
+	}
+	if input.DryRun {
+		if err := verifyDryRunTransferMarkerProjection(runDirHandle, manifest, interruptedTransfer, reconcileEmpty); err != nil {
+			return RunCompleteReport{}, fmt.Errorf("reconcile result transfer markers: %w", err)
+		}
+	} else if err := verifyNoResultTransferMarkers(runDirHandle); err != nil {
+		return RunCompleteReport{}, fmt.Errorf("reconcile result transfer markers: %w", err)
 	}
 	digest := sha256.Sum256(input.Result)
+	resultDigest := hex.EncodeToString(digest[:])
+	if input.DryRun || interruptedTransfer || emptyOrdinaryReservation {
+		// Do not project the identity of a reservation that apply removes or
+		// replaces; report the digest proposed for the replacement result.
+		manifest.ResultIdentity = ""
+		manifest.ResultSHA256 = resultDigest
+	}
 	manifest.ResultPath = resultPath
 	notReviewed, err := reviewerRunRecordedWithoutToolsInDir(manifest, runDirHandle)
 	if err != nil {
@@ -273,7 +366,7 @@ func BuildRunCompleteReport(input RunCompleteInput) (RunCompleteReport, error) {
 		StatusAfter:   manifest.Status,
 		ResultPath:    resultPath,
 		ResultBytes:   len(input.Result),
-		ResultSHA256:  hex.EncodeToString(digest[:]),
+		ResultSHA256:  resultDigest,
 		Manifest:      manifest,
 		NextStep:      fmt.Sprintf("gira run status --id %s", runID),
 	}
@@ -408,10 +501,22 @@ func BuildRunCompleteReport(input RunCompleteInput) (RunCompleteReport, error) {
 		return RunCompleteReport{}, rollback(err, guard)
 	}
 	if err := runDirHandle.writeFileAtomicChecked("manifest.json", updatedManifestData, func() error {
+		if err := verifyManifestBeforeWrite(); err != nil {
+			return err
+		}
+		if err := verifyNoResultTransferMarkers(runDirHandle); err != nil {
+			return fmt.Errorf("reconcile result transfer markers: %w", err)
+		}
 		if err := verifyResultEntry(guard); err != nil {
 			return err
 		}
-		return verifyNoSupervisorSeal()
+		if err := verifyNoSupervisorSeal(); err != nil {
+			return err
+		}
+		if err := verifyNoResultTransferMarkers(runDirHandle); err != nil {
+			return fmt.Errorf("reconcile result transfer markers: %w", err)
+		}
+		return verifyManifestBeforeWrite()
 	}); err != nil {
 		return RunCompleteReport{}, rollback(fmt.Errorf("write run manifest: %w", err), guard)
 	}

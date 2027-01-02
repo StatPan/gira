@@ -11,13 +11,206 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 )
 
 const (
-	runResultSealName          = ".gira-result-seal.json"
-	runResultSealSchemaVersion = "gira-run-result-seal/v2"
+	runResultSealName              = ".gira-result-seal.json"
+	runResultSealSchemaVersion     = "gira-run-result-seal/v2"
+	runResultTransferMarkerName    = ".gira-result-transfer"
+	runResultTransferredMarkerName = ".gira-result-transferred"
+)
+
+func openResultTransferPendingMarker(runDir *anchoredDir) (os.FileInfo, *os.File, error) {
+	if runDir == nil {
+		return nil, nil, fmt.Errorf("run directory handle is missing")
+	}
+	file, err := runDir.openRead(runResultTransferMarkerName)
+	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) || os.IsNotExist(err) {
+			return nil, nil, nil
+		}
+		return nil, nil, err
+	}
+	info, statErr := file.Stat()
+	if statErr != nil {
+		_ = file.Close()
+		return nil, nil, statErr
+	}
+	if !info.Mode().IsRegular() {
+		_ = file.Close()
+		return nil, nil, fmt.Errorf("run result transfer marker is not a regular file")
+	}
+	return info, file, nil
+}
+
+func readResultTransferPendingMarker(runDir *anchoredDir) (os.FileInfo, error) {
+	info, file, err := openResultTransferPendingMarker(runDir)
+	if file != nil {
+		_ = file.Close()
+	}
+	return info, err
+}
+
+func runResultTransferPending(runDir *anchoredDir) (bool, error) {
+	info, err := readResultTransferPendingMarker(runDir)
+	if err != nil {
+		return false, err
+	}
+	return info != nil, nil
+}
+
+func openResultTransferCompleteMarkerInfo(runDir *anchoredDir) (string, string, os.FileInfo, *os.File, error) {
+	if runDir == nil {
+		return "", "", nil, nil, fmt.Errorf("run directory handle is missing")
+	}
+	file, err := runDir.openRead(runResultTransferredMarkerName)
+	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) || os.IsNotExist(err) {
+			return "", "", nil, nil, nil
+		}
+		return "", "", nil, nil, err
+	}
+	info, statErr := file.Stat()
+	if statErr != nil {
+		_ = file.Close()
+		return "", "", nil, nil, statErr
+	}
+	data, readErr := io.ReadAll(file)
+	afterInfo, afterStatErr := file.Stat()
+	if readErr != nil {
+		_ = file.Close()
+		return "", "", nil, nil, readErr
+	}
+	if afterStatErr != nil {
+		_ = file.Close()
+		return "", "", nil, nil, afterStatErr
+	}
+	if afterInfo.Size() != info.Size() || int64(len(data)) != info.Size() {
+		_ = file.Close()
+		return "", "", nil, nil, fmt.Errorf("result transfer completion marker changed while reading")
+	}
+	content := strings.TrimSpace(string(data))
+	identity := content
+	digest := ""
+	if line, rest, found := strings.Cut(content, "\n"); found {
+		identity = strings.TrimSpace(line)
+		digest = strings.TrimSpace(rest)
+	}
+	return identity, digest, info, file, nil
+}
+
+func readResultTransferCompleteMarkerInfo(runDir *anchoredDir) (string, string, os.FileInfo, error) {
+	identity, digest, info, file, err := openResultTransferCompleteMarkerInfo(runDir)
+	if file != nil {
+		_ = file.Close()
+	}
+	return identity, digest, info, err
+}
+
+func verifyNoResultTransferMarkers(runDir *anchoredDir) error {
+	for _, name := range []string{runResultTransferMarkerName, runResultTransferredMarkerName} {
+		exists, _, err := runDir.resultEntryState(name)
+		if err != nil {
+			return fmt.Errorf("inspect result transfer marker %q: %w", name, err)
+		}
+		if exists {
+			return fmt.Errorf("result transfer marker %q remains; reconcile it before recording an external result", name)
+		}
+	}
+	return nil
+}
+
+func validateCommittedResultTransferCompleteMarker(identity, digest string) error {
+	if identity == "" || digest == "" {
+		return fmt.Errorf("result transfer completion marker is incomplete")
+	}
+	if len(digest) != 64 {
+		return fmt.Errorf("result transfer completion marker digest is malformed")
+	}
+	if _, err := hex.DecodeString(digest); err != nil {
+		return fmt.Errorf("result transfer completion marker digest is malformed: %w", err)
+	}
+	return nil
+}
+
+func readResultTransferCompleteMarker(runDir *anchoredDir) (string, error) {
+	identity, _, _, err := readResultTransferCompleteMarkerInfo(runDir)
+	return identity, err
+}
+
+func clearRunResultTransferMarkers(runDir *anchoredDir) error {
+	return clearRunResultTransferMarkersChecked(runDir, nil, nil)
+}
+
+func clearRunResultTransferMarkersChecked(runDir *anchoredDir, expected map[string]os.FileInfo, beforeRemove func(name string, info os.FileInfo) error) error {
+	if runDir == nil {
+		return fmt.Errorf("run directory handle is missing")
+	}
+	var errs []error
+	// Remove the completion marker before the pending marker: pending remains
+	// the recovery indicator until interrupted-transfer cleanup is complete, so
+	// an interruption between removals cannot leave only a stale completion
+	// marker that later misidentifies a replacement result.
+	for _, name := range []string{runResultTransferredMarkerName, runResultTransferMarkerName} {
+		file, err := runDir.openRead(name)
+		if err != nil {
+			if errors.Is(err, fs.ErrNotExist) || os.IsNotExist(err) {
+				continue
+			}
+			errs = append(errs, fmt.Errorf("open result transfer marker %q: %w", name, err))
+			break
+		}
+		info, statErr := file.Stat()
+		closeErr := file.Close()
+		if statErr != nil {
+			errs = append(errs, fmt.Errorf("inspect result transfer marker %q: %w", name, statErr))
+			break
+		}
+		if closeErr != nil {
+			errs = append(errs, fmt.Errorf("close result transfer marker %q: %w", name, closeErr))
+			break
+		}
+		if expected != nil {
+			want := expected[name]
+			if want == nil {
+				errs = append(errs, fmt.Errorf("result transfer marker %q appeared before cleanup", name))
+				break
+			}
+			if !os.SameFile(want, info) {
+				errs = append(errs, fmt.Errorf("result transfer marker %q changed before cleanup", name))
+				break
+			}
+		}
+		if beforeRemove != nil {
+			if err := beforeRemove(name, info); err != nil {
+				errs = append(errs, fmt.Errorf("verify result transfer marker %q before removal: %w", name, err))
+				break
+			}
+		}
+		if err := runDir.removeIfMatchesChecked(name, info, false); err != nil {
+			errs = append(errs, fmt.Errorf("remove result transfer marker %q: %w", name, err))
+			break
+		}
+		remaining, openErr := runDir.openRead(name)
+		if openErr == nil {
+			_ = remaining.Close()
+			errs = append(errs, fmt.Errorf("result transfer marker %q remained after cleanup", name))
+			break
+		} else if !errors.Is(openErr, fs.ErrNotExist) && !os.IsNotExist(openErr) {
+			errs = append(errs, fmt.Errorf("verify result transfer marker %q cleanup: %w", name, openErr))
+			break
+		}
+		afterRunResultTransferMarkerRemoval(name)
+	}
+	return errors.Join(errs...)
+}
+
+var (
+	afterRunResultSealRead              = func() {}
+	afterRunResultTransferMarkerRemoval = func(name string) {}
 )
 
 type runResultSeal struct {
@@ -28,33 +221,55 @@ type runResultSeal struct {
 	ExitCode      int    `json:"exit_code"`
 }
 
-func readRunResultSeal(dir *anchoredDir) (*runResultSeal, error) {
+func openRunResultSealWithInfo(dir *anchoredDir) (*runResultSeal, os.FileInfo, *os.File, error) {
 	if dir == nil {
-		return nil, fmt.Errorf("verified run directory handle is missing")
+		return nil, nil, nil, fmt.Errorf("verified run directory handle is missing")
 	}
 	file, err := dir.openRead(runResultSealName)
 	if err != nil {
 		if errors.Is(err, fs.ErrNotExist) || os.IsNotExist(err) {
-			return nil, nil
+			return nil, nil, nil, nil
 		}
-		return nil, err
+		return nil, nil, nil, err
+	}
+	info, statErr := file.Stat()
+	if statErr != nil {
+		_ = file.Close()
+		return nil, nil, nil, statErr
 	}
 	data, readErr := io.ReadAll(file)
-	closeErr := file.Close()
+	afterInfo, afterStatErr := file.Stat()
 	if readErr != nil {
-		return nil, readErr
+		_ = file.Close()
+		return nil, nil, nil, readErr
 	}
-	if closeErr != nil {
-		return nil, closeErr
+	if afterStatErr != nil {
+		_ = file.Close()
+		return nil, nil, nil, afterStatErr
+	}
+	if afterInfo.Size() != info.Size() || int64(len(data)) != info.Size() {
+		_ = file.Close()
+		return nil, nil, nil, fmt.Errorf("supervisor result seal changed while reading")
 	}
 	var seal runResultSeal
 	if err := json.Unmarshal(data, &seal); err != nil {
-		return nil, fmt.Errorf("decode supervisor result seal: %w", err)
+		_ = file.Close()
+		return nil, nil, nil, fmt.Errorf("decode supervisor result seal: %w", err)
 	}
 	if seal.SchemaVersion != runResultSealSchemaVersion || seal.Identity == "" || seal.Size < 0 || len(seal.SHA256) != 64 || seal.ExitCode < 0 {
-		return nil, fmt.Errorf("supervisor result seal is invalid")
+		_ = file.Close()
+		return nil, nil, nil, fmt.Errorf("supervisor result seal is invalid")
 	}
-	return &seal, nil
+	afterRunResultSealRead()
+	return &seal, info, file, nil
+}
+
+func readRunResultSeal(dir *anchoredDir) (*runResultSeal, error) {
+	seal, _, file, err := openRunResultSealWithInfo(dir)
+	if file != nil {
+		_ = file.Close()
+	}
+	return seal, err
 }
 
 func verifyRunResultSeal(seal *runResultSeal, identity string, size int64, digest string) error {
@@ -209,23 +424,46 @@ func allocateRunIDAnchored(runsDir *anchoredDir, initialRunID string, repo RepoR
 }
 
 // VerifiedResultFDToken and VerifiedWorkDirFDToken are replaced by the
-// supervisor process with per-process /proc descriptor paths for the verified
-// result inode and verified working directory.
+// supervisor process with a private regular output file transferred into the
+// verified result inode and a per-process /proc descriptor path for the
+// verified working directory.
 const (
 	VerifiedResultFDToken  = "__GIRA_VERIFIED_RESULT_FD__"
 	VerifiedWorkDirFDToken = "__GIRA_VERIFIED_WORKDIR_FD__"
 )
 
 type PreparedExecutor struct {
-	Executable  string
-	Args        []string
-	InitialDir  string
-	ExtraFiles  []*os.File
-	ackRead     *os.File
-	parentFiles []*os.File
-	resultInfo  os.FileInfo
-	dir         *anchoredDir
-	keepResult  *os.File
+	Executable       string
+	Args             []string
+	InitialDir       string
+	ExtraFiles       []*os.File
+	ackRead          *os.File
+	parentFiles      []*os.File
+	resultInfo       os.FileInfo
+	dir              *anchoredDir
+	keepResult       *os.File
+	outputAlias      *executorOutputAlias
+	resultIdentity   string
+	executorPID      int
+	executorIdentity string
+}
+
+// ExecutorPID returns the launched executor process id reported by the
+// supervisor, or zero for a direct unsandboxed launch without a supervisor.
+func (p *PreparedExecutor) ExecutorPID() int {
+	if p == nil {
+		return 0
+	}
+	return p.executorPID
+}
+
+// ExecutorIdentity returns the process-instance identity captured by the
+// supervisor for the launched executor.
+func (p *PreparedExecutor) ExecutorIdentity() string {
+	if p == nil {
+		return ""
+	}
+	return p.executorIdentity
 }
 
 // ResolveRunExecutorExecutable resolves an executor command name through
@@ -252,38 +490,67 @@ func ResolveRunExecutorExecutable(name string) (string, error) {
 	return resolved, nil
 }
 
-// PrepareRunExecutor prepares an executor launch. For a verified run it
-// creates the result reservation exclusively, starts a small supervisor
-// process that keeps the result descriptor open while launching the resolved
-// executable, and reports startup success or failure synchronously.
+// PrepareRunExecutor prepares an executor launch. It creates the result
+// reservation exclusively, starts a small supervisor process that keeps the
+// result descriptor open while launching the resolved executable, and reports
+// startup success or failure synchronously. Ordinary runs use the same
+// supervisor when descriptor paths are available so wrapper processes that
+// drop inherited descriptors cannot break result delivery; platforms without
+// descriptor paths retain the rebound pathname fallback.
 func PrepareRunExecutor(manifest RunManifest, command []string) (*PreparedExecutor, error) {
 	if len(command) == 0 {
 		return nil, fmt.Errorf("run command is empty")
 	}
-	if manifest.storage == nil {
-		return &PreparedExecutor{Executable: command[0], Args: append([]string(nil), command[1:]...)}, nil
-	}
-	if manifest.storage.dir == nil {
-		return nil, fmt.Errorf("verified run storage is closed")
-	}
-	expected := filepath.Join(manifest.storage.path, "result.md")
-	if manifest.ResultPath != expected {
-		return nil, fmt.Errorf("verified result path %q does not match %q", manifest.ResultPath, expected)
-	}
-	referencesResult := false
-	for _, arg := range command {
-		if arg == manifest.ResultPath {
-			referencesResult = true
-			break
+	plain := &PreparedExecutor{Executable: command[0], Args: append([]string(nil), command[1:]...)}
+	var dir *anchoredDir
+	verifiedStorage := manifest.storage != nil
+	if verifiedStorage {
+		if manifest.storage.dir == nil {
+			return nil, fmt.Errorf("verified run storage is closed")
 		}
+		expected := filepath.Join(manifest.storage.path, "result.md")
+		if manifest.ResultPath != expected {
+			return nil, fmt.Errorf("verified result path %q does not match %q", manifest.ResultPath, expected)
+		}
+		referencesResult := false
+		for _, arg := range command {
+			if arg == manifest.ResultPath {
+				referencesResult = true
+				break
+			}
+		}
+		if !referencesResult {
+			return nil, fmt.Errorf("verified run command does not reference result path %q", manifest.ResultPath)
+		}
+		if !verifiedExecutorBindingSupported() {
+			return nil, fmt.Errorf("verified run execution is not supported on this platform")
+		}
+		dir = manifest.storage.dir
+	} else {
+		anchor := manifest.launchAnchor
+		if anchor == nil || anchor.dir == nil {
+			return plain, nil
+		}
+		referencesResult := false
+		for _, arg := range command {
+			if arg == manifest.ResultPath {
+				referencesResult = true
+				break
+			}
+		}
+		if !referencesResult || !verifiedExecutorBindingSupported() {
+			return plain, nil
+		}
+		if err := anchor.verify(); err != nil {
+			return nil, fmt.Errorf("verify run launch directory for result binding: %w", err)
+		}
+		expected := filepath.Join(anchor.physicalDir, "result.md")
+		if manifest.ResultPath != expected {
+			return nil, fmt.Errorf("run result path %q does not match %q", manifest.ResultPath, expected)
+		}
+		dir = anchor.dir
 	}
-	if !referencesResult {
-		return nil, fmt.Errorf("verified run command does not reference result path %q", manifest.ResultPath)
-	}
-	if !verifiedExecutorBindingSupported() {
-		return nil, fmt.Errorf("verified run execution is not supported on this platform")
-	}
-	hasWorkDir := strings.TrimSpace(manifest.WorkDir) != ""
+	hasWorkDir := verifiedStorage && strings.TrimSpace(manifest.WorkDir) != ""
 	if hasWorkDir && manifest.storage.workDir == nil {
 		return nil, fmt.Errorf("verified work directory handle is missing")
 	}
@@ -307,7 +574,15 @@ func PrepareRunExecutor(manifest RunManifest, command []string) (*PreparedExecut
 			return nil, fmt.Errorf("run workdir %q no longer matches the verified directory", manifest.WorkDir)
 		}
 	}
-	resolvedExecutable, err := ResolveRunExecutorExecutable(command[0])
+	executableToResolve := command[0]
+	if !verifiedStorage && !filepath.IsAbs(executableToResolve) && strings.ContainsAny(executableToResolve, `/\`) && strings.TrimSpace(manifest.WorkDir) != "" {
+		baseDir := manifest.WorkDir
+		if absoluteBase, absErr := filepath.Abs(baseDir); absErr == nil {
+			baseDir = absoluteBase
+		}
+		executableToResolve = filepath.Join(baseDir, executableToResolve)
+	}
+	resolvedExecutable, err := ResolveRunExecutorExecutable(executableToResolve)
 	if err != nil {
 		return nil, err
 	}
@@ -331,7 +606,7 @@ func PrepareRunExecutor(manifest RunManifest, command []string) (*PreparedExecut
 		}
 		initialDir = procInitialDirPath(manifest.storage.workDir)
 	}
-	resultFile, err := manifest.storage.dir.createExclusive("result.md")
+	resultFile, err := dir.createExclusive("result.md")
 	if err != nil {
 		if workDirClone != nil {
 			_ = workDirClone.Close()
@@ -344,27 +619,44 @@ func PrepareRunExecutor(manifest RunManifest, command []string) (*PreparedExecut
 		if workDirClone != nil {
 			_ = workDirClone.Close()
 		}
-		_ = manifest.storage.dir.removeIfMatches("result.md", resultInfo)
+		_ = dir.removeIfMatches("result.md", resultInfo)
 		return nil, fmt.Errorf("inspect anchored run result: %w", err)
 	}
-	manifest.storage.resultIdentity = fileSystemIdentity(resultFile, resultInfo)
-	dirClone, err := manifest.storage.dir.cloneHandle()
+	resultIdentity := fileSystemIdentity(resultFile, resultInfo)
+	if verifiedStorage {
+		manifest.storage.resultIdentity = resultIdentity
+	} else {
+		manifest.launchAnchor.resultIdentity = resultIdentity
+	}
+	dirClone, err := dir.cloneHandle()
 	if err != nil {
 		_ = resultFile.Close()
 		if workDirClone != nil {
 			_ = workDirClone.Close()
 		}
-		_ = manifest.storage.dir.removeIfMatches("result.md", resultInfo)
+		_ = dir.removeIfMatches("result.md", resultInfo)
 		return nil, fmt.Errorf("clone verified directory handle: %w", err)
 	}
-	ackRead, ackWrite, err := os.Pipe()
+	outputAlias, err := prepareExecutorOutputAlias(dir)
 	if err != nil {
 		_ = resultFile.Close()
 		_ = dirClone.Close()
 		if workDirClone != nil {
 			_ = workDirClone.Close()
 		}
-		_ = manifest.storage.dir.removeIfMatches("result.md", resultInfo)
+		_ = dir.removeIfMatches("result.md", resultInfo)
+		return nil, fmt.Errorf("prepare executor output alias: %w", err)
+	}
+	ackRead, ackWrite, err := os.Pipe()
+	if err != nil {
+		_ = outputAlias.cleanup()
+		outputAlias.closeParent()
+		_ = resultFile.Close()
+		_ = dirClone.Close()
+		if workDirClone != nil {
+			_ = workDirClone.Close()
+		}
+		_ = dir.removeIfMatches("result.md", resultInfo)
 		return nil, fmt.Errorf("create executor launch acknowledgement pipe: %w", err)
 	}
 	resolvedCommand := make([]string, len(command))
@@ -381,26 +673,37 @@ func PrepareRunExecutor(manifest RunManifest, command []string) (*PreparedExecut
 		}
 	}
 	supervisorArgs := []string{"__verified-run-supervisor"}
-	if hasWorkDir {
-		supervisorArgs = append(supervisorArgs, "--workdir-fd=6", "--workdir-check="+manifest.WorkDir)
+	if !verifiedStorage {
+		supervisorArgs = append(supervisorArgs, "--hold-result-only")
 	}
+	if hasWorkDir {
+		supervisorArgs = append(supervisorArgs, "--workdir-fd=7", "--workdir-check="+manifest.WorkDir)
+	}
+	supervisorArgs = append(supervisorArgs,
+		"--result-alias-name="+outputAlias.dirName,
+		"--result-alias-dir-identity="+outputAlias.dirIdentity,
+		"--result-alias-file-identity="+outputAlias.fileIdentity,
+	)
 	supervisorArgs = append(supervisorArgs, resolvedCommand...)
-	extraFiles := []*os.File{resultFile, ackWrite, dirClone}
-	parentFiles := []*os.File{resultFile, ackWrite, dirClone}
+	aliasParent := outputAlias.parentDescriptor()
+	extraFiles := []*os.File{resultFile, ackWrite, dirClone, aliasParent}
+	parentFiles := []*os.File{resultFile, ackWrite, dirClone, aliasParent}
 	if workDirClone != nil {
 		extraFiles = append(extraFiles, workDirClone)
 		parentFiles = append(parentFiles, workDirClone)
 	}
 	return &PreparedExecutor{
-		Executable:  supervisorExecutable,
-		Args:        supervisorArgs,
-		InitialDir:  initialDir,
-		ExtraFiles:  extraFiles,
-		ackRead:     ackRead,
-		parentFiles: parentFiles,
-		resultInfo:  resultInfo,
-		dir:         manifest.storage.dir,
-		keepResult:  resultFile,
+		Executable:     supervisorExecutable,
+		Args:           supervisorArgs,
+		InitialDir:     initialDir,
+		ExtraFiles:     extraFiles,
+		ackRead:        ackRead,
+		parentFiles:    parentFiles,
+		resultInfo:     resultInfo,
+		dir:            dir,
+		keepResult:     resultFile,
+		outputAlias:    outputAlias,
+		resultIdentity: resultIdentity,
 	}, nil
 }
 
@@ -412,8 +715,12 @@ func (p *PreparedExecutor) CloseParent() {
 	if p == nil {
 		return
 	}
+	var aliasParent *os.File
+	if p.outputAlias != nil {
+		aliasParent = p.outputAlias.parentDescriptor()
+	}
 	for _, file := range p.parentFiles {
-		if file == nil || file == p.keepResult {
+		if file == nil || file == p.keepResult || (aliasParent != nil && file == aliasParent) {
 			continue
 		}
 		_ = file.Close()
@@ -425,11 +732,16 @@ func (p *PreparedExecutor) CloseParent() {
 // ReleaseResult closes the parent copy of the reserved result descriptor
 // after the supervisor has acknowledged launching the executor.
 func (p *PreparedExecutor) ReleaseResult() {
-	if p == nil || p.keepResult == nil {
+	if p == nil {
 		return
 	}
-	_ = p.keepResult.Close()
-	p.keepResult = nil
+	if p.keepResult != nil {
+		_ = p.keepResult.Close()
+		p.keepResult = nil
+	}
+	if p.outputAlias != nil {
+		p.outputAlias.closeParent()
+	}
 }
 
 // Abort releases the result reservation if startup fails. The reserved
@@ -444,12 +756,71 @@ func (p *PreparedExecutor) Abort() error {
 		p.ackRead = nil
 	}
 	p.CloseParent()
+	var aliasErr error
+	if p.outputAlias != nil {
+		aliasErr = p.outputAlias.cleanup()
+	}
 	var removeErr error
+	var markerErr error
 	if p.dir != nil && p.resultInfo != nil {
-		removeErr = p.dir.removeIfMatches("result.md", p.resultInfo)
+		pendingInfo, pendingFile, pendingErr := openResultTransferPendingMarker(p.dir)
+		if pendingFile != nil {
+			defer pendingFile.Close()
+		}
+		completeIdentity, _, completeInfo, completeFile, completeErr := openResultTransferCompleteMarkerInfo(p.dir)
+		if completeFile != nil {
+			defer completeFile.Close()
+		}
+		pending := pendingInfo != nil
+		transferred := completeIdentity != "" && completeIdentity == p.resultIdentity
+		if pendingErr != nil || completeErr != nil {
+			markerErr = errors.Join(pendingErr, completeErr)
+			removeErr = p.dir.removeIfMatches("result.md", p.resultInfo)
+		} else if pending || transferred {
+			dirClone, cloneErr := p.dir.cloneHandle()
+			if cloneErr != nil {
+				removeErr = cloneErr
+			} else {
+				removeErr = abandonSupervisorResultWithoutMarkerCleanup(p.keepResult, dirClone, false)
+				p.keepResult = nil
+			}
+			if removeErr == nil {
+				seal, sealInfo, sealFile, sealErr := openRunResultSealWithInfo(p.dir)
+				if sealFile != nil {
+					defer sealFile.Close()
+				}
+				if sealErr != nil {
+					removeErr = fmt.Errorf("read run result seal during abort: %w", sealErr)
+				} else if seal != nil {
+					if seal.Identity != p.resultIdentity {
+						removeErr = fmt.Errorf("run result seal identity changed during abort")
+					} else if sealInfo == nil {
+						removeErr = fmt.Errorf("run result seal identity is unavailable during abort")
+					} else if err := p.dir.removeIfMatchesChecked(runResultSealName, sealInfo, false); err != nil {
+						removeErr = err
+					} else if exists, _, stateErr := p.dir.resultEntryState(runResultSealName); stateErr != nil {
+						removeErr = fmt.Errorf("verify run result seal cleanup during abort: %w", stateErr)
+					} else if exists {
+						removeErr = fmt.Errorf("run result seal remained after abort cleanup")
+					}
+				}
+			}
+			if removeErr == nil {
+				expected := map[string]os.FileInfo{}
+				if pendingInfo != nil {
+					expected[runResultTransferMarkerName] = pendingInfo
+				}
+				if completeInfo != nil {
+					expected[runResultTransferredMarkerName] = completeInfo
+				}
+				removeErr = clearRunResultTransferMarkersChecked(p.dir, expected, nil)
+			}
+		} else {
+			removeErr = p.dir.removeIfMatches("result.md", p.resultInfo)
+		}
 	}
 	p.ReleaseResult()
-	return removeErr
+	return errors.Join(aliasErr, markerErr, removeErr)
 }
 
 // WaitStarted waits for the supervisor to confirm that the resolved executor
@@ -467,6 +838,21 @@ func (p *PreparedExecutor) WaitStarted() error {
 	}
 	message := string(data)
 	if message == "OK" {
+		return nil
+	}
+	if strings.HasPrefix(message, "OK ") {
+		fields := strings.Fields(strings.TrimSpace(message))
+		if len(fields) < 2 || len(fields) > 3 {
+			return fmt.Errorf("executor launch acknowledgement %q", message)
+		}
+		pid, parseErr := strconv.Atoi(fields[1])
+		if parseErr != nil || pid <= 0 {
+			return fmt.Errorf("executor launch acknowledgement %q", message)
+		}
+		if len(fields) == 3 {
+			p.executorIdentity = fields[2]
+		}
+		p.executorPID = pid
 		return nil
 	}
 	if strings.HasPrefix(message, "ERR:") {
@@ -492,9 +878,17 @@ func RunVerifiedExecutorSupervisor(args []string) int {
 		_ = ack.Close()
 		return 1
 	}
+	holdResultOnly := false
+	if args[0] == "--hold-result-only" {
+		holdResultOnly = true
+		args = args[1:]
+		if len(args) == 0 {
+			return reportFailure(fmt.Errorf("missing executor command"))
+		}
+	}
 	hasWorkDir := false
 	workDirCheck := ""
-	if args[0] == "--workdir-fd=6" {
+	if args[0] == "--workdir-fd=7" {
 		hasWorkDir = true
 		if len(args) < 2 || !strings.HasPrefix(args[1], "--workdir-check=") {
 			return reportFailure(fmt.Errorf("missing verified workdir check path"))
@@ -502,14 +896,51 @@ func RunVerifiedExecutorSupervisor(args []string) int {
 		workDirCheck = strings.TrimPrefix(args[1], "--workdir-check=")
 		args = args[2:]
 	}
+	resultAliasName := ""
+	resultAliasDirIdentity := ""
+	resultAliasFileIdentity := ""
+	for _, prefix := range []string{"--result-alias-name=", "--result-alias-dir-identity=", "--result-alias-file-identity="} {
+		if len(args) == 0 || !strings.HasPrefix(args[0], prefix) {
+			return reportFailure(fmt.Errorf("missing %s argument", strings.TrimSuffix(prefix, "=")))
+		}
+		value := strings.TrimPrefix(args[0], prefix)
+		args = args[1:]
+		switch prefix {
+		case "--result-alias-name=":
+			resultAliasName = value
+		case "--result-alias-dir-identity=":
+			resultAliasDirIdentity = value
+		case "--result-alias-file-identity=":
+			resultAliasFileIdentity = value
+		}
+	}
 	if len(args) == 0 {
 		return reportFailure(fmt.Errorf("missing executor command"))
 	}
-	resultPath := fmt.Sprintf("/proc/%d/fd/3", os.Getpid())
+	dirFile := os.NewFile(5, "gira-verified-run-dir")
+	if dirFile == nil {
+		return reportFailure(fmt.Errorf("verified run directory descriptor is unavailable"))
+	}
+	aliasParent := os.NewFile(6, "gira-result-alias-parent")
+	if aliasParent == nil {
+		_ = dirFile.Close()
+		return reportFailure(fmt.Errorf("executor output parent descriptor is unavailable"))
+	}
+	alias, aliasErr := openSupervisorResultAlias(aliasParent, resultAliasName, resultAliasDirIdentity, resultAliasFileIdentity)
+	if aliasErr != nil {
+		_ = dirFile.Close()
+		return reportFailure(fmt.Errorf("prepare executor output alias: %w", aliasErr))
+	}
+	defer func() {
+		if cleanupErr := alias.cleanup(); cleanupErr != nil {
+			_, _ = fmt.Fprintf(os.Stderr, "gira executor output cleanup: %v\n", cleanupErr)
+		}
+	}()
+	resultPath := alias.filePath
 	workDirPath := ""
 	var workDirFile *os.File
 	if hasWorkDir {
-		workDirFile = os.NewFile(6, "gira-verified-workdir")
+		workDirFile = os.NewFile(7, "gira-verified-workdir")
 		if workDirFile == nil {
 			return reportFailure(fmt.Errorf("verified workdir descriptor is unavailable"))
 		}
@@ -525,7 +956,7 @@ func RunVerifiedExecutorSupervisor(args []string) int {
 		if !pathInfo.IsDir() || !os.SameFile(handleInfo, pathInfo) {
 			return reportFailure(fmt.Errorf("run workdir %q no longer matches the verified directory", workDirCheck))
 		}
-		workDirPath = fmt.Sprintf("/proc/%d/fd/6", os.Getpid())
+		workDirPath = fmt.Sprintf("/proc/%d/fd/7", os.Getpid())
 	}
 	resolved := make([]string, len(args))
 	for i, arg := range args {
@@ -551,7 +982,8 @@ func RunVerifiedExecutorSupervisor(args []string) int {
 	if err := cmd.Start(); err != nil {
 		return reportFailure(err)
 	}
-	if _, err := io.WriteString(ack, "OK"); err != nil {
+	executorIdentity := RunProcessIdentity(cmd.Process.Pid)
+	if _, err := fmt.Fprintf(ack, "OK %d %s", cmd.Process.Pid, executorIdentity); err != nil {
 		_ = cmd.Process.Kill()
 		_ = cmd.Wait()
 		_ = ack.Close()
@@ -560,12 +992,41 @@ func RunVerifiedExecutorSupervisor(args []string) int {
 	_ = ack.Close()
 	waitErr := cmd.Wait()
 	exitCode := supervisorResultExitCode(waitErr)
-	if err := cleanupVerifiedResultDescriptors(
-		os.NewFile(3, "gira-verified-result"),
-		os.NewFile(5, "gira-verified-run-dir"),
-		exitCode,
-	); err != nil {
-		_, _ = fmt.Fprintf(os.Stderr, "gira verified result cleanup: %v\n", err)
+	resultFile := os.NewFile(3, "gira-verified-result")
+	if resultFile == nil {
+		_, _ = fmt.Fprintf(os.Stderr, "gira executor output copy: result descriptor is unavailable\n")
+		_ = dirFile.Close()
+		if exitCode == 0 {
+			exitCode = 1
+		}
+	} else {
+		copyDigest := ""
+		pendingCreated := false
+		copyErr := markResultTransferPending(dirFile)
+		if copyErr == nil {
+			pendingCreated = true
+			copyDigest, copyErr = alias.copyToResult(resultFile)
+		}
+		if copyErr != nil {
+			_, _ = fmt.Fprintf(os.Stderr, "gira executor output copy: %v\n", copyErr)
+			var abandonErr error
+			if pendingCreated {
+				abandonErr = abandonSupervisorResult(resultFile, dirFile, holdResultOnly)
+			} else {
+				// Pending-marker acquisition failed, so any existing transfer
+				// markers belong to another operation; preserve them while
+				// abandoning this supervisor's reserved result.
+				abandonErr = abandonSupervisorResultWithoutMarkerCleanup(resultFile, dirFile, holdResultOnly)
+			}
+			if abandonErr != nil {
+				_, _ = fmt.Fprintf(os.Stderr, "gira executor output abandon: %v\n", abandonErr)
+			}
+			if exitCode == 0 {
+				exitCode = 1
+			}
+		} else {
+			exitCode = finalizeTransferredSupervisorResult(resultFile, dirFile, exitCode, holdResultOnly, copyDigest)
+		}
 	}
 	if exitCode == 0 {
 		return 0
@@ -586,6 +1047,67 @@ func supervisorResultExitCode(waitErr error) int {
 		}
 	}
 	return 1
+}
+
+var (
+	commitOrdinaryResultTransferFn     = commitOrdinaryResultTransfer
+	cleanupHeldResultDescriptorFn      = cleanupHeldResultDescriptor
+	cleanupVerifiedResultDescriptorsFn = cleanupVerifiedResultDescriptors
+)
+
+// commitOrdinaryResultTransfer verifies the reserved destination still matches
+// the validated executor output, then publishes the completion marker and
+// clears the pending marker that is the result-transfer commit point. Until the
+// pending marker is removed, terminal recovery treats the transfer as
+// incomplete even if the completion marker exists.
+func commitOrdinaryResultTransfer(resultFile, dirFile *os.File, expectedDigest string) error {
+	if resultFile == nil {
+		return fmt.Errorf("transferred ordinary result descriptor is unavailable")
+	}
+	if err := verifyReservedResultDigest(resultFile, dirFile, expectedDigest); err != nil {
+		return err
+	}
+	info, err := resultFile.Stat()
+	if err != nil {
+		return fmt.Errorf("inspect transferred ordinary result: %w", err)
+	}
+	if err := writeResultTransferCompleteMarker(dirFile, fileSystemIdentity(resultFile, info), expectedDigest); err != nil {
+		return err
+	}
+	if err := clearResultTransferMarker(dirFile); err != nil {
+		return err
+	}
+	return nil
+}
+
+func finalizeTransferredSupervisorResult(resultFile, dirFile *os.File, exitCode int, holdResultOnly bool, expectedDigest string) int {
+	if holdResultOnly {
+		if err := commitOrdinaryResultTransferFn(resultFile, dirFile, expectedDigest); err != nil {
+			_, _ = fmt.Fprintf(os.Stderr, "gira executor output commit: %v\n", err)
+			abandonErr := abandonSupervisorResult(resultFile, dirFile, true)
+			if abandonErr != nil {
+				_, _ = fmt.Fprintf(os.Stderr, "gira executor output abandon: %v\n", abandonErr)
+			}
+			if exitCode == 0 {
+				exitCode = 1
+			}
+			return exitCode
+		}
+		if err := cleanupHeldResultDescriptorFn(resultFile, dirFile, expectedDigest); err != nil {
+			_, _ = fmt.Fprintf(os.Stderr, "gira held result cleanup: %v\n", err)
+			if exitCode == 0 {
+				exitCode = 1
+			}
+		}
+		return exitCode
+	}
+	if err := cleanupVerifiedResultDescriptorsFn(resultFile, dirFile, exitCode, expectedDigest); err != nil {
+		_, _ = fmt.Fprintf(os.Stderr, "gira verified result cleanup: %v\n", err)
+		if exitCode == 0 {
+			exitCode = 1
+		}
+	}
+	return exitCode
 }
 
 // HasVerifiedRunStorage reports whether the manifest is backed by an
@@ -628,6 +1150,9 @@ func OpenRunPromptFile(manifest RunManifest) (*os.File, error) {
 			return nil, fmt.Errorf("verified prompt file changed after capture")
 		}
 		return snapshotPromptBytes(data)
+	}
+	if manifest.launchAnchor != nil && manifest.launchAnchor.dir != nil {
+		return manifest.launchAnchor.dir.openRead("prompt.json")
 	}
 	return os.Open(manifest.PromptPath)
 }
@@ -673,6 +1198,9 @@ func OpenRunEventLogFile(manifest RunManifest) (*os.File, error) {
 	if manifest.storage != nil {
 		return manifest.storage.dir.createExclusive("events.jsonl")
 	}
+	if manifest.launchAnchor != nil && manifest.launchAnchor.dir != nil {
+		return manifest.launchAnchor.dir.openAppend("events.jsonl")
+	}
 	return os.OpenFile(manifest.EventLogPath, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
 }
 
@@ -681,6 +1209,9 @@ func OpenRunEventLogFile(manifest RunManifest) (*os.File, error) {
 func OpenRunStderrLogFile(manifest RunManifest) (*os.File, error) {
 	if manifest.storage != nil {
 		return manifest.storage.dir.createExclusive("stderr.log")
+	}
+	if manifest.launchAnchor != nil && manifest.launchAnchor.dir != nil {
+		return manifest.launchAnchor.dir.openAppend("stderr.log")
 	}
 	return os.OpenFile(manifest.StderrLogPath, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
 }

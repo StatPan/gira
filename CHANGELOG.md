@@ -201,6 +201,140 @@ Changed:
 
 Fixed:
 
+- Local runs started with `--exec` now bind the physical run-directory handle
+  and identity before taking the transition lock and executor startup, lock and
+  reload through that anchor, rebind run paths and executor result arguments to
+  the physical directory, and open prompt/log/result handles and publish the
+  running manifest through the pinned handle with pre-start, pre-rename path
+  and identity revalidation; binding mismatches abort before startup or
+  publication. Where descriptor paths are available, ordinary executors run
+  through a result-holding supervisor that gives the executor a
+  launcher-owned private single-link output file and transfers its bytes into
+  the reserved result inode without writing a verified seal, preserving
+  ordinary completion classification while executors that reject symlinks and
+  hard links accept the output path; the supervisor reports the actual executor
+  PID and process identity so direct termination targets the executor. The
+  launcher removes the private output directory on abort, startup, or
+  publication failure even if the supervisor is killed, and keeps the private
+  directory and output-file identities pinned so replacement before supervisor
+  startup is rejected while replacement contents are preserved; abort after a
+  fast transfer also removes the transferred result, its seal, and transfer
+  markers. The supervisor verifies a single-link regular output without
+  blocking on FIFO or other nonregular replacements, rejects atomic rename
+  publication over the supplied path, retains its source-file descriptor
+  through transfer and cleanup so unlink/recreate cannot reuse the original
+  inode, verifies a reopened source entry before reading it, bounds both the
+  initial copy and reread to the expected size plus one byte, checks copied
+  byte count and rehashes the source after transfer to reject truncation or
+  background changes, syncs the reserved result, and requires the destination
+  digest to match the validated source before sealing or committing; an empty
+  destination after transfer is accepted only when the validated source digest
+  is the empty digest, so post-copy truncation is reported rather than treated
+  as a successful empty result, and a launch acknowledgement failure stops and
+  waits for the supervisor process tree before aborting the reservation. The
+  private output parent is opened with the platform's search-only directory
+  handle flags where available. It marks pending
+  transfer in the run directory, records both the validated result identity and
+  digest in the completion marker so later inspection rejects same-inode
+  modification after transfer, requires a complete identity and valid digest
+  for a committed completion marker instead of treating a truncated marker as
+  digest-free, and rejects a missing result when a nonempty committed marker
+  remains while still allowing genuine empty-digest no-output recovery; it
+  treats pending-marker removal as the commit
+  point so a completion marker alone is not accepted, propagates verified
+  finalization failures as a nonzero supervisor exit status, and abandons a
+  partially transferred reservation—including a truncate fallback when
+  quarantine restoration leaves the partial entry behind—so incomplete
+  ordinary output cannot be finalized as completed; ordinary held-descriptor
+  cleanup likewise requires the validated empty digest before removing an empty
+  reservation, confirms the result entry is actually absent before clearing a
+  transfer marker, and rejects incompatible completion-marker evidence before
+  removing a zero-byte reservation, so a committed nonempty result truncated
+  to zero is reported instead of silently discarded. A supervisor that fails
+  to acquire its pending marker abandons only its reserved result and preserves
+  existing transfer markers it did not create. Startup abort abandons the
+  reservation without touching transfer markers, then removes markers only
+  through the checked path using pinned original marker identities, and an
+  interrupted empty-output commit is recovered even when the empty reservation
+  is already gone by clearing only the matching empty-digest completion marker
+  so external completion can publish a replacement result. Interrupted transfers are
+  reconciled as exited with the partial reservation, seal, and markers removed
+  rather than accepted as completed; external completion re-refreshes when
+  process liveness changes between probes so an interrupted reservation is
+  recovered before accepting a result, dry-run previews eligibility without
+  removing pending-transfer artifacts and refuses a projected state that apply
+  would reject because an unreconciled transfer marker would remain, and
+  verified-storage runs reject external completion before any reconciliation;
+  ordinary running manifests
+  with no recorded process binding remain eligible for external completion
+  after both liveness bindings are checked, and dry-run previews clear an
+  obsolete reservation identity while projecting the proposed digest for both
+  interrupted transfers and eligible empty ordinary reservations. Seal and
+  empty-reservation validation and removal use the same descriptors held open
+  through removal, and transfer marker cleanup removes the completion marker
+  before the pending recovery marker, stops before the pending marker when
+  completion-marker cleanup fails, verifies each expected marker identity,
+  and repeats manifest validation immediately before each marker removal.
+  Supervisor abandonment follows the same completion-first marker cleanup order.
+  External completion uses the same checked manifest-bytes and run-directory
+  validation before each destructive recovery step and before publishing its
+  completion manifest, refuses to publish while any transfer marker remains
+  after recovery, and rechecks marker absence after final result verification
+  so a marker installed during guard validation cannot escape publication
+  validation.
+  Manual locked status refresh retains its observation snapshot, validates
+  manifest bytes and the selected run path before every destructive
+  reconciliation step, and revalidates terminal result evidence before
+  publishing so a late result cannot be hidden behind a stale exited manifest.
+  The manifest persists the supervisor PID
+  and identity so every refresh path keeps the run live while either executor
+  or supervisor probe reports live, including a recorded supervisor PID without
+  a captured identity, and a live supervisor publishing a seal or
+  removing an empty verified reservation during an unfinalized read keeps
+  status running rather than failing refresh; it records
+  the reserved result identity, removes empty reservations under the run-directory
+  lock after no-output exits (or the watcher or manual locked status refresh
+  removes an identity-matching zero-byte reservation after abrupt termination,
+  while preserving nonempty whitespace output) so external completion remains
+  available, and rejects replacement result entries; dry-run external
+  completion previews eligible zero-byte reservation cleanup without removing
+  the reservation or changing the manifest. Renaming and replacing the
+  physical run directory cannot redirect result writes or finalize unrelated
+  files on descriptor-path platforms, while platforms without descriptor paths
+  retain the pathname fallback and its documented replacement limitation. They
+  then start a detached exit watcher bound to the physical manifest path,
+  run-directory identity, run ID, repository, ticket, executor PID, process
+  identity, launch-time reserved result identity, launch-time seal requirement,
+  and supervisor PID and identity. The watcher waits for both executor and
+  supervisor exits before refreshing so supervisor finalization completes
+  first, then refreshes and persists the exact manifest after the executor
+  process exits, so completed runs and zero-tool reviewer runs do not remain
+  `running` until a later status, receipt, or finish command, including when
+  the runs directory is symlinked at launch. It writes only while that
+  directory identity and the reloaded manifest binding still match the launch
+  binding and the run remains running, revalidates the bound path, rejects
+  manifests whose recorded manifest or result destination no longer resolves
+  to the bound directory (including via symlink and parent-directory
+  components), rejects manifests whose result identity, seal requirement, or
+  supervisor binding was dropped or changed, rejects result entries that no
+  longer match the reserved identity, checks the directory entry still
+  identifies the inspected inode after reading, rechecks the supervisor seal
+  after the result read, revalidates manifest bytes and the bound run directory
+  before destructive terminal reconciliation, repeats that validation after
+  the transfer liveness probe immediately before each destructive cleanup
+  step, validates each marker and seal removal against the descriptor identity
+  inspected before validation, as well as before and after terminal result
+  revalidation, and revalidates terminal result presence,
+  identity, exit state, and digest against the initial inspection evidence
+  before publishing; treats indeterminate
+  process probes as still running instead of finalizing a live executor (with
+  Darwin zero-length lookups confirmed absent through a separate existence
+  probe), leaves already completed, replaced, or rebound runs unchanged, and
+  does not degrade to PID-only monitoring when process identity is unavailable.
+  A watcher spawn failure or unavailable process identity after publication is
+  reported on the CLI's stderr without stopping the executor, and watcher
+  refresh failures are appended to the run's stderr log (#1082).
+
 - Reviewer runs whose event log exists but records no tool execution now
   refresh and complete as `not_reviewed` instead of `completed`, and
   `gira run receipt` refuses them without changing their verdict or retrying

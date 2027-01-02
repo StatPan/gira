@@ -2,16 +2,26 @@
 
 package gira
 
-import "syscall"
+import (
+	"errors"
+	"syscall"
+)
 
 func captureProcessIdentity(int) string {
 	return ""
 }
 
-func processRunning(pid int, _ string) bool {
+func probeProcess(pid int, _ string) processProbeState {
 	if pid <= 0 {
-		return false
+		return processProbeExited
 	}
 	err := syscall.Kill(pid, 0)
-	return err == nil || err == syscall.EPERM
+	switch {
+	case err == nil || err == syscall.EPERM:
+		return processProbeRunning
+	case errors.Is(err, syscall.ESRCH):
+		return processProbeExited
+	default:
+		return processProbeIndeterminate
+	}
 }

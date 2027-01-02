@@ -240,8 +240,9 @@ creates a hidden pending-transfer marker in the run directory; a successful
 transfer verifies the byte count, re-reads and rehashes the source entry to
 reject truncation or background changes during transfer, syncs the reserved
 result to surface writeback errors, verifies the destination entry still
-matches the validated source digest, records the reserved result identity in a
-hidden completion marker, and removes the pending marker. A reserved entry that
+matches the validated source digest, records the reserved result identity and
+validated digest in a hidden completion marker that result inspection checks
+after commit, and removes the pending marker. A reserved entry that
 is zero bytes after a nonempty transfer is rejected rather than finalized as a
 genuine empty result: the empty-output cleanup path accepts only the validated
 empty digest. Removing the pending
@@ -263,9 +264,10 @@ external result. Ordinary running manifests without a recorded process binding
 remain eligible for external completion after both executor and supervisor
 liveness bindings are checked. External completion dry-run previews eligibility
 without removing a pending marker, partial result, seal, or markers, clears an
-obsolete projected interrupted-transfer result identity, and reports the
-proposed digest; verified-storage runs reject external completion before any
-reconciliation; only an eligible apply performs the cleanup. Verified seal or completion-marker finalization errors
+obsolete projected reservation identity, and reports the proposed digest for
+both interrupted transfers and eligible empty ordinary reservations;
+verified-storage runs reject external completion before any reconciliation;
+only an eligible apply performs the cleanup. Verified seal or completion-marker finalization errors
 are logged with a nonzero supervisor exit status instead of reporting success.
 Two residual filesystem limitations remain: the executor receives an absolute
 private output pathname, so renaming the physical runs parent directory before
@@ -446,9 +448,12 @@ Before terminal reconciliation removes a partial reservation, seal, or transfer
 markers, the watcher revalidates the bound directory path and identity and
 requires the persisted manifest bytes to match the originally inspected
 manifest, repeats that validation after the transfer inspection's liveness
-probe and immediately before each destructive cleanup step, so a manifest
-rebinding during that probe cannot let reconciliation delete a rebound run's
-reservation. Manual locked status refresh uses the same locked revalidation
+probe and immediately before each destructive cleanup step, validates seal
+removal against the descriptor identity whose contents were validated instead
+of reopening the pathname, and checks each expected transfer marker identity
+before removing it, so a manifest rebinding or marker replacement during that
+probe or cleanup cannot let reconciliation delete a rebound run's reservation
+or newer marker. Manual locked status refresh uses the same locked revalidation
 before destructive cleanup, retains its result inspection snapshot, verifies
 manifest bytes and the selected run path before rename, and revalidates
 terminal result evidence before publishing so a late result cannot be hidden

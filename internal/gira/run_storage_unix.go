@@ -560,15 +560,19 @@ func clearResultTransferMarker(dirFile *os.File) error {
 	return nil
 }
 
-func writeResultTransferCompleteMarker(dirFile *os.File, identity string) error {
+func writeResultTransferCompleteMarker(dirFile *os.File, identity, digest string) error {
 	if dirFile == nil {
 		return fmt.Errorf("run directory descriptor is unavailable")
 	}
 	if identity == "" {
 		return fmt.Errorf("result identity is unavailable")
 	}
+	content := identity + "\n"
+	if digest != "" {
+		content += digest + "\n"
+	}
 	dir := &anchoredDir{file: dirFile}
-	if err := dir.writeFileAtomic(runResultTransferredMarkerName, []byte(identity+"\n")); err != nil {
+	if err := dir.writeFileAtomic(runResultTransferredMarkerName, []byte(content)); err != nil {
 		return fmt.Errorf("write result transfer completion marker: %w", err)
 	}
 	return nil
@@ -1039,7 +1043,7 @@ func cleanupVerifiedResultDescriptors(resultFile, dirFile *os.File, exitCode int
 			dir := &anchoredDir{file: dirFile}
 			cleanupErr = writeVerifiedResultSeal(dir, resultFile, info, exitCode, expectedDigest)
 			if cleanupErr == nil {
-				cleanupErr = writeResultTransferCompleteMarker(dirFile, fileSystemIdentity(resultFile, info))
+				cleanupErr = writeResultTransferCompleteMarker(dirFile, fileSystemIdentity(resultFile, info), expectedDigest)
 			}
 			if cleanupErr == nil {
 				cleanupErr = clearResultTransferMarker(dirFile)

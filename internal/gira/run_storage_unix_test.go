@@ -3,6 +3,7 @@
 package gira
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -794,6 +795,147 @@ func TestVerifiedFinalizationRejectsTruncatedTransfer(t *testing.T) {
 			t.Fatal("genuine empty output left pending transfer marker")
 		}
 	})
+}
+
+func TestOrdinaryCompletionMarkerBindsValidatedDigest(t *testing.T) {
+	supervisorAlias, outPath := openSupervisorAliasForTest(t)
+	if err := os.WriteFile(outPath, []byte("original-verdict\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	runPath := physicalTempDir(t)
+	runDir, err := openVerifiedExistingDirPath(runPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer runDir.close()
+	resultFile, err := runDir.createExclusive("result.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	digest, err := supervisorAlias.copyToResult(resultFile)
+	if err != nil {
+		_ = resultFile.Close()
+		t.Fatalf("copyToResult: %v", err)
+	}
+	resultInfo, err := resultFile.Stat()
+	if err != nil {
+		_ = resultFile.Close()
+		t.Fatal(err)
+	}
+	identity := fileSystemIdentity(resultFile, resultInfo)
+	dirClone, err := runDir.cloneHandle()
+	if err != nil {
+		_ = resultFile.Close()
+		t.Fatal(err)
+	}
+	commitErr := commitOrdinaryResultTransfer(resultFile, dirClone, digest)
+	_ = resultFile.Close()
+	_ = dirClone.Close()
+	if commitErr != nil {
+		t.Fatalf("commitOrdinaryResultTransfer: %v", commitErr)
+	}
+	markerIdentity, markerDigest, _, markerErr := readResultTransferCompleteMarkerInfo(runDir)
+	if markerErr != nil {
+		t.Fatalf("read completion marker: %v", markerErr)
+	}
+	if markerIdentity != identity || markerDigest != digest {
+		t.Fatalf("completion marker = identity %q digest %q, want identity %q digest %q", markerIdentity, markerDigest, identity, digest)
+	}
+	manifest := RunManifest{ResultIdentity: identity}
+	if exists, hasContent, gotDigest, _, _, inspectErr := inspectRunResultInDir(manifest, runDir, false, true); inspectErr != nil || !exists || !hasContent || gotDigest != digest {
+		t.Fatalf("initial inspection exists=%v content=%v digest=%q err=%v", exists, hasContent, gotDigest, inspectErr)
+	}
+	if err := os.WriteFile(filepath.Join(runPath, "result.md"), []byte("modified-verdict\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, _, _, _, inspectErr := inspectRunResultInDir(manifest, runDir, false, true); inspectErr == nil || !strings.Contains(inspectErr.Error(), "transfer completion marker") {
+		t.Fatalf("same-inode rewrite inspection error = %v, want completion marker digest refusal", inspectErr)
+	}
+}
+
+func TestPreparedExecutorAbortPreservesReplacementSeal(t *testing.T) {
+	runPath := physicalTempDir(t)
+	runDir, err := openVerifiedExistingDirPath(runPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer runDir.close()
+	resultFile, err := runDir.createExclusive("result.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	resultInfo, err := resultFile.Stat()
+	if err != nil {
+		_ = resultFile.Close()
+		t.Fatal(err)
+	}
+	resultIdentity := fileSystemIdentity(resultFile, resultInfo)
+	if resultIdentity == "" {
+		_ = resultFile.Close()
+		t.Fatal("result identity is unavailable")
+	}
+	if err := os.WriteFile(filepath.Join(runPath, runResultTransferMarkerName), nil, 0o600); err != nil {
+		_ = resultFile.Close()
+		t.Fatal(err)
+	}
+	sealData, err := json.MarshalIndent(runResultSeal{
+		SchemaVersion: runResultSealSchemaVersion,
+		Identity:      resultIdentity,
+		Size:          resultInfo.Size(),
+		SHA256:        strings.Repeat("0", 64),
+		ExitCode:      0,
+	}, "", "  ")
+	if err != nil {
+		_ = resultFile.Close()
+		t.Fatal(err)
+	}
+	sealData = append(sealData, '\n')
+	sealPath := filepath.Join(runPath, runResultSealName)
+	if err := os.WriteFile(sealPath, sealData, 0o600); err != nil {
+		_ = resultFile.Close()
+		t.Fatal(err)
+	}
+	previous := afterRunResultSealRead
+	t.Cleanup(func() { afterRunResultSealRead = previous })
+	replaced := false
+	var replaceErr error
+	afterRunResultSealRead = func() {
+		if replaced {
+			return
+		}
+		replaced = true
+		if err := os.Remove(sealPath); err != nil {
+			replaceErr = err
+			return
+		}
+		replaceErr = os.WriteFile(sealPath, sealData, 0o600)
+	}
+	prepared := &PreparedExecutor{
+		dir:            runDir,
+		resultInfo:     resultInfo,
+		keepResult:     resultFile,
+		resultIdentity: resultIdentity,
+	}
+	err = prepared.Abort()
+	if replaceErr != nil {
+		t.Fatalf("replace seal after validation: %v", replaceErr)
+	}
+	if !replaced {
+		t.Fatal("seal replacement hook did not run during abort")
+	}
+	if err == nil || !strings.Contains(err.Error(), "seal remained after abort cleanup") {
+		t.Fatalf("Abort seal replacement error = %v, want preserved seal refusal", err)
+	}
+	current, readErr := os.ReadFile(sealPath)
+	if readErr != nil {
+		t.Fatalf("replacement seal was removed during abort: %v", readErr)
+	}
+	if !bytes.Equal(current, sealData) {
+		t.Fatalf("replacement seal content = %s, want %s", current, sealData)
+	}
+	if _, statErr := os.Stat(filepath.Join(runPath, "result.md")); !os.IsNotExist(statErr) {
+		t.Fatalf("abort left result reservation: %v", statErr)
+	}
 }
 
 func TestPrepareRunExecutorRejectsAtomicRenameOutputAndCleansPrivateDir(t *testing.T) {

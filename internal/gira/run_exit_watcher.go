@@ -551,21 +551,35 @@ func reconcileEmptyOrdinaryReservationChecked(runDir *anchoredDir, manifest RunM
 	return fmt.Errorf("run result entry changed during empty reservation cleanup (size %d)", remainingInfo.Size())
 }
 
+type incompleteResultTransferInspection struct {
+	pending      bool
+	pendingInfo  os.FileInfo
+	completeInfo os.FileInfo
+	resultInfo   os.FileInfo
+	sealInfo     os.FileInfo
+}
+
 // inspectIncompleteResultTransferLocked reports whether a pending-transfer
 // marker identifies an interrupted transfer whose identity-matching partial
 // result and seal may be reconciled. It never mutates the run directory.
 // Callers hold the run-directory transition lock.
 func inspectIncompleteResultTransferLocked(runDir *anchoredDir, manifest RunManifest) (bool, error) {
-	pending, err := runResultTransferPending(runDir)
+	state, err := inspectIncompleteResultTransferStateLocked(runDir, manifest)
+	return state.pending, err
+}
+
+func inspectIncompleteResultTransferStateLocked(runDir *anchoredDir, manifest RunManifest) (incompleteResultTransferInspection, error) {
+	pendingInfo, err := readResultTransferPendingMarker(runDir)
 	if err != nil {
-		return false, fmt.Errorf("inspect result transfer marker: %w", err)
+		return incompleteResultTransferInspection{}, fmt.Errorf("inspect result transfer marker: %w", err)
 	}
-	if !pending {
-		return false, nil
+	if pendingInfo == nil {
+		return incompleteResultTransferInspection{}, nil
 	}
 	if runManifestProcessAlive(manifest) {
-		return false, fmt.Errorf("run result transfer is still in progress while supervisor is live")
+		return incompleteResultTransferInspection{}, fmt.Errorf("run result transfer is still in progress while supervisor is live")
 	}
+	state := incompleteResultTransferInspection{pending: true, pendingInfo: pendingInfo}
 	resultFile, openErr := runDir.openRead("result.md")
 	if openErr == nil {
 		info, statErr := resultFile.Stat()
@@ -575,25 +589,32 @@ func inspectIncompleteResultTransferLocked(runDir *anchoredDir, manifest RunMani
 		}
 		closeErr := resultFile.Close()
 		if statErr != nil {
-			return false, fmt.Errorf("inspect interrupted result: %w", statErr)
+			return incompleteResultTransferInspection{}, fmt.Errorf("inspect interrupted result: %w", statErr)
 		}
 		if closeErr != nil {
-			return false, fmt.Errorf("close interrupted result: %w", closeErr)
+			return incompleteResultTransferInspection{}, fmt.Errorf("close interrupted result: %w", closeErr)
 		}
 		if manifest.ResultIdentity == "" || identity != manifest.ResultIdentity {
-			return false, fmt.Errorf("run result identity changed before interrupted transfer cleanup")
+			return incompleteResultTransferInspection{}, fmt.Errorf("run result identity changed before interrupted transfer cleanup")
 		}
+		state.resultInfo = info
 	} else if !errors.Is(openErr, fs.ErrNotExist) && !os.IsNotExist(openErr) {
-		return false, fmt.Errorf("inspect interrupted result: %w", openErr)
+		return incompleteResultTransferInspection{}, fmt.Errorf("inspect interrupted result: %w", openErr)
 	}
-	seal, sealErr := readRunResultSeal(runDir)
+	seal, sealInfo, sealErr := readRunResultSealWithInfo(runDir)
 	if sealErr != nil {
-		return false, fmt.Errorf("inspect seal for interrupted result: %w", sealErr)
+		return incompleteResultTransferInspection{}, fmt.Errorf("inspect seal for interrupted result: %w", sealErr)
 	}
 	if seal != nil && (manifest.ResultIdentity == "" || seal.Identity != manifest.ResultIdentity) {
-		return false, fmt.Errorf("run result seal does not match interrupted transfer")
+		return incompleteResultTransferInspection{}, fmt.Errorf("run result seal does not match interrupted transfer")
 	}
-	return true, nil
+	state.sealInfo = sealInfo
+	_, _, completeInfo, completeErr := readResultTransferCompleteMarkerInfo(runDir)
+	if completeErr != nil {
+		return incompleteResultTransferInspection{}, fmt.Errorf("inspect result transfer completion marker: %w", completeErr)
+	}
+	state.completeInfo = completeInfo
+	return state, nil
 }
 
 // reconcileIncompleteResultTransferLocked removes a partial reservation left
@@ -605,11 +626,11 @@ func reconcileIncompleteResultTransferLocked(runDir *anchoredDir, manifest RunMa
 }
 
 func reconcileIncompleteResultTransferLockedChecked(runDir *anchoredDir, manifest RunManifest, beforeDestructive func() error) error {
-	pending, err := inspectIncompleteResultTransferLocked(runDir, manifest)
+	state, err := inspectIncompleteResultTransferStateLocked(runDir, manifest)
 	if err != nil {
 		return err
 	}
-	if !pending {
+	if !state.pending {
 		return nil
 	}
 	if beforeDestructive != nil {
@@ -617,26 +638,13 @@ func reconcileIncompleteResultTransferLockedChecked(runDir *anchoredDir, manifes
 			return fmt.Errorf("verify run manifest before interrupted transfer cleanup: %w", err)
 		}
 	}
-	resultFile, openErr := runDir.openRead("result.md")
-	if openErr == nil {
-		info, statErr := resultFile.Stat()
-		identity := fileSystemIdentity(resultFile, info)
-		closeErr := resultFile.Close()
-		if statErr != nil {
-			return fmt.Errorf("inspect interrupted result: %w", statErr)
-		}
-		if closeErr != nil {
-			return fmt.Errorf("close interrupted result: %w", closeErr)
-		}
-		if manifest.ResultIdentity == "" || identity != manifest.ResultIdentity {
-			return fmt.Errorf("run result identity changed before interrupted transfer cleanup")
-		}
+	if state.resultInfo != nil {
 		if beforeDestructive != nil {
 			if err := beforeDestructive(); err != nil {
 				return fmt.Errorf("verify run manifest before interrupted result removal: %w", err)
 			}
 		}
-		if err := runDir.removeIfMatchesChecked("result.md", info, false); err != nil {
+		if err := runDir.removeIfMatchesChecked("result.md", state.resultInfo, false); err != nil {
 			return fmt.Errorf("remove interrupted result: %w", err)
 		}
 		if exists, _, stateErr := runDir.resultEntryState("result.md"); stateErr != nil {
@@ -644,35 +652,14 @@ func reconcileIncompleteResultTransferLockedChecked(runDir *anchoredDir, manifes
 		} else if exists {
 			return fmt.Errorf("interrupted result remained after cleanup")
 		}
-	} else if !errors.Is(openErr, fs.ErrNotExist) && !os.IsNotExist(openErr) {
-		return fmt.Errorf("inspect interrupted result: %w", openErr)
 	}
-	seal, sealErr := readRunResultSeal(runDir)
-	if sealErr != nil {
-		return fmt.Errorf("inspect seal for interrupted result: %w", sealErr)
-	}
-	if seal != nil {
-		if manifest.ResultIdentity == "" || seal.Identity != manifest.ResultIdentity {
-			return fmt.Errorf("run result seal does not match interrupted transfer")
-		}
-		sealFile, openSealErr := runDir.openRead(runResultSealName)
-		if openSealErr != nil {
-			return fmt.Errorf("open seal for interrupted result cleanup: %w", openSealErr)
-		}
-		sealInfo, statSealErr := sealFile.Stat()
-		closeSealErr := sealFile.Close()
-		if statSealErr != nil {
-			return fmt.Errorf("inspect seal for interrupted result cleanup: %w", statSealErr)
-		}
-		if closeSealErr != nil {
-			return fmt.Errorf("close seal for interrupted result cleanup: %w", closeSealErr)
-		}
+	if state.sealInfo != nil {
 		if beforeDestructive != nil {
 			if err := beforeDestructive(); err != nil {
 				return fmt.Errorf("verify run manifest before interrupted seal removal: %w", err)
 			}
 		}
-		if err := runDir.removeIfMatchesChecked(runResultSealName, sealInfo, false); err != nil {
+		if err := runDir.removeIfMatchesChecked(runResultSealName, state.sealInfo, false); err != nil {
 			return fmt.Errorf("remove seal for interrupted result: %w", err)
 		}
 		if exists, _, stateErr := runDir.resultEntryState(runResultSealName); stateErr != nil {
@@ -681,12 +668,20 @@ func reconcileIncompleteResultTransferLockedChecked(runDir *anchoredDir, manifes
 			return fmt.Errorf("interrupted result seal remained after cleanup")
 		}
 	}
+	expected := map[string]os.FileInfo{}
+	if state.pendingInfo != nil {
+		expected[runResultTransferMarkerName] = state.pendingInfo
+	}
+	if state.completeInfo != nil {
+		expected[runResultTransferredMarkerName] = state.completeInfo
+	}
+	var markerCheck func(name string, info os.FileInfo) error
 	if beforeDestructive != nil {
-		if err := beforeDestructive(); err != nil {
-			return fmt.Errorf("verify run manifest before interrupted transfer marker cleanup: %w", err)
+		markerCheck = func(string, os.FileInfo) error {
+			return beforeDestructive()
 		}
 	}
-	if err := clearRunResultTransferMarkers(runDir); err != nil {
+	if err := clearRunResultTransferMarkersChecked(runDir, expected, markerCheck); err != nil {
 		return fmt.Errorf("clear interrupted result transfer markers: %w", err)
 	}
 	return nil

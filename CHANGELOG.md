@@ -234,7 +234,9 @@ Fixed:
   waits for the supervisor process tree before aborting the reservation. The
   private output parent is opened with the platform's search-only directory
   handle flags where available. It marks pending
-  transfer in the run directory, treats pending-marker removal as the commit
+  transfer in the run directory, records both the validated result identity and
+  digest in the completion marker so later inspection rejects same-inode
+  modification after transfer, treats pending-marker removal as the commit
   point so a completion marker alone is not accepted, propagates verified
   finalization failures as a nonzero supervisor exit status, and abandons a
   partially transferred reservation—including a truncate fallback when
@@ -248,7 +250,11 @@ Fixed:
   external completion before any reconciliation; ordinary running manifests
   with no recorded process binding remain eligible for external completion
   after both liveness bindings are checked, and dry-run previews clear an
-  obsolete interrupted-transfer identity while projecting the proposed digest.
+  obsolete reservation identity while projecting the proposed digest for both
+  interrupted transfers and eligible empty ordinary reservations. Seal
+  validation and removal use the same opened descriptor identity, and transfer
+  marker cleanup verifies each expected marker identity and repeats manifest
+  validation immediately before each marker removal.
   Manual locked status refresh retains its observation snapshot, validates
   manifest bytes and the selected run path before every destructive
   reconciliation step, and revalidates terminal result evidence before
@@ -289,8 +295,9 @@ Fixed:
   after the result read, revalidates manifest bytes and the bound run directory
   before destructive terminal reconciliation, repeats that validation after
   the transfer liveness probe immediately before each destructive cleanup
-  step, as well as before and after terminal result revalidation, and
-  revalidates terminal result presence,
+  step, validates each marker and seal removal against the descriptor identity
+  inspected before validation, as well as before and after terminal result
+  revalidation, and revalidates terminal result presence,
   identity, exit state, and digest against the initial inspection evidence
   before publishing; treats indeterminate
   process probes as still running instead of finalizing a live executor (with

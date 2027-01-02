@@ -65,7 +65,7 @@ func clearResultTransferMarker(*os.File) error {
 	return fmt.Errorf("result transfer markers are not supported on this platform")
 }
 
-func writeResultTransferCompleteMarker(*os.File, string) error {
+func writeResultTransferCompleteMarker(*os.File, string, string) error {
 	return fmt.Errorf("result transfer markers are not supported on this platform")
 }
 

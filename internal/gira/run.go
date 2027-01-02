@@ -1195,6 +1195,18 @@ func inspectRunResultInDir(manifest RunManifest, runDir *anchoredDir, requireSea
 	if err := verifyRunResultSeal(seal, identity, info.Size(), digest); err != nil {
 		return false, false, "", "", 0, err
 	}
+	markerIdentity, markerDigest, _, markerErr := readResultTransferCompleteMarkerInfo(runDir)
+	if markerErr != nil {
+		return false, false, "", "", 0, fmt.Errorf("read result transfer completion marker: %w", markerErr)
+	}
+	if markerIdentity != "" || markerDigest != "" {
+		if markerIdentity != "" && markerIdentity != identity {
+			return false, false, "", "", 0, fmt.Errorf("run result identity does not match transfer completion marker")
+		}
+		if markerDigest != "" && !strings.EqualFold(markerDigest, digest) {
+			return false, false, "", "", 0, fmt.Errorf("run result content does not match transfer completion marker")
+		}
+	}
 	return true, hasContent, digest, identity, exitCode, nil
 }
 

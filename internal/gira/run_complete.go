@@ -293,6 +293,7 @@ completionState:
 		// apply would remove before recording an external result.
 		resultExists = false
 	}
+	emptyOrdinaryReservation := false
 	if resultExists {
 		eligible, eligErr := ordinaryEmptyReservationEligible(runDirHandle, manifest)
 		if eligErr != nil {
@@ -301,6 +302,7 @@ completionState:
 		if !eligible {
 			return RunCompleteReport{}, fmt.Errorf("run %q already has a recorded result at %s; start a new run instead of overwriting it", runID, resultPath)
 		}
+		emptyOrdinaryReservation = true
 		if !input.DryRun {
 			if err := reconcileEmptyOrdinaryReservation(runDirHandle, manifest); err != nil {
 				return RunCompleteReport{}, fmt.Errorf("reconcile empty run result reservation: %w", err)
@@ -316,9 +318,9 @@ completionState:
 	}
 	digest := sha256.Sum256(input.Result)
 	resultDigest := hex.EncodeToString(digest[:])
-	if interruptedTransfer {
-		// Do not project the identity of the partial reservation that apply
-		// removes; report the digest proposed for the replacement result.
+	if input.DryRun || interruptedTransfer || emptyOrdinaryReservation {
+		// Do not project the identity of a reservation that apply removes or
+		// replaces; report the digest proposed for the replacement result.
 		manifest.ResultIdentity = ""
 		manifest.ResultSHA256 = resultDigest
 	}

@@ -479,7 +479,7 @@ func cleanupVerifiedResultDescriptors(resultFile, dirFile *os.File, _ int, _ str
 	return nil
 }
 
-func cleanupHeldResultDescriptor(resultFile, dirFile *os.File) error {
+func cleanupHeldResultDescriptor(resultFile, dirFile *os.File, _ string) error {
 	if dirFile != nil {
 		_ = dirFile.Close()
 	}

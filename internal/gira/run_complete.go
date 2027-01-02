@@ -318,7 +318,8 @@ completionState:
 		}
 		emptyOrdinaryReservation = true
 	}
-	if !input.DryRun && (resultExists || strings.EqualFold(statusBefore, "exited")) {
+	reconcileEmpty := resultExists || strings.EqualFold(statusBefore, "exited")
+	if !input.DryRun && reconcileEmpty {
 		if err := reconcileEmptyOrdinaryReservationChecked(runDirHandle, manifest, verifyManifestBeforeWrite); err != nil {
 			return RunCompleteReport{}, fmt.Errorf("reconcile empty run result reservation: %w", err)
 		}
@@ -330,10 +331,12 @@ completionState:
 			return RunCompleteReport{}, fmt.Errorf("run %q result reservation changed during cleanup; start a new run instead of overwriting it", runID)
 		}
 	}
-	if !input.DryRun {
-		if err := verifyNoResultTransferMarkers(runDirHandle); err != nil {
+	if input.DryRun {
+		if err := verifyDryRunTransferMarkerProjection(runDirHandle, manifest, interruptedTransfer, reconcileEmpty); err != nil {
 			return RunCompleteReport{}, fmt.Errorf("reconcile result transfer markers: %w", err)
 		}
+	} else if err := verifyNoResultTransferMarkers(runDirHandle); err != nil {
+		return RunCompleteReport{}, fmt.Errorf("reconcile result transfer markers: %w", err)
 	}
 	digest := sha256.Sum256(input.Result)
 	resultDigest := hex.EncodeToString(digest[:])
@@ -509,6 +512,9 @@ completionState:
 		}
 		if err := verifyNoSupervisorSeal(); err != nil {
 			return err
+		}
+		if err := verifyNoResultTransferMarkers(runDirHandle); err != nil {
+			return fmt.Errorf("reconcile result transfer markers: %w", err)
 		}
 		return verifyManifestBeforeWrite()
 	}); err != nil {

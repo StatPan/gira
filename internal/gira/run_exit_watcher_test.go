@@ -2840,6 +2840,30 @@ func TestRunCompleteRecoversInterruptedEmptyOutputCommit(t *testing.T) {
 			if err := os.WriteFile(manifest.ManifestPath, append(encoded, '\n'), 0o600); err != nil {
 				t.Fatal(err)
 			}
+			preview, err := BuildRunCompleteReport(RunCompleteInput{
+				Repo:      RepoRef{Owner: "StatPan", Name: "gira"},
+				Ticket:    1082,
+				RunID:     manifest.RunID,
+				StateRoot: stateRoot,
+				Result:    []byte("external result after interrupted empty commit\n"),
+				DryRun:    true,
+			})
+			if err != nil {
+				t.Fatalf("dry-run preview after interrupted empty-output commit failed: %v", err)
+			}
+			if !preview.DryRun || preview.Applied || preview.StatusAfter != "completed" {
+				t.Fatalf("dry-run preview status = %+v, want completed projection", preview)
+			}
+			if tc.resultPresent {
+				if info, statErr := os.Stat(manifest.ResultPath); statErr != nil || info.Size() != 0 {
+					t.Fatalf("dry-run changed empty reservation: info=%v err=%v", info, statErr)
+				}
+			} else if _, statErr := os.Stat(manifest.ResultPath); !os.IsNotExist(statErr) {
+				t.Fatalf("dry-run created result reservation: %v", statErr)
+			}
+			if _, statErr := os.Stat(filepath.Join(runDirPath, runResultTransferredMarkerName)); statErr != nil {
+				t.Fatalf("dry-run removed empty-output completion marker: %v", statErr)
+			}
 			completed, err := BuildRunCompleteReport(RunCompleteInput{
 				Repo:      RepoRef{Owner: "StatPan", Name: "gira"},
 				Ticket:    1082,
@@ -3044,6 +3068,81 @@ func TestRunCompleteRejectsManifestChangeBeforeCompletionPublish(t *testing.T) {
 	}
 }
 
+func TestRunCompleteRejectsTransferMarkerInstalledBeforeCompletionPublish(t *testing.T) {
+	stateRoot := t.TempDir()
+	start, err := BuildRunStartReport(RunStartInput{
+		Repo:      RepoRef{Owner: "StatPan", Name: "gira"},
+		Ticket:    1082,
+		RunID:     "complete-marker-installed-before-publish",
+		StateRoot: stateRoot,
+		WorkDir:   t.TempDir(),
+		Apply:     true,
+		Exec:      true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	manifest := start.Manifest
+	manifest.PID = 999999
+	manifest.PIDIdentity = "test-identity"
+	encoded, err := json.MarshalIndent(manifest, "", "  ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	encoded = append(encoded, '\n')
+	if err := os.WriteFile(manifest.ManifestPath, encoded, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	runDirPath := filepath.Dir(manifest.ManifestPath)
+	markerPath := filepath.Join(runDirPath, runResultTransferredMarkerName)
+	markerContent := []byte("marker-installed-during-publication\n")
+	previous := afterRunCompleteGuardCheck
+	t.Cleanup(func() { afterRunCompleteGuardCheck = previous })
+	guardChecks := 0
+	var installErr error
+	afterRunCompleteGuardCheck = func() {
+		guardChecks++
+		if guardChecks == 2 {
+			afterRunCompleteGuardCheck = func() {}
+			installErr = os.WriteFile(markerPath, markerContent, 0o600)
+		}
+	}
+	_, err = BuildRunCompleteReport(RunCompleteInput{
+		Repo:      RepoRef{Owner: "StatPan", Name: "gira"},
+		Ticket:    1082,
+		RunID:     manifest.RunID,
+		StateRoot: stateRoot,
+		Result:    []byte("external result before marker installation\n"),
+		Apply:     true,
+	})
+	if installErr != nil {
+		t.Fatalf("install transfer marker before publication: %v", installErr)
+	}
+	if guardChecks < 2 {
+		t.Fatalf("completion guard checks = %d, want at least 2 before publication", guardChecks)
+	}
+	if err == nil || !strings.Contains(err.Error(), "result transfer marker") || !strings.Contains(err.Error(), "remains") {
+		t.Fatalf("completion marker installation error = %v, want publication validation refusal", err)
+	}
+	if _, statErr := os.Stat(manifest.ResultPath); !os.IsNotExist(statErr) {
+		t.Fatalf("refused completion left result behind: %v", statErr)
+	}
+	current, readErr := os.ReadFile(markerPath)
+	if readErr != nil {
+		t.Fatalf("refused completion removed installed marker: %v", readErr)
+	}
+	if !bytes.Equal(current, markerContent) {
+		t.Fatalf("installed marker changed to %q", current)
+	}
+	manifestData, err := os.ReadFile(manifest.ManifestPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(manifestData, encoded) {
+		t.Fatalf("refused completion changed manifest")
+	}
+}
+
 func TestRunCompleteRecoversTransferMarkerCleanupInterruptedBetweenRemovals(t *testing.T) {
 	stateRoot := t.TempDir()
 	start, err := BuildRunStartReport(RunStartInput{
@@ -3176,63 +3275,75 @@ func TestRunCompleteRecoversTransferMarkerCleanupInterruptedBetweenRemovals(t *t
 }
 
 func TestRunCompleteRefusesStaleTransferCompletionMarker(t *testing.T) {
-	stateRoot := t.TempDir()
-	start, err := BuildRunStartReport(RunStartInput{
-		Repo:      RepoRef{Owner: "StatPan", Name: "gira"},
-		Ticket:    1082,
-		RunID:     "complete-stale-transfer-marker",
-		StateRoot: stateRoot,
-		WorkDir:   t.TempDir(),
-		Apply:     true,
-		Exec:      true,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	manifest := start.Manifest
-	manifest.PID = 999999
-	manifest.PIDIdentity = "test-identity"
-	manifest.ResultIdentity = "test-result-identity"
-	runDirPath := filepath.Dir(manifest.ManifestPath)
-	completePath := filepath.Join(runDirPath, runResultTransferredMarkerName)
-	completeContent := manifest.ResultIdentity + "\n" + sha256HexBytes([]byte("old nonempty result\n")) + "\n"
-	if err := os.WriteFile(completePath, []byte(completeContent), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	encoded, err := json.MarshalIndent(manifest, "", "  ")
-	if err != nil {
-		t.Fatal(err)
-	}
-	encoded = append(encoded, '\n')
-	if err := os.WriteFile(manifest.ManifestPath, encoded, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	_, err = BuildRunCompleteReport(RunCompleteInput{
-		Repo:      RepoRef{Owner: "StatPan", Name: "gira"},
-		Ticket:    1082,
-		RunID:     manifest.RunID,
-		StateRoot: stateRoot,
-		Result:    []byte("external result must not publish over stale marker\n"),
-		Apply:     true,
-	})
-	if err == nil || !strings.Contains(err.Error(), "result transfer marker") || !strings.Contains(err.Error(), "remains") {
-		t.Fatalf("external completion stale marker error = %v, want marker refusal", err)
-	}
-	if _, err := os.Stat(manifest.ResultPath); !os.IsNotExist(err) {
-		t.Fatalf("refused completion left result behind: %v", err)
-	}
-	current, err := os.ReadFile(completePath)
-	if err != nil {
-		t.Fatalf("refused completion removed stale completion marker: %v", err)
-	}
-	if string(current) != completeContent {
-		t.Fatalf("stale completion marker changed to %q", current)
-	}
-	manifestData, err := os.ReadFile(manifest.ManifestPath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !bytes.Equal(manifestData, encoded) {
-		t.Fatalf("refused completion changed manifest")
+	for _, tc := range []struct {
+		name   string
+		dryRun bool
+		apply  bool
+	}{
+		{name: "dry-run", dryRun: true},
+		{name: "apply", apply: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			stateRoot := t.TempDir()
+			start, err := BuildRunStartReport(RunStartInput{
+				Repo:      RepoRef{Owner: "StatPan", Name: "gira"},
+				Ticket:    1082,
+				RunID:     "complete-stale-transfer-marker-" + tc.name,
+				StateRoot: stateRoot,
+				WorkDir:   t.TempDir(),
+				Apply:     true,
+				Exec:      true,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			manifest := start.Manifest
+			manifest.PID = 999999
+			manifest.PIDIdentity = "test-identity"
+			manifest.ResultIdentity = "test-result-identity"
+			runDirPath := filepath.Dir(manifest.ManifestPath)
+			completePath := filepath.Join(runDirPath, runResultTransferredMarkerName)
+			completeContent := manifest.ResultIdentity + "\n" + sha256HexBytes([]byte("old nonempty result\n")) + "\n"
+			if err := os.WriteFile(completePath, []byte(completeContent), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			encoded, err := json.MarshalIndent(manifest, "", "  ")
+			if err != nil {
+				t.Fatal(err)
+			}
+			encoded = append(encoded, '\n')
+			if err := os.WriteFile(manifest.ManifestPath, encoded, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			_, err = BuildRunCompleteReport(RunCompleteInput{
+				Repo:      RepoRef{Owner: "StatPan", Name: "gira"},
+				Ticket:    1082,
+				RunID:     manifest.RunID,
+				StateRoot: stateRoot,
+				Result:    []byte("external result must not publish over stale marker\n"),
+				DryRun:    tc.dryRun,
+				Apply:     tc.apply,
+			})
+			if err == nil || !strings.Contains(err.Error(), "result transfer marker") || !strings.Contains(err.Error(), "remains") {
+				t.Fatalf("external completion stale marker error = %v, want marker refusal", err)
+			}
+			if _, err := os.Stat(manifest.ResultPath); !os.IsNotExist(err) {
+				t.Fatalf("refused completion left result behind: %v", err)
+			}
+			current, err := os.ReadFile(completePath)
+			if err != nil {
+				t.Fatalf("refused completion removed stale completion marker: %v", err)
+			}
+			if string(current) != completeContent {
+				t.Fatalf("stale completion marker changed to %q", current)
+			}
+			manifestData, err := os.ReadFile(manifest.ManifestPath)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !bytes.Equal(manifestData, encoded) {
+				t.Fatalf("refused completion changed manifest")
+			}
+		})
 	}
 }

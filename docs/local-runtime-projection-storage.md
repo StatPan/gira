@@ -245,13 +245,18 @@ validated digest in a hidden completion marker that result inspection checks
 after commit, and removes the pending marker. A reserved entry that
 is zero bytes after a nonempty transfer is rejected rather than finalized as a
 genuine empty result: the empty-output cleanup path accepts only the validated
-empty digest. Removing the pending
+empty digest. Ordinary held-descriptor cleanup likewise requires the validated
+empty digest before removing an empty reservation, so a committed nonempty
+result truncated to zero is reported rather than silently discarded. Removing
+the pending
 marker is the transfer commit point: a completion marker left alongside a
 pending marker after supervisor termination is still treated as incomplete.
 A supervisor that successfully abandons a failed transfer removes the
-identity-matching partial reservation or truncates the held inode, clears both
-transfer markers, and exits nonzero; failed cleanup or an interrupted transfer
-after an abrupt supervisor exit leaves the pending marker. Startup abort
+identity-matching partial reservation or truncates the held inode, clears the
+completion marker before the pending marker and stops before the pending marker
+when completion-marker cleanup fails, and exits nonzero; failed cleanup or an
+interrupted transfer after an abrupt supervisor exit leaves the pending marker.
+Startup abort
 abandons only the reservation and removes transfer markers separately through
 the descriptor-checked cleanup using the original pinned marker identities. An
 interrupted commit of an empty ordinary output, including one where the empty
@@ -271,7 +276,9 @@ remain eligible for external completion after both executor and supervisor
 liveness bindings are checked. External completion dry-run previews eligibility
 without removing a pending marker, partial result, seal, or markers, clears an
 obsolete projected reservation identity, and reports the proposed digest for
-both interrupted transfers and eligible empty ordinary reservations;
+both interrupted transfers and eligible empty ordinary reservations; dry-run
+also refuses a projected state that apply would reject because a stale or
+unrecoverable transfer marker would remain;
 verified-storage runs reject external completion before any reconciliation;
 only an eligible apply performs the cleanup. Verified seal or completion-marker finalization errors
 are logged with a nonzero supervisor exit status instead of reporting success.
@@ -461,14 +468,18 @@ before removing it, so a manifest rebinding or marker replacement during that
 probe or cleanup cannot let reconciliation delete a rebound run's reservation
 or newer marker. Recovery removes the completion marker before the pending
 marker so an interruption between removals leaves the pending recovery marker
-instead of a stale completion marker; external completion refuses to publish
+instead of a stale completion marker, and stops before the pending marker when
+completion-marker cleanup fails; supervisor abandonment follows the same order.
+External completion refuses to publish
 if any transfer marker remains after recovery. Manual locked status refresh uses the same locked revalidation
 before destructive cleanup, retains its result inspection snapshot, verifies
 manifest bytes and the selected run path before rename, and revalidates
 terminal result evidence before publishing so a late result cannot be hidden
 behind a stale exited manifest. External completion uses the same checked
 manifest-bytes and run-directory validation before each destructive recovery
-step and before publishing its completion manifest, and empty-reservation
+step and before publishing its completion manifest, rechecks transfer marker
+absence after final result verification so a marker introduced during guard
+validation cannot escape publication checks, and empty-reservation
 cleanup keeps its inspected descriptor open through removal so inode reuse
 cannot redirect deletion. A launch acknowledgement failure stops and
 waits for the supervisor process tree before aborting the reserved result.

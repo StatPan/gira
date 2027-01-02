@@ -209,6 +209,96 @@ func TestPrepareRunExecutorAbortRemovesPrivateOutputDirectory(t *testing.T) {
 	}
 }
 
+func TestAbandonSupervisorResultKeepsPendingMarkerWhenCompletionMarkerCleanupFails(t *testing.T) {
+	runPath := physicalTempDir(t)
+	runDir, err := openVerifiedExistingDirPath(runPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer runDir.close()
+	resultFile, err := runDir.createExclusive("result.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := resultFile.WriteString("partial verdict"); err != nil {
+		_ = resultFile.Close()
+		t.Fatal(err)
+	}
+	pendingPath := filepath.Join(runPath, runResultTransferMarkerName)
+	if err := os.WriteFile(pendingPath, nil, 0o600); err != nil {
+		_ = resultFile.Close()
+		t.Fatal(err)
+	}
+	completePath := filepath.Join(runPath, runResultTransferredMarkerName)
+	if err := os.Mkdir(completePath, 0o700); err != nil {
+		_ = resultFile.Close()
+		t.Fatal(err)
+	}
+	dirClone, err := runDir.cloneHandle()
+	if err != nil {
+		_ = resultFile.Close()
+		t.Fatal(err)
+	}
+	err = abandonSupervisorResult(resultFile, dirClone, true)
+	if err == nil || !strings.Contains(err.Error(), "result transfer completion marker") {
+		t.Fatalf("abandon completion marker failure error = %v, want cleanup refusal", err)
+	}
+	if _, statErr := os.Stat(pendingPath); statErr != nil {
+		t.Fatalf("abandon removed pending marker after completion marker cleanup failed: %v", statErr)
+	}
+	if info, statErr := os.Stat(completePath); statErr != nil || !info.IsDir() {
+		t.Fatalf("abandon changed non-removable completion marker: info=%v err=%v", info, statErr)
+	}
+}
+
+func TestClearRunResultTransferMarkersStopsBeforePendingOnCompletionFailure(t *testing.T) {
+	runPath := physicalTempDir(t)
+	runDir, err := openVerifiedExistingDirPath(runPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer runDir.close()
+	pendingPath := filepath.Join(runPath, runResultTransferMarkerName)
+	completePath := filepath.Join(runPath, runResultTransferredMarkerName)
+	if err := os.WriteFile(pendingPath, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(completePath, []byte("completion-marker\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	pendingInfo, err := readResultTransferPendingMarker(runDir)
+	if err != nil || pendingInfo == nil {
+		t.Fatalf("read pending marker: info=%v err=%v", pendingInfo, err)
+	}
+	otherPath := filepath.Join(physicalTempDir(t), "unrelated")
+	if err := os.WriteFile(otherPath, []byte("other\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	otherFile, err := os.Open(otherPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	otherInfo, err := otherFile.Stat()
+	_ = otherFile.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	expected := map[string]os.FileInfo{
+		runResultTransferMarkerName:    pendingInfo,
+		runResultTransferredMarkerName: otherInfo,
+	}
+	err = clearRunResultTransferMarkersChecked(runDir, expected, nil)
+	if err == nil || !strings.Contains(err.Error(), "changed before cleanup") {
+		t.Fatalf("marker cleanup error = %v, want completion marker identity refusal", err)
+	}
+	if _, statErr := os.Stat(completePath); statErr != nil {
+		t.Fatalf("failed completion marker cleanup removed completion marker: %v", statErr)
+	}
+	if _, statErr := os.Stat(pendingPath); statErr != nil {
+		t.Fatalf("failed completion marker cleanup removed pending marker: %v", statErr)
+	}
+}
+
 func TestAbandonSupervisorResultRemovesPartialReservation(t *testing.T) {
 	runPath := physicalTempDir(t)
 	runDir, err := openVerifiedExistingDirPath(runPath)
@@ -557,7 +647,7 @@ func TestFinalizeTransferredSupervisorResultPropagatesFailures(t *testing.T) {
 	}
 
 	commitOrdinaryResultTransferFn = func(*os.File, *os.File, string) error { return nil }
-	cleanupHeldResultDescriptorFn = func(*os.File, *os.File) error { return injected }
+	cleanupHeldResultDescriptorFn = func(*os.File, *os.File, string) error { return injected }
 	if code := finalizeTransferredSupervisorResult(nil, nil, 0, true, "digest"); code != 1 {
 		t.Fatalf("held cleanup failure exit code = %d, want 1", code)
 	}
@@ -851,6 +941,122 @@ func TestOrdinaryCompletionMarkerBindsValidatedDigest(t *testing.T) {
 	if _, _, _, _, _, inspectErr := inspectRunResultInDir(manifest, runDir, false, true); inspectErr == nil || !strings.Contains(inspectErr.Error(), "transfer completion marker") {
 		t.Fatalf("same-inode rewrite inspection error = %v, want completion marker digest refusal", inspectErr)
 	}
+}
+
+func TestOrdinaryFinalizationRejectsTruncatedCommittedResult(t *testing.T) {
+	t.Run("nonempty truncated to zero", func(t *testing.T) {
+		supervisorAlias, outPath := openSupervisorAliasForTest(t)
+		if err := os.WriteFile(outPath, []byte("original-verdict\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		runPath := physicalTempDir(t)
+		runDir, err := openVerifiedExistingDirPath(runPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer runDir.close()
+		resultFile, err := runDir.createExclusive("result.md")
+		if err != nil {
+			t.Fatal(err)
+		}
+		digest, err := supervisorAlias.copyToResult(resultFile)
+		if err != nil {
+			_ = resultFile.Close()
+			t.Fatalf("copyToResult: %v", err)
+		}
+		resultInfo, err := resultFile.Stat()
+		if err != nil {
+			_ = resultFile.Close()
+			t.Fatal(err)
+		}
+		identity := fileSystemIdentity(resultFile, resultInfo)
+		dirClone, err := runDir.cloneHandle()
+		if err != nil {
+			_ = resultFile.Close()
+			t.Fatal(err)
+		}
+		if err := commitOrdinaryResultTransfer(resultFile, dirClone, digest); err != nil {
+			_ = resultFile.Close()
+			_ = dirClone.Close()
+			t.Fatalf("commitOrdinaryResultTransfer: %v", err)
+		}
+		if err := resultFile.Truncate(0); err != nil {
+			_ = resultFile.Close()
+			_ = dirClone.Close()
+			t.Fatal(err)
+		}
+		cleanupErr := cleanupHeldResultDescriptor(resultFile, dirClone, digest)
+		if cleanupErr == nil || !strings.Contains(cleanupErr.Error(), "truncated") {
+			t.Fatalf("ordinary finalization of truncated committed result = %v, want truncation refusal", cleanupErr)
+		}
+		info, statErr := os.Stat(filepath.Join(runPath, "result.md"))
+		if statErr != nil {
+			t.Fatalf("truncated committed result was removed: %v", statErr)
+		}
+		if info.Size() != 0 {
+			t.Fatalf("truncated committed result size = %d, want 0", info.Size())
+		}
+		markerIdentity, markerDigest, _, markerErr := readResultTransferCompleteMarkerInfo(runDir)
+		if markerErr != nil {
+			t.Fatalf("read completion marker: %v", markerErr)
+		}
+		if markerIdentity != identity || markerDigest != digest {
+			t.Fatalf("completion marker = identity %q digest %q, want identity %q digest %q", markerIdentity, markerDigest, identity, digest)
+		}
+		manifest := RunManifest{ResultIdentity: identity}
+		if _, _, _, _, _, inspectErr := inspectRunResultInDir(manifest, runDir, false, true); inspectErr == nil || !strings.Contains(inspectErr.Error(), "transfer completion marker") {
+			t.Fatalf("truncated committed result inspection error = %v, want completion marker digest refusal", inspectErr)
+		}
+	})
+
+	t.Run("genuine empty output", func(t *testing.T) {
+		supervisorAlias, outPath := openSupervisorAliasForTest(t)
+		if err := os.WriteFile(outPath, nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		runPath := physicalTempDir(t)
+		runDir, err := openVerifiedExistingDirPath(runPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer runDir.close()
+		resultFile, err := runDir.createExclusive("result.md")
+		if err != nil {
+			t.Fatal(err)
+		}
+		digest, err := supervisorAlias.copyToResult(resultFile)
+		if err != nil {
+			_ = resultFile.Close()
+			t.Fatalf("copyToResult: %v", err)
+		}
+		if digest != sha256HexBytes(nil) {
+			_ = resultFile.Close()
+			t.Fatalf("empty output digest = %s, want %s", digest, sha256HexBytes(nil))
+		}
+		dirClone, err := runDir.cloneHandle()
+		if err != nil {
+			_ = resultFile.Close()
+			t.Fatal(err)
+		}
+		if err := commitOrdinaryResultTransfer(resultFile, dirClone, digest); err != nil {
+			_ = resultFile.Close()
+			_ = dirClone.Close()
+			t.Fatalf("commitOrdinaryResultTransfer: %v", err)
+		}
+		if cleanupErr := cleanupHeldResultDescriptor(resultFile, dirClone, digest); cleanupErr != nil {
+			t.Fatalf("ordinary finalization of genuine empty output: %v", cleanupErr)
+		}
+		if _, statErr := os.Stat(filepath.Join(runPath, "result.md")); !os.IsNotExist(statErr) {
+			t.Fatalf("genuine empty ordinary output reservation still exists: %v", statErr)
+		}
+		markerIdentity, markerDigest, markerInfo, markerErr := readResultTransferCompleteMarkerInfo(runDir)
+		if markerErr != nil {
+			t.Fatalf("read completion marker: %v", markerErr)
+		}
+		if markerInfo != nil || markerIdentity != "" || markerDigest != "" {
+			t.Fatalf("genuine empty ordinary output left completion marker identity=%q digest=%q", markerIdentity, markerDigest)
+		}
+	})
 }
 
 func TestPreparedExecutorAbortPreservesReplacementSeal(t *testing.T) {

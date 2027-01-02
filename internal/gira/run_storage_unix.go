@@ -679,10 +679,9 @@ func abandonSupervisorResultMarkers(resultFile, dirFile *os.File, lock bool, cle
 			}
 		}
 		if safe && clearMarkers {
-			if err := clearResultTransferMarker(dirFile); err != nil {
-				errs = append(errs, err)
-			}
 			if err := clearResultTransferCompleteMarker(dirFile); err != nil {
+				errs = append(errs, err)
+			} else if err := clearResultTransferMarker(dirFile); err != nil {
 				errs = append(errs, err)
 			}
 		}
@@ -1067,7 +1066,7 @@ func cleanupVerifiedResultDescriptors(resultFile, dirFile *os.File, exitCode int
 	return cleanupErr
 }
 
-func cleanupHeldResultDescriptor(resultFile, dirFile *os.File) error {
+func cleanupHeldResultDescriptor(resultFile, dirFile *os.File, expectedDigest string) error {
 	var cleanupErr error
 	if resultFile != nil && dirFile != nil {
 		dir := &anchoredDir{file: dirFile}
@@ -1079,9 +1078,13 @@ func cleanupHeldResultDescriptor(resultFile, dirFile *os.File) error {
 			if statErr != nil {
 				cleanupErr = fmt.Errorf("inspect held result descriptor: %w", statErr)
 			} else if info.Size() == 0 {
-				cleanupErr = dir.removeIfMatches("result.md", info)
-				if cleanupErr == nil {
-					cleanupErr = clearResultTransferCompleteMarker(dirFile)
+				if expectedDigest == "" || !strings.EqualFold(expectedDigest, sha256HexBytes(nil)) {
+					cleanupErr = fmt.Errorf("ordinary run result was truncated to zero bytes after transfer")
+				} else {
+					cleanupErr = dir.removeIfMatches("result.md", info)
+					if cleanupErr == nil {
+						cleanupErr = clearResultTransferCompleteMarker(dirFile)
+					}
 				}
 			}
 			unlock()

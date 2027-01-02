@@ -1029,11 +1029,13 @@ exit 0
 
 	oldWrite := writeRunningRunManifest
 	t.Cleanup(func() { writeRunningRunManifest = oldWrite })
+	observedTransfer := false
 	writeRunningRunManifest = func(manifest gira.RunManifest) error {
 		deadline := time.Now().Add(4 * time.Second)
 		for {
 			data, readErr := os.ReadFile(filepath.Join(runDir, "result.md"))
 			if readErr == nil && string(data) == "fast transferred result\n" {
+				observedTransfer = true
 				break
 			}
 			if time.Now().After(deadline) {
@@ -1048,7 +1050,10 @@ exit 0
 	if code == 0 {
 		t.Fatalf("publication failure succeeded: stdout=%s", stdout)
 	}
-	if !strings.Contains(stderr, "publish running run manifest") {
+	if !observedTransfer {
+		t.Fatal("publication failure test did not observe transferred output before publishing")
+	}
+	if !strings.Contains(stderr, "publish running run manifest") || !strings.Contains(stderr, "simulated manifest publication failure") {
 		t.Fatalf("stderr missing publication failure: %s", stderr)
 	}
 	for _, name := range []string{"result.md", runResultSealNameForTest, ".gira-result-transfer", ".gira-result-transferred"} {

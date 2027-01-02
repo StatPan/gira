@@ -241,7 +241,10 @@ Fixed:
   finalization failures as a nonzero supervisor exit status, and abandons a
   partially transferred reservation—including a truncate fallback when
   quarantine restoration leaves the partial entry behind—so incomplete
-  ordinary output cannot be finalized as completed. Startup abort abandons the
+  ordinary output cannot be finalized as completed; ordinary held-descriptor
+  cleanup likewise requires the validated empty digest before removing an empty
+  reservation, so a committed nonempty result truncated to zero is reported
+  instead of silently discarded. Startup abort abandons the
   reservation without touching transfer markers, then removes markers only
   through the checked path using pinned original marker identities, and an
   interrupted empty-output commit is recovered even when the empty reservation
@@ -251,20 +254,26 @@ Fixed:
   rather than accepted as completed; external completion re-refreshes when
   process liveness changes between probes so an interrupted reservation is
   recovered before accepting a result, dry-run previews eligibility without
-  removing pending-transfer artifacts, and verified-storage runs reject
-  external completion before any reconciliation; ordinary running manifests
+  removing pending-transfer artifacts and refuses a projected state that apply
+  would reject because an unreconciled transfer marker would remain, and
+  verified-storage runs reject external completion before any reconciliation;
+  ordinary running manifests
   with no recorded process binding remain eligible for external completion
   after both liveness bindings are checked, and dry-run previews clear an
   obsolete reservation identity while projecting the proposed digest for both
   interrupted transfers and eligible empty ordinary reservations. Seal and
   empty-reservation validation and removal use the same descriptors held open
   through removal, and transfer marker cleanup removes the completion marker
-  before the pending recovery marker, verifies each expected marker identity,
+  before the pending recovery marker, stops before the pending marker when
+  completion-marker cleanup fails, verifies each expected marker identity,
   and repeats manifest validation immediately before each marker removal.
+  Supervisor abandonment follows the same completion-first marker cleanup order.
   External completion uses the same checked manifest-bytes and run-directory
   validation before each destructive recovery step and before publishing its
-  completion manifest, and refuses to publish while any transfer marker remains
-  after recovery.
+  completion manifest, refuses to publish while any transfer marker remains
+  after recovery, and rechecks marker absence after final result verification
+  so a marker installed during guard validation cannot escape publication
+  validation.
   Manual locked status refresh retains its observation snapshot, validates
   manifest bytes and the selected run path before every destructive
   reconciliation step, and revalidates terminal result evidence before

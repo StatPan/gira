@@ -547,6 +547,70 @@ func openCommittedEmptyOrdinaryTransferMarker(runDir *anchoredDir, manifest RunM
 	return info, file, true, nil
 }
 
+// verifyDryRunTransferMarkerProjection non-destructively checks whether an
+// apply of the same external completion would still leave a transfer marker
+// after reconciling interrupted transfers and committed empty reservations.
+// Dry-run must refuse a projection that apply would reject for remaining
+// markers, while still previewing recoverable pending or empty-output states.
+func verifyDryRunTransferMarkerProjection(runDir *anchoredDir, manifest RunManifest, pendingHandled, reconcileEmpty bool) error {
+	if pendingHandled {
+		return nil
+	}
+	pendingInfo, pendingFile, err := openResultTransferPendingMarker(runDir)
+	if pendingFile != nil {
+		_ = pendingFile.Close()
+	}
+	if err != nil {
+		return fmt.Errorf("inspect result transfer marker: %w", err)
+	}
+	if pendingInfo != nil {
+		return fmt.Errorf("result transfer marker %q remains; reconcile it before recording an external result", runResultTransferMarkerName)
+	}
+	_, _, completeInfo, completeFile, err := openResultTransferCompleteMarkerInfo(runDir)
+	if completeFile != nil {
+		_ = completeFile.Close()
+	}
+	if err != nil {
+		return fmt.Errorf("inspect result transfer completion marker: %w", err)
+	}
+	if completeInfo == nil {
+		return nil
+	}
+	if !reconcileEmpty {
+		return fmt.Errorf("result transfer marker %q remains; reconcile it before recording an external result", runResultTransferredMarkerName)
+	}
+	_, markerFile, markerEligible, err := openCommittedEmptyOrdinaryTransferMarker(runDir, manifest)
+	if markerFile != nil {
+		_ = markerFile.Close()
+	}
+	if err != nil {
+		return err
+	}
+	if !markerEligible {
+		return fmt.Errorf("result transfer marker %q remains; reconcile it before recording an external result", runResultTransferredMarkerName)
+	}
+	_, resultFile, resultEligible, err := openEmptyOrdinaryReservationInfo(runDir, manifest)
+	if resultFile != nil {
+		_ = resultFile.Close()
+	}
+	if err != nil {
+		return err
+	}
+	if resultEligible {
+		// Apply removes both the eligible empty reservation and marker.
+		return nil
+	}
+	exists, _, err := runDir.resultEntryState("result.md")
+	if err != nil {
+		return fmt.Errorf("inspect run result before empty transfer marker cleanup: %w", err)
+	}
+	if exists {
+		// Apply leaves the marker while a non-eligible result entry remains.
+		return fmt.Errorf("result transfer marker %q remains; reconcile it before recording an external result", runResultTransferredMarkerName)
+	}
+	return nil
+}
+
 func reconcileEmptyOrdinaryReservation(runDir *anchoredDir, manifest RunManifest) error {
 	return reconcileEmptyOrdinaryReservationChecked(runDir, manifest, nil)
 }

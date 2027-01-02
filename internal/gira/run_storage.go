@@ -148,17 +148,17 @@ func clearRunResultTransferMarkersChecked(runDir *anchoredDir, expected map[stri
 				continue
 			}
 			errs = append(errs, fmt.Errorf("open result transfer marker %q: %w", name, err))
-			continue
+			break
 		}
 		info, statErr := file.Stat()
 		closeErr := file.Close()
 		if statErr != nil {
 			errs = append(errs, fmt.Errorf("inspect result transfer marker %q: %w", name, statErr))
-			continue
+			break
 		}
 		if closeErr != nil {
 			errs = append(errs, fmt.Errorf("close result transfer marker %q: %w", name, closeErr))
-			continue
+			break
 		}
 		if expected != nil {
 			want := expected[name]
@@ -179,7 +179,7 @@ func clearRunResultTransferMarkersChecked(runDir *anchoredDir, expected map[stri
 		}
 		if err := runDir.removeIfMatchesChecked(name, info, false); err != nil {
 			errs = append(errs, fmt.Errorf("remove result transfer marker %q: %w", name, err))
-			continue
+			break
 		}
 		remaining, openErr := runDir.openRead(name)
 		if openErr == nil {
@@ -1070,7 +1070,7 @@ func finalizeTransferredSupervisorResult(resultFile, dirFile *os.File, exitCode 
 			}
 			return exitCode
 		}
-		if err := cleanupHeldResultDescriptorFn(resultFile, dirFile); err != nil {
+		if err := cleanupHeldResultDescriptorFn(resultFile, dirFile, expectedDigest); err != nil {
 			_, _ = fmt.Fprintf(os.Stderr, "gira held result cleanup: %v\n", err)
 			if exitCode == 0 {
 				exitCode = 1

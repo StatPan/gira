@@ -330,6 +330,11 @@ completionState:
 			return RunCompleteReport{}, fmt.Errorf("run %q result reservation changed during cleanup; start a new run instead of overwriting it", runID)
 		}
 	}
+	if !input.DryRun {
+		if err := verifyNoResultTransferMarkers(runDirHandle); err != nil {
+			return RunCompleteReport{}, fmt.Errorf("reconcile result transfer markers: %w", err)
+		}
+	}
 	digest := sha256.Sum256(input.Result)
 	resultDigest := hex.EncodeToString(digest[:])
 	if input.DryRun || interruptedTransfer || emptyOrdinaryReservation {
@@ -495,6 +500,9 @@ completionState:
 	if err := runDirHandle.writeFileAtomicChecked("manifest.json", updatedManifestData, func() error {
 		if err := verifyManifestBeforeWrite(); err != nil {
 			return err
+		}
+		if err := verifyNoResultTransferMarkers(runDirHandle); err != nil {
+			return fmt.Errorf("reconcile result transfer markers: %w", err)
 		}
 		if err := verifyResultEntry(guard); err != nil {
 			return err

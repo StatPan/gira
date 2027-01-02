@@ -459,7 +459,10 @@ removal against the descriptor identity whose contents were validated instead
 of reopening the pathname, and checks each expected transfer marker identity
 before removing it, so a manifest rebinding or marker replacement during that
 probe or cleanup cannot let reconciliation delete a rebound run's reservation
-or newer marker. Manual locked status refresh uses the same locked revalidation
+or newer marker. Recovery removes the completion marker before the pending
+marker so an interruption between removals leaves the pending recovery marker
+instead of a stale completion marker; external completion refuses to publish
+if any transfer marker remains after recovery. Manual locked status refresh uses the same locked revalidation
 before destructive cleanup, retains its result inspection snapshot, verifies
 manifest bytes and the selected run path before rename, and revalidates
 terminal result evidence before publishing so a late result cannot be hidden

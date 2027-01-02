@@ -258,11 +258,13 @@ Fixed:
   obsolete reservation identity while projecting the proposed digest for both
   interrupted transfers and eligible empty ordinary reservations. Seal and
   empty-reservation validation and removal use the same descriptors held open
-  through removal, and transfer marker cleanup verifies each expected marker
-  identity and repeats manifest validation immediately before each marker
-  removal. External completion uses the same checked manifest-bytes and
-  run-directory validation before each destructive recovery step and before
-  publishing its completion manifest.
+  through removal, and transfer marker cleanup removes the completion marker
+  before the pending recovery marker, verifies each expected marker identity,
+  and repeats manifest validation immediately before each marker removal.
+  External completion uses the same checked manifest-bytes and run-directory
+  validation before each destructive recovery step and before publishing its
+  completion manifest, and refuses to publish while any transfer marker remains
+  after recovery.
   Manual locked status refresh retains its observation snapshot, validates
   manifest bytes and the selected run path before every destructive
   reconciliation step, and revalidates terminal result evidence before

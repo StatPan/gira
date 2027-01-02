@@ -110,6 +110,19 @@ func readResultTransferCompleteMarkerInfo(runDir *anchoredDir) (string, string, 
 	return identity, digest, info, err
 }
 
+func verifyNoResultTransferMarkers(runDir *anchoredDir) error {
+	for _, name := range []string{runResultTransferMarkerName, runResultTransferredMarkerName} {
+		exists, _, err := runDir.resultEntryState(name)
+		if err != nil {
+			return fmt.Errorf("inspect result transfer marker %q: %w", name, err)
+		}
+		if exists {
+			return fmt.Errorf("result transfer marker %q remains; reconcile it before recording an external result", name)
+		}
+	}
+	return nil
+}
+
 func readResultTransferCompleteMarker(runDir *anchoredDir) (string, error) {
 	identity, _, _, err := readResultTransferCompleteMarkerInfo(runDir)
 	return identity, err
@@ -124,7 +137,11 @@ func clearRunResultTransferMarkersChecked(runDir *anchoredDir, expected map[stri
 		return fmt.Errorf("run directory handle is missing")
 	}
 	var errs []error
-	for _, name := range []string{runResultTransferMarkerName, runResultTransferredMarkerName} {
+	// Remove the completion marker before the pending marker: pending remains
+	// the recovery indicator until interrupted-transfer cleanup is complete, so
+	// an interruption between removals cannot leave only a stale completion
+	// marker that later misidentifies a replacement result.
+	for _, name := range []string{runResultTransferredMarkerName, runResultTransferMarkerName} {
 		file, err := runDir.openRead(name)
 		if err != nil {
 			if errors.Is(err, fs.ErrNotExist) || os.IsNotExist(err) {

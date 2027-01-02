@@ -6,6 +6,8 @@ Gira uses SemVer tags. The bump rule is in `docs/release-distribution.md` ("Vers
 
 ## Unreleased
 
+## v4.2.0 - 2027-01-02
+
 Added:
 
 - `gira run start --from-preview FILE` pins `--apply` to the JSON emitted by

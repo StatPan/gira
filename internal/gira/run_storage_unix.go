@@ -594,6 +594,14 @@ func clearResultTransferCompleteMarker(dirFile *os.File) error {
 // or empty, and truncates the held inode as a fallback when quarantine
 // restoration or another cleanup failure leaves the partial entry behind.
 func abandonSupervisorResult(resultFile, dirFile *os.File, lock bool) error {
+	return abandonSupervisorResultMarkers(resultFile, dirFile, lock, true)
+}
+
+func abandonSupervisorResultWithoutMarkerCleanup(resultFile, dirFile *os.File, lock bool) error {
+	return abandonSupervisorResultMarkers(resultFile, dirFile, lock, false)
+}
+
+func abandonSupervisorResultMarkers(resultFile, dirFile *os.File, lock bool, clearMarkers bool) error {
 	var errs []error
 	var info os.FileInfo
 	if resultFile != nil {
@@ -670,7 +678,7 @@ func abandonSupervisorResult(resultFile, dirFile *os.File, lock bool) error {
 				}
 			}
 		}
-		if safe {
+		if safe && clearMarkers {
 			if err := clearResultTransferMarker(dirFile); err != nil {
 				errs = append(errs, err)
 			}

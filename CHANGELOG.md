@@ -241,7 +241,12 @@ Fixed:
   finalization failures as a nonzero supervisor exit status, and abandons a
   partially transferred reservation—including a truncate fallback when
   quarantine restoration leaves the partial entry behind—so incomplete
-  ordinary output cannot be finalized as completed. Interrupted transfers are
+  ordinary output cannot be finalized as completed. Startup abort abandons the
+  reservation without touching transfer markers, then removes markers only
+  through the checked path using pinned original marker identities, and an
+  interrupted empty-output commit is recovered even when the empty reservation
+  is already gone by clearing only the matching empty-digest completion marker
+  so external completion can publish a replacement result. Interrupted transfers are
   reconciled as exited with the partial reservation, seal, and markers removed
   rather than accepted as completed; external completion re-refreshes when
   process liveness changes between probes so an interrupted reservation is
@@ -251,10 +256,13 @@ Fixed:
   with no recorded process binding remain eligible for external completion
   after both liveness bindings are checked, and dry-run previews clear an
   obsolete reservation identity while projecting the proposed digest for both
-  interrupted transfers and eligible empty ordinary reservations. Seal
-  validation and removal use the same opened descriptor identity, and transfer
-  marker cleanup verifies each expected marker identity and repeats manifest
-  validation immediately before each marker removal.
+  interrupted transfers and eligible empty ordinary reservations. Seal and
+  empty-reservation validation and removal use the same descriptors held open
+  through removal, and transfer marker cleanup verifies each expected marker
+  identity and repeats manifest validation immediately before each marker
+  removal. External completion uses the same checked manifest-bytes and
+  run-directory validation before each destructive recovery step and before
+  publishing its completion manifest.
   Manual locked status refresh retains its observation snapshot, validates
   manifest bytes and the selected run path before every destructive
   reconciliation step, and revalidates terminal result evidence before

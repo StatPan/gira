@@ -251,7 +251,13 @@ pending marker after supervisor termination is still treated as incomplete.
 A supervisor that successfully abandons a failed transfer removes the
 identity-matching partial reservation or truncates the held inode, clears both
 transfer markers, and exits nonzero; failed cleanup or an interrupted transfer
-after an abrupt supervisor exit leaves the pending marker. While the pending
+after an abrupt supervisor exit leaves the pending marker. Startup abort
+abandons only the reservation and removes transfer markers separately through
+the descriptor-checked cleanup using the original pinned marker identities. An
+interrupted commit of an empty ordinary output, including one where the empty
+reservation is already absent, is recovered by removing only its matching
+empty-digest completion marker so external completion can publish a new result
+that later status refresh accepts. While the pending
 marker remains, result inspection treats the run as non-completed, terminal
 refresh or manual locked completion removes only an identity-matching partial
 reservation, its seal, and transfer markers, and the run is recorded as exited
@@ -457,7 +463,11 @@ or newer marker. Manual locked status refresh uses the same locked revalidation
 before destructive cleanup, retains its result inspection snapshot, verifies
 manifest bytes and the selected run path before rename, and revalidates
 terminal result evidence before publishing so a late result cannot be hidden
-behind a stale exited manifest. A launch acknowledgement failure stops and
+behind a stale exited manifest. External completion uses the same checked
+manifest-bytes and run-directory validation before each destructive recovery
+step and before publishing its completion manifest, and empty-reservation
+cleanup keeps its inspected descriptor open through removal so inode reuse
+cannot redirect deletion. A launch acknowledgement failure stops and
 waits for the supervisor process tree before aborting the reserved result.
 Immediately before the manifest rename it revalidates the bound path and
 identity, rejects a manifest whose recorded manifest or result destination no

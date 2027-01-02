@@ -751,7 +751,7 @@ func (p *PreparedExecutor) Abort() error {
 			if cloneErr != nil {
 				removeErr = cloneErr
 			} else {
-				removeErr = abandonSupervisorResult(p.keepResult, dirClone, false)
+				removeErr = abandonSupervisorResultWithoutMarkerCleanup(p.keepResult, dirClone, false)
 				p.keepResult = nil
 			}
 			if removeErr == nil {

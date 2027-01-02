@@ -938,6 +938,92 @@ func TestPreparedExecutorAbortPreservesReplacementSeal(t *testing.T) {
 	}
 }
 
+func TestPreparedExecutorAbortPreservesReplacementTransferMarker(t *testing.T) {
+	runPath := physicalTempDir(t)
+	runDir, err := openVerifiedExistingDirPath(runPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer runDir.close()
+	resultFile, err := runDir.createExclusive("result.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	resultInfo, err := resultFile.Stat()
+	if err != nil {
+		_ = resultFile.Close()
+		t.Fatal(err)
+	}
+	resultIdentity := fileSystemIdentity(resultFile, resultInfo)
+	if resultIdentity == "" {
+		_ = resultFile.Close()
+		t.Fatal("result identity is unavailable")
+	}
+	pendingPath := filepath.Join(runPath, runResultTransferMarkerName)
+	if err := os.WriteFile(pendingPath, nil, 0o600); err != nil {
+		_ = resultFile.Close()
+		t.Fatal(err)
+	}
+	sealData, err := json.MarshalIndent(runResultSeal{
+		SchemaVersion: runResultSealSchemaVersion,
+		Identity:      resultIdentity,
+		Size:          resultInfo.Size(),
+		SHA256:        strings.Repeat("0", 64),
+		ExitCode:      0,
+	}, "", "  ")
+	if err != nil {
+		_ = resultFile.Close()
+		t.Fatal(err)
+	}
+	sealData = append(sealData, '\n')
+	if err := os.WriteFile(filepath.Join(runPath, runResultSealName), sealData, 0o600); err != nil {
+		_ = resultFile.Close()
+		t.Fatal(err)
+	}
+	previous := afterRunResultSealRead
+	t.Cleanup(func() { afterRunResultSealRead = previous })
+	replacementMarker := []byte("replacement-pending-marker\n")
+	replaced := false
+	var replaceErr error
+	afterRunResultSealRead = func() {
+		if replaced {
+			return
+		}
+		replaced = true
+		if err := os.Remove(pendingPath); err != nil {
+			replaceErr = err
+			return
+		}
+		replaceErr = os.WriteFile(pendingPath, replacementMarker, 0o600)
+	}
+	prepared := &PreparedExecutor{
+		dir:            runDir,
+		resultInfo:     resultInfo,
+		keepResult:     resultFile,
+		resultIdentity: resultIdentity,
+	}
+	err = prepared.Abort()
+	if replaceErr != nil {
+		t.Fatalf("replace pending transfer marker during abort: %v", replaceErr)
+	}
+	if !replaced {
+		t.Fatal("pending marker replacement hook did not run during abort")
+	}
+	if err == nil || !strings.Contains(err.Error(), "changed before cleanup") {
+		t.Fatalf("Abort marker replacement error = %v, want marker identity refusal", err)
+	}
+	current, readErr := os.ReadFile(pendingPath)
+	if readErr != nil {
+		t.Fatalf("replacement pending marker was removed during abort: %v", readErr)
+	}
+	if !bytes.Equal(current, replacementMarker) {
+		t.Fatalf("replacement pending marker content = %s, want %s", current, replacementMarker)
+	}
+	if _, statErr := os.Stat(filepath.Join(runPath, "result.md")); !os.IsNotExist(statErr) {
+		t.Fatalf("abort left result reservation: %v", statErr)
+	}
+}
+
 func TestPrepareRunExecutorRejectsAtomicRenameOutputAndCleansPrivateDir(t *testing.T) {
 	if !VerifiedExecutorSupported() {
 		t.Skip("verified executor requires /proc fd path support")

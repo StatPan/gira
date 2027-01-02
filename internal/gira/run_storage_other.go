@@ -87,6 +87,10 @@ func abandonSupervisorResult(*os.File, *os.File, bool) error {
 	return fmt.Errorf("executor result transfer abandonment is not supported on this platform")
 }
 
+func abandonSupervisorResultWithoutMarkerCleanup(*os.File, *os.File, bool) error {
+	return fmt.Errorf("executor result transfer abandonment is not supported on this platform")
+}
+
 func (d *anchoredDir) identityInfo() (os.FileInfo, error) {
 	if d == nil || d.root == nil {
 		return nil, fmt.Errorf("verified directory handle is closed")

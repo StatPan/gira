@@ -1,6 +1,7 @@
 package gira
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -268,6 +269,19 @@ completionState:
 	if err := verifyNoSupervisorSeal(); err != nil {
 		return RunCompleteReport{}, err
 	}
+	verifyManifestBeforeWrite := func() error {
+		if err := verifyAnchoredDirPath(runDirHandle, expectedRunDirPath); err != nil {
+			return fmt.Errorf("verify run directory before completion cleanup: %w", err)
+		}
+		latest, _, err := readManifestDataFromAnchoredDir(runDirHandle)
+		if err != nil {
+			return fmt.Errorf("reread run manifest before completion cleanup: %w", err)
+		}
+		if !bytes.Equal(latest, manifestData) {
+			return fmt.Errorf("run manifest changed during completion cleanup")
+		}
+		return nil
+	}
 	interruptedTransfer := false
 	if statusBefore == "exited" {
 		pending, inspectErr := inspectIncompleteResultTransferLocked(runDirHandle, manifest)
@@ -279,7 +293,7 @@ completionState:
 				// A dry run previews the eligible cleanup without removing the
 				// identity-matching partial result, seal, or transfer markers.
 				interruptedTransfer = true
-			} else if err := reconcileIncompleteResultTransferLocked(runDirHandle, manifest); err != nil {
+			} else if err := reconcileIncompleteResultTransferLockedChecked(runDirHandle, manifest, verifyManifestBeforeWrite); err != nil {
 				return RunCompleteReport{}, fmt.Errorf("reconcile interrupted result transfer: %w", err)
 			}
 		}
@@ -303,17 +317,17 @@ completionState:
 			return RunCompleteReport{}, fmt.Errorf("run %q already has a recorded result at %s; start a new run instead of overwriting it", runID, resultPath)
 		}
 		emptyOrdinaryReservation = true
-		if !input.DryRun {
-			if err := reconcileEmptyOrdinaryReservation(runDirHandle, manifest); err != nil {
-				return RunCompleteReport{}, fmt.Errorf("reconcile empty run result reservation: %w", err)
-			}
-			resultExists, _, err = runDirHandle.resultEntryState("result.md")
-			if err != nil {
-				return RunCompleteReport{}, fmt.Errorf("inspect run result after reservation cleanup: %w", err)
-			}
-			if resultExists {
-				return RunCompleteReport{}, fmt.Errorf("run %q result reservation changed during cleanup; start a new run instead of overwriting it", runID)
-			}
+	}
+	if !input.DryRun && (resultExists || strings.EqualFold(statusBefore, "exited")) {
+		if err := reconcileEmptyOrdinaryReservationChecked(runDirHandle, manifest, verifyManifestBeforeWrite); err != nil {
+			return RunCompleteReport{}, fmt.Errorf("reconcile empty run result reservation: %w", err)
+		}
+		resultExists, _, err = runDirHandle.resultEntryState("result.md")
+		if err != nil {
+			return RunCompleteReport{}, fmt.Errorf("inspect run result after reservation cleanup: %w", err)
+		}
+		if resultExists {
+			return RunCompleteReport{}, fmt.Errorf("run %q result reservation changed during cleanup; start a new run instead of overwriting it", runID)
 		}
 	}
 	digest := sha256.Sum256(input.Result)
@@ -479,10 +493,16 @@ completionState:
 		return RunCompleteReport{}, rollback(err, guard)
 	}
 	if err := runDirHandle.writeFileAtomicChecked("manifest.json", updatedManifestData, func() error {
+		if err := verifyManifestBeforeWrite(); err != nil {
+			return err
+		}
 		if err := verifyResultEntry(guard); err != nil {
 			return err
 		}
-		return verifyNoSupervisorSeal()
+		if err := verifyNoSupervisorSeal(); err != nil {
+			return err
+		}
+		return verifyManifestBeforeWrite()
 	}); err != nil {
 		return RunCompleteReport{}, rollback(fmt.Errorf("write run manifest: %w", err), guard)
 	}

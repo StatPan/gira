@@ -484,31 +484,40 @@ func verifyTerminalResultForPublish(runDir *anchoredDir, manifest RunManifest, s
 	return nil
 }
 
-func emptyOrdinaryReservationInfo(runDir *anchoredDir, manifest RunManifest) (os.FileInfo, bool, error) {
+func openEmptyOrdinaryReservationInfo(runDir *anchoredDir, manifest RunManifest) (os.FileInfo, *os.File, bool, error) {
 	if manifest.ResultSealRequired || manifest.ResultIdentity == "" {
-		return nil, false, nil
+		return nil, nil, false, nil
 	}
 	file, err := runDir.openRead("result.md")
 	if err != nil {
 		if errors.Is(err, fs.ErrNotExist) || os.IsNotExist(err) {
-			return nil, false, nil
+			return nil, nil, false, nil
 		}
-		return nil, false, fmt.Errorf("inspect empty result reservation: %w", err)
+		return nil, nil, false, fmt.Errorf("inspect empty result reservation: %w", err)
 	}
 	info, statErr := file.Stat()
 	if statErr != nil {
 		_ = file.Close()
-		return nil, false, fmt.Errorf("inspect empty result reservation entry: %w", statErr)
+		return nil, nil, false, fmt.Errorf("inspect empty result reservation entry: %w", statErr)
 	}
 	identity := fileSystemIdentity(file, info)
-	_ = file.Close()
 	if info.Size() != 0 {
-		return nil, false, nil
+		_ = file.Close()
+		return nil, nil, false, nil
 	}
 	if identity == "" || identity != manifest.ResultIdentity {
-		return nil, false, fmt.Errorf("run result identity changed before empty reservation cleanup")
+		_ = file.Close()
+		return nil, nil, false, fmt.Errorf("run result identity changed before empty reservation cleanup")
 	}
-	return info, true, nil
+	return info, file, true, nil
+}
+
+func emptyOrdinaryReservationInfo(runDir *anchoredDir, manifest RunManifest) (os.FileInfo, bool, error) {
+	info, file, eligible, err := openEmptyOrdinaryReservationInfo(runDir, manifest)
+	if file != nil {
+		_ = file.Close()
+	}
+	return info, eligible, err
 }
 
 func ordinaryEmptyReservationEligible(runDir *anchoredDir, manifest RunManifest) (bool, error) {
@@ -516,16 +525,48 @@ func ordinaryEmptyReservationEligible(runDir *anchoredDir, manifest RunManifest)
 	return eligible, err
 }
 
+func openCommittedEmptyOrdinaryTransferMarker(runDir *anchoredDir, manifest RunManifest) (os.FileInfo, *os.File, bool, error) {
+	if manifest.ResultSealRequired || manifest.ResultIdentity == "" {
+		return nil, nil, false, nil
+	}
+	identity, digest, info, file, err := openResultTransferCompleteMarkerInfo(runDir)
+	if err != nil {
+		return nil, nil, false, fmt.Errorf("inspect result transfer completion marker: %w", err)
+	}
+	if file == nil {
+		return nil, nil, false, nil
+	}
+	if !strings.EqualFold(digest, sha256HexBytes(nil)) {
+		_ = file.Close()
+		return nil, nil, false, nil
+	}
+	if identity == "" || identity != manifest.ResultIdentity {
+		_ = file.Close()
+		return nil, nil, false, fmt.Errorf("empty result transfer completion marker does not match reserved result identity")
+	}
+	return info, file, true, nil
+}
+
 func reconcileEmptyOrdinaryReservation(runDir *anchoredDir, manifest RunManifest) error {
 	return reconcileEmptyOrdinaryReservationChecked(runDir, manifest, nil)
 }
 
 func reconcileEmptyOrdinaryReservationChecked(runDir *anchoredDir, manifest RunManifest, beforeDestructive func() error) error {
-	info, eligible, err := emptyOrdinaryReservationInfo(runDir, manifest)
+	info, resultFile, eligible, err := openEmptyOrdinaryReservationInfo(runDir, manifest)
 	if err != nil {
 		return err
 	}
-	if !eligible {
+	if resultFile != nil {
+		defer resultFile.Close()
+	}
+	markerInfo, markerFile, markerEligible, err := openCommittedEmptyOrdinaryTransferMarker(runDir, manifest)
+	if err != nil {
+		return err
+	}
+	if markerFile != nil {
+		defer markerFile.Close()
+	}
+	if !eligible && !markerEligible {
 		return nil
 	}
 	if beforeDestructive != nil {
@@ -533,22 +574,46 @@ func reconcileEmptyOrdinaryReservationChecked(runDir *anchoredDir, manifest RunM
 			return fmt.Errorf("verify run manifest before empty reservation cleanup: %w", err)
 		}
 	}
-	if err := runDir.removeIfMatches("result.md", info); err != nil {
-		return fmt.Errorf("remove empty result reservation: %w", err)
+	if eligible {
+		if err := runDir.removeIfMatchesChecked("result.md", info, true); err != nil {
+			return fmt.Errorf("remove empty result reservation: %w", err)
+		}
+		remaining, openErr := runDir.openRead("result.md")
+		if openErr == nil {
+			remainingInfo, remainingStatErr := remaining.Stat()
+			_ = remaining.Close()
+			if remainingStatErr != nil {
+				return fmt.Errorf("verify empty result reservation cleanup entry: %w", remainingStatErr)
+			}
+			return fmt.Errorf("run result entry changed during empty reservation cleanup (size %d)", remainingInfo.Size())
+		}
+		if !errors.Is(openErr, fs.ErrNotExist) && !os.IsNotExist(openErr) {
+			return fmt.Errorf("verify empty result reservation cleanup: %w", openErr)
+		}
 	}
-	remaining, openErr := runDir.openRead("result.md")
-	if openErr != nil {
-		if errors.Is(openErr, fs.ErrNotExist) || os.IsNotExist(openErr) {
+	if markerEligible {
+		exists, _, stateErr := runDir.resultEntryState("result.md")
+		if stateErr != nil {
+			return fmt.Errorf("inspect run result before empty transfer marker cleanup: %w", stateErr)
+		}
+		if exists {
 			return nil
 		}
-		return fmt.Errorf("verify empty result reservation cleanup: %w", openErr)
+		if beforeDestructive != nil {
+			if err := beforeDestructive(); err != nil {
+				return fmt.Errorf("verify run manifest before empty transfer marker cleanup: %w", err)
+			}
+		}
+		if err := runDir.removeIfMatchesChecked(runResultTransferredMarkerName, markerInfo, false); err != nil {
+			return fmt.Errorf("remove empty result transfer completion marker: %w", err)
+		}
+		if exists, _, stateErr := runDir.resultEntryState(runResultTransferredMarkerName); stateErr != nil {
+			return fmt.Errorf("verify empty result transfer marker cleanup: %w", stateErr)
+		} else if exists {
+			return fmt.Errorf("empty result transfer completion marker remained after cleanup")
+		}
 	}
-	remainingInfo, remainingStatErr := remaining.Stat()
-	_ = remaining.Close()
-	if remainingStatErr != nil {
-		return fmt.Errorf("verify empty result reservation cleanup entry: %w", remainingStatErr)
-	}
-	return fmt.Errorf("run result entry changed during empty reservation cleanup (size %d)", remainingInfo.Size())
+	return nil
 }
 
 type incompleteResultTransferInspection struct {
